@@ -1,0 +1,1418 @@
+import asyncio
+import base64
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+from urllib.parse import urlparse, unquote
+
+import aiofiles
+from loguru import logger
+from pydantic import BaseModel, Field
+
+from we0_agent.common.constants.constants import Constants
+from we0_agent.core.agent.agent import Agent
+from we0_agent.core.background.cron_dispatcher import cron_dispatcher
+from we0_agent.core.background.notification import notification_manager
+from we0_agent.core.file.time import FileTime
+from we0_agent.core.project.instance import Instance
+from we0_agent.core.session.llm import StreamInput, stream as llm_stream
+from we0_agent.core.session.message import (
+    AgentPart,
+    AssistantMessage,
+    CompactionPart,
+    FilePart,
+    MessageModel,
+    PatchPart,
+    TextPart,
+    TimeCreated,
+    ToolPart,
+    ToolStateCompleted,
+    ToolStateError,
+    ToolStatePending,
+    ToolStateRunning,
+    UserMessage,
+)
+from we0_agent.core.session.processor import ascending_id, _now
+from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.core.session.thinking_state import get_thinking_enabled
+from we0_agent.core.skills.skills_scanner import skill_scanner
+from we0_agent.core.skills.watcher import skill_watcher
+from we0_agent.core.snapshot.snapshot import Snapshot
+from we0_agent.core.utils.filesystem import Filesystem
+
+
+class ToolAbortedError(Exception):
+    """用户取消工具执行时抛出，str() 即为写入 tool result 的标记文本。"""
+
+    def __init__(self):
+        super().__init__("[Request interrupted by user for tool use]")
+
+
+_MAX_STEPS = """\
+CRITICAL - MAXIMUM STEPS REACHED
+
+The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.
+
+STRICT REQUIREMENTS:
+1. Do NOT make any tool calls (no reads, writes, edits, searches, or any other tools)
+2. MUST provide a text response summarizing work done so far
+3. This constraint overrides ALL other instructions, including any user requests for edits or tool use
+
+Response must include:
+- Statement that maximum steps for this agent have been reached
+- Summary of what has been accomplished so far
+- List of any remaining tasks that were not completed
+- Recommendations for what should be done next
+
+Any attempt to use tools is a critical violation. Respond with text ONLY.\
+"""
+
+_BUILD_SWITCH = """\
+<system-reminder>
+Your operational mode has changed from plan to build.
+You are no longer in read-only mode.
+You are permitted to make file changes, run shell commands, and utilize your arsenal of tools as needed.
+</system-reminder>\
+"""
+
+PromptPartInput = Union[TextPart, FilePart, AgentPart, CompactionPart]
+
+FILE_MENTION_REGEX = re.compile(r"(?:(?<=^)|(?<=\s))@([^\s`]+)")
+LINE_SELECTOR_NUMERIC_REGEX = re.compile(r"^(?P<start>\d+)(?:-L?(?P<end>\d+))?$")
+LINE_SELECTOR_FRAGMENT_REGEX = re.compile(r"^L?(?P<start>\d+)(?:-L?(?P<end>\d+))?$")
+
+MAX_TRUNCATE_LINES = 2000
+MAX_TRUNCATE_BYTES = 50 * 1024
+MAX_MENTION_RANGE_LINES = 2000
+MENTION_TRAILING_PUNCH = ".,;:!?)]}>'\"，。！？；：、）】》〉」』】”’"
+
+
+class PromptInput(BaseModel):
+    """Session prompt input"""
+    session_id: str
+    message_id: Optional[str] = None
+    model: Optional[MessageModel] = None
+    agent: Optional[str] = None
+    no_reply: Optional[bool] = None
+    tools: Optional[Dict[str, bool]] = None  # deprecated
+    system: Optional[str] = None
+    variant: Optional[str] = None
+    parts: List[PromptPartInput] = Field(default_factory=list)
+
+
+class TruncateResult(BaseModel):
+    content: str
+    truncated: bool
+    output_path: Optional[str] = None
+
+
+async def race_abort(coro, abort: asyncio.Event):
+    """与 abort Event 竞争执行 coro。abort 先触发则取消 coro 并抛 ToolAbortedError。"""
+    task = asyncio.ensure_future(coro)
+    abort_task = asyncio.ensure_future(abort.wait())
+    done, _ = await asyncio.wait({task, abort_task}, return_when=asyncio.FIRST_COMPLETED)
+    if abort_task in done:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        abort_task.cancel()
+        raise ToolAbortedError()
+    abort_task.cancel()
+    await asyncio.gather(abort_task, return_exceptions=True)
+    return task.result()
+
+
+async def record_tool_batch_patch(
+        *,
+        session_id: str,
+        message_id: str,
+        snapshot: Optional[str],
+) -> None:
+    if not snapshot:
+        return
+
+    patch = await Snapshot.patch(snapshot)
+    if not patch.files:
+        return
+
+    await Session.update_part(PatchPart(
+        id=ascending_id("part"),
+        message_id=message_id,
+        session_id=session_id,
+        hash=patch.hash,
+        files=patch.files,
+    ))
+
+
+def _should_restart_after_mode_switch(
+        pending_calls: List[tuple[str, Any]],
+        raw_results: List[Any],
+) -> bool:
+    switch_tools = {
+        Constants.ToolNames.ENTER_PLAN_MODE,
+        Constants.ToolNames.EXIT_PLAN_MODE,
+    }
+    for (_call_id, tool_part), outcome in zip(pending_calls, raw_results):
+        if isinstance(outcome, BaseException):
+            continue
+        if getattr(tool_part, "tool", None) in switch_tools:
+            return True
+    return False
+
+
+async def _should_compact_after_tool_results(
+        *,
+        model_messages: List[Dict[str, Any]],
+        appended: List[Dict[str, Any]],
+        system_prompts: List[str],
+        provider_id: str,
+        model_id: str,
+) -> bool:
+    from we0_agent.core.session.compaction import SessionCompaction
+
+    return await SessionCompaction.is_input_overflow(
+        messages=[*model_messages, *appended],
+        provider_id=provider_id,
+        model_id=model_id,
+        system=system_prompts,
+    )
+
+
+def resolve_stream_reasoning_options(
+        *,
+        agent: Any | None,
+        provider_id: str,
+) -> Dict[str, Any]:
+    options = dict(getattr(agent, "options", {}) or {})
+    if any(key in options for key in ("thinking", "reasoning_effort", "verbosity")):
+        return {
+            key: options[key]
+            for key in ("thinking", "reasoning_effort", "verbosity")
+            if key in options
+        }
+
+    from we0_agent.core.session.tool_resolver import ToolResolver
+
+    if ToolResolver.get_provider_family(provider_id) != "anthropic":
+        return {}
+    if not get_thinking_enabled():
+        return {}
+
+    return {
+        "thinking": {
+            "type": "enabled",
+            "budget_tokens": 2048,
+        }
+    }
+
+
+def resolve_mention_candidate(candidate: str) -> Optional[Path]:
+    token = candidate.strip()
+    if not token:
+        return None
+    try:
+        if token.startswith("~/"):
+            return (Path.home() / token[2:]).resolve()
+        if os.path.isabs(token):
+            return Path(token).resolve()
+        return (Path(Instance.worktree()) / token).resolve()
+    except Exception:
+        return None
+
+
+def normalize_line_range(start_raw: str, end_raw: Optional[str]) -> Optional[tuple[int, int]]:
+    try:
+        start = int(start_raw)
+        end = int(end_raw) if end_raw is not None else start
+    except (TypeError, ValueError):
+        return None
+    if start <= 0 or end <= 0:
+        return None
+    if end < start:
+        return None
+    return start, end
+
+
+def format_line_range(line_range: tuple[int, int]) -> str:
+    start, end = line_range
+    if start == end:
+        return f"L{start}"
+    return f"L{start}-{end}"
+
+
+def parse_line_selector_fragment(fragment: str) -> Optional[tuple[int, int]]:
+    token = (fragment or "").strip()
+    if not token:
+        return None
+    match = LINE_SELECTOR_FRAGMENT_REGEX.fullmatch(token)
+    if not match:
+        return None
+    return normalize_line_range(match.group("start"), match.group("end"))
+
+
+def split_mention_line_selector(token: str) -> tuple[str, Optional[tuple[int, int]]]:
+    hash_pos = token.rfind("#")
+    colon_pos = token.rfind(":")
+    split_pos = max(hash_pos, colon_pos)
+    if split_pos <= 0:
+        return token, None
+
+    path_token = token[:split_pos].strip()
+    selector = token[split_pos + 1:].strip()
+    if selector.startswith("L"):
+        selector = selector[1:]
+    match = LINE_SELECTOR_NUMERIC_REGEX.fullmatch(selector)
+    if not path_token or not match:
+        return token, None
+
+    line_range = normalize_line_range(match.group("start"), match.group("end"))
+    if line_range is None:
+        return token, None
+    return path_token, line_range
+
+
+def build_read_tool_call_input(filepath: Path, line_range: Optional[tuple[int, int]] = None) -> str:
+    payload: Dict[str, Any] = {"filePath": str(filepath)}
+    if line_range is not None:
+        start, end = line_range
+        payload["offset"] = start - 1
+        payload["limit"] = min(end - start + 1, MAX_MENTION_RANGE_LINES)
+    payload_json = json.dumps(payload, ensure_ascii=False)
+    return f"Called the Read tool with the following input: {payload_json}"
+
+
+def select_text_by_line_range(content: str, line_range: tuple[int, int]) -> str:
+    start, end = line_range
+    lines = content.splitlines()
+    total = len(lines)
+    if total == 0:
+        return "(Empty file)"
+    if start > total:
+        if start == end:
+            return f"(Requested line {start} is out of bounds. File has {total} lines.)"
+        return f"(Requested line range L{start}-{end} is out of bounds. File has {total} lines.)"
+
+    requested_count = end - start + 1
+    limit_end = start + MAX_MENTION_RANGE_LINES - 1
+    effective_end = min(end, limit_end, total)
+    selected = "\n".join(
+        f"{idx}| {lines[idx - 1]}"
+        for idx in range(start, effective_end + 1)
+    )
+
+    notes: list[str] = []
+    if requested_count > MAX_MENTION_RANGE_LINES:
+        notes.append(
+            f"(Requested {requested_count} lines. Limited to {MAX_MENTION_RANGE_LINES} lines for @file line selection.)"
+        )
+    if end > total:
+        notes.append(f"(End of file reached at line {total}; requested through line {end}.)")
+
+    if notes:
+        selected += "\n\n" + "\n".join(notes)
+    return selected
+
+
+def resolve_mentioned_file(raw: str) -> Optional[tuple[str, Path, Optional[tuple[int, int]]]]:
+    token = raw.strip()
+    if not token:
+        return None
+
+    candidates: List[str] = []
+    seen: set[str] = set()
+
+    def _push(val: str) -> None:
+        v = val.strip()
+        if not v or v in seen:
+            return
+        seen.add(v)
+        candidates.append(v)
+
+    # 1) exact match first
+    _push(token)
+
+    # 2) remove obvious punctuation suffix
+    _push(token.rstrip(MENTION_TRAILING_PUNCH))
+
+    for name in candidates:
+        filepath = resolve_mention_candidate(name)
+        if filepath and filepath.exists():
+            return name, filepath, None
+
+        path_token, line_range = split_mention_line_selector(name)
+        if line_range is None:
+            continue
+
+        filepath = resolve_mention_candidate(path_token)
+        if not filepath or not filepath.exists():
+            continue
+        # Line selector is only meaningful for files.
+        if filepath.is_dir():
+            continue
+        return name, filepath, line_range
+    return None
+
+
+def filter_compacted(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
+    """
+    只保留最近一次"已完成压缩断点"之后的消息。
+
+    逻辑：
+    - 先收集所有已完成 summary assistant 的 parent_id
+    - 再找到最新一个：
+      UserMessage 且 id 在 completed 里，且含 CompactionPart
+    - 保留该断点及其之后的消息
+    - 无压缩断点时直接返回原始列表（从旧到新顺序不变）
+    """
+    completed = {
+        info.parent_id
+        for mwp in msgs
+        for info in [mwp.info]
+        if (
+            isinstance(info, AssistantMessage)
+            and info.summary
+            and info.finish
+        )
+    }
+
+    cutoff: int = -1
+    for i, mwp in enumerate(msgs):
+        info = mwp.info
+        if (
+            isinstance(info, UserMessage)
+            and info.id in completed
+            and any(isinstance(p, CompactionPart) for p in mwp.parts)
+        ):
+            cutoff = i
+    if cutoff >= 0:
+        return msgs[cutoff:]
+    return msgs
+
+
+def messages_to_model(
+        msgs: List[MessageWithParts],
+        *,
+        include_tool_references: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    将 MessageWithParts 列表转换为 litellm 格式的 messages。
+    """
+    result: List[Dict[str, Any]] = []
+    for mwp in msgs:
+        msg = mwp.info
+        if isinstance(msg, UserMessage):
+            content = build_user_model_content(mwp.parts)
+            if content is None:
+                continue
+            result.append({"role": "user", "content": content})
+        elif isinstance(msg, AssistantMessage):
+            # 收集文本内容
+            text_content = ""
+            tool_calls = []
+            tool_results = []
+
+            for p in mwp.parts:
+                if isinstance(p, TextPart):
+                    text_content += p.text
+                elif isinstance(p, ToolPart):
+                    state = p.state
+                    call_id = p.call_id or p.id
+                    tool_name = p.tool
+                    # Handle pending/running tools to prevent dangling tool_use blocks
+                    if isinstance(state, (ToolStatePending, ToolStateRunning)):
+                        inp = state.input or {}
+                        tool_calls.append({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": json.dumps(inp)},
+                        })
+                        tool_results.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": "[Tool execution was interrupted]",
+                        })
+                    elif isinstance(state, (ToolStateCompleted, ToolStateError)):
+                        inp = state.input or {}
+                        tool_calls.append({
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": tool_name, "arguments": json.dumps(inp)},
+                        })
+                        if isinstance(state, ToolStateCompleted):
+                            # Replace compacted parts with placeholder text
+                            if state.time.compacted is not None:
+                                tool_content: Any = "[Old tool result content cleared]"
+                            elif state.metadata and state.metadata.get("tool_references"):
+                                refs = [
+                                    str(name).strip()
+                                    for name in state.metadata["tool_references"]
+                                    if str(name).strip()
+                                ]
+                                if include_tool_references:
+                                    # ToolSearch: 从 metadata 重建 tool_reference 块
+                                    tool_content = [
+                                        {"type": "tool_reference", "tool_name": n}
+                                        for n in refs
+                                    ]
+                                else:
+                                    summary_lines: List[str] = []
+                                    if refs:
+                                        summary_lines.append(
+                                            "Activated deferred tools: " + ", ".join(refs)
+                                        )
+                                    if state.output:
+                                        summary_lines.append(state.output)
+                                    tool_content = "\n\n".join(summary_lines)
+                            else:
+                                tool_content = state.output or ""
+                            tool_results.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "content": tool_content,
+                            })
+                        else:
+                            tool_results.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "content": f"Error: {state.error or 'unknown error'}",
+                            })
+
+            if tool_calls:
+                assistant_msg: Dict[str, Any] = {"role": "assistant", "content": text_content or "",
+                                                 "tool_calls": tool_calls}
+                result.append(assistant_msg)
+                result.extend(tool_results)
+            elif text_content.strip():
+                result.append({"role": "assistant", "content": text_content})
+
+    return result
+
+
+def _file_part_to_user_content_block(part: FilePart) -> Optional[Dict[str, Any]]:
+    if part.mime not in {"image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"}:
+        return None
+    if not part.url:
+        return None
+
+    return {
+        "type": "image_url",
+        "image_url": {
+            "url": part.url,
+        },
+    }
+
+
+def build_user_model_content(parts: List[Any]) -> Optional[Union[str, List[Dict[str, Any]]]]:
+    # Persisted parts are loaded by part id order, so synthetic reminders created
+    # after the user's text can appear later in history. Reorder here so synthetic
+    # context blocks are always presented before real user-provided content.
+    synthetic_blocks: List[Dict[str, Any]] = []
+    user_blocks: List[Dict[str, Any]] = []
+    for part in parts:
+        if isinstance(part, TextPart):
+            if part.ignored or not part.text:
+                continue
+            block = {"type": "text", "text": part.text}
+            if part.synthetic:
+                synthetic_blocks.append(block)
+            else:
+                user_blocks.append(block)
+            continue
+        if isinstance(part, FilePart):
+            block = _file_part_to_user_content_block(part)
+            if block is not None:
+                user_blocks.append(block)
+
+    content_blocks = [*synthetic_blocks, *user_blocks]
+    if not content_blocks:
+        return None
+    if len(content_blocks) == 1 and content_blocks[0].get("type") == "text":
+        return content_blocks[0]["text"]
+    return content_blocks
+
+
+async def drain_new_user_messages_for_model(
+        session_id: str,
+        seen_user_ids: set[str],
+) -> List[Dict[str, Any]]:
+    """
+    运行中增量拉取新写入的 UserMessage，并转成 model message 追加到当前请求链路。
+    目标：让 no_reply=True 的队列消息在当前 work 中就可见，而不是等整轮结束。
+    """
+    new_msgs: List[Dict[str, Any]] = []
+    all_msgs = await Session.stream_messages(session_id)
+    reminder_block = {
+        "type": "text",
+        "text": "\n".join([
+            "<system-reminder>",
+            "A new queued user message arrived while you were working.",
+            "Address it and continue your tasks.",
+            "</system-reminder>",
+        ]),
+    }
+
+    for mwp in all_msgs:
+        if not isinstance(mwp.info, UserMessage):
+            continue
+        if mwp.info.id in seen_user_ids:
+            continue
+        seen_user_ids.add(mwp.info.id)
+        content = build_user_model_content(mwp.parts)
+        if content is None:
+            continue
+        if isinstance(content, str):
+            content_blocks: List[Dict[str, str]] = [reminder_block, {"type": "text", "text": content}]
+        else:
+            content_blocks = [reminder_block, *content]
+        new_msgs.append({"role": "user", "content": content_blocks})
+
+    return new_msgs
+
+
+def extract_markers(msgs: List[MessageWithParts]):
+    """
+    Extract markers from message history.
+    Scans backwards to find lastUser/lastAssistant/lastFinished and pending tasks.
+    Returns indices for exit checks.
+    """
+    last_user: Optional[UserMessage] = None
+    last_user_idx: int = -1
+    last_assistant: Optional[AssistantMessage] = None
+    last_assistant_idx: int = -1
+    last_finished: Optional[AssistantMessage] = None
+    tasks: List[Any] = []  # CompactionPart only (SubtaskPart 已移除，不实现 /command @agent)
+
+    for i in range(len(msgs) - 1, -1, -1):
+        mwp = msgs[i]
+        info = mwp.info
+        if last_user is None and isinstance(info, UserMessage):
+            last_user = info
+            last_user_idx = i
+        if last_assistant is None and isinstance(info, AssistantMessage):
+            last_assistant = info
+            last_assistant_idx = i
+        if last_finished is None and isinstance(info, AssistantMessage) and info.finish:
+            last_finished = info
+        if last_user and last_finished:
+            break
+        # 收集 compaction parts（在 lastFinished 之前）
+        if not last_finished:
+            for p in mwp.parts:
+                if isinstance(p, CompactionPart):
+                    tasks.append(p)
+
+    return last_user, last_user_idx, last_assistant, last_assistant_idx, last_finished, tasks
+
+
+def infer_step_seed(msgs: List[MessageWithParts], last_user_id: str) -> int:
+    """
+    根据历史为当前 last_user 估算 step 初值。
+
+    每轮都会创建一条 assistant message，且 parent_id 指向当前 user。
+    因此可通过同 parent_id 的 assistant 数量恢复中断前的 step。
+    """
+    if not last_user_id:
+        return 0
+    return sum(
+        1
+        for mwp in msgs
+        if isinstance(mwp.info, AssistantMessage) and mwp.info.parent_id == last_user_id
+    )
+
+
+def has_synthetic_text(msgs: List[MessageWithParts], target_text: str) -> bool:
+    normalized = (target_text or "").strip()
+    if not normalized:
+        return False
+    for mwp in msgs:
+        for part in mwp.parts:
+            if (
+                    isinstance(part, TextPart)
+                    and part.synthetic
+                    and (part.text or "").strip() == normalized
+            ):
+                return True
+    return False
+
+
+async def load_agent_md_reminder() -> Optional[tuple[str, str]]:
+    candidates: List[Path] = []
+    seen_paths: set[str] = set()
+
+    for base in (Instance.worktree(), Instance.directory()):
+        try:
+            candidate = (Path(base) / "AGENT.md").resolve()
+        except Exception:
+            continue
+        candidate_path = candidate.as_posix()
+        if candidate_path in seen_paths:
+            continue
+        seen_paths.add(candidate_path)
+        candidates.append(candidate)
+
+    for candidate in candidates:
+        candidate_path = candidate.as_posix()
+        if not await Filesystem.exists(candidate_path):
+            continue
+        try:
+            content = (await Filesystem.read_text(candidate_path)).strip()
+        except Exception as e:
+            logger.warning("[inject] failed to read AGENT.md from {}: {}", candidate_path, e)
+            continue
+        if not content:
+            return None
+        reminder = "\n".join([
+            "<system-reminder>",
+            f"Additional instructions were loaded from {candidate_path}.",
+            "",
+            content,
+            "</system-reminder>",
+        ])
+        return candidate_path, reminder
+
+    return None
+
+
+async def resolve_prompt_parts(template: str) -> List[PromptPartInput]:
+    """
+    - 保留原始 text part
+    - 解析 @path，存在的文件/目录追加为 FilePart
+    """
+    parts: List[PromptPartInput] = [
+        TextPart(id="", message_id="", session_id="", text=template),
+    ]
+    seen: set[str] = set()
+    seen_files: set[str] = set()
+
+    for m in FILE_MENTION_REGEX.finditer(template):
+        raw = (m.group(1) or "").strip()
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+
+        resolved = resolve_mentioned_file(raw)
+        if not resolved:
+            continue
+        mention_name, filepath, line_range = resolved
+        line_fragment = f"#{format_line_range(line_range)}" if line_range else ""
+        file_key = f"{filepath.as_posix()}{line_fragment}"
+        if file_key in seen_files:
+            continue
+        seen_files.add(file_key)
+
+        mime = "application/x-directory" if filepath.is_dir() else "text/plain"
+        parts.append(
+            FilePart(
+                id="",
+                message_id="",
+                session_id="",
+                mime=mime,
+                filename=mention_name,
+                url=f"{filepath.as_uri()}{line_fragment}",
+            )
+        )
+
+    return parts
+
+
+async def expand_file_part(part: FilePart) -> List[PromptPartInput]:
+    parsed = urlparse(part.url)
+    if parsed.scheme != "file":
+        return [part]
+
+    filepath = Path(unquote(parsed.path))
+    line_range = parse_line_selector_fragment(parsed.fragment)
+    if not filepath.exists():
+        return [
+            TextPart(
+                id=ascending_id("part"),
+                message_id=part.message_id,
+                session_id=part.session_id,
+                text=f"Read tool failed to read {filepath} with the following error: file not found",
+                synthetic=True,
+            ),
+            part,
+        ]
+
+    if filepath.is_dir() or part.mime == "application/x-directory":
+        try:
+            entries: List[str] = []
+            for name in sorted(os.listdir(filepath)):
+                full = filepath / name
+                entries.append(f"{name}/" if full.is_dir() else name)
+            max_entries = 300
+            shown = entries[:max_entries]
+            suffix = ""
+            if len(entries) > max_entries:
+                suffix = f"\n... and {len(entries) - max_entries} more entries"
+            listing = "\n".join(shown) if shown else "[empty directory]"
+            output = f"Directory listing for {filepath}:\n{listing}{suffix}"
+        except Exception as e:
+            output = f"Read tool failed to read directory {filepath}: {e}"
+
+        return [
+            TextPart(
+                id=ascending_id("part"),
+                message_id=part.message_id,
+                session_id=part.session_id,
+                text=build_read_tool_call_input(filepath),
+                synthetic=True,
+            ),
+            TextPart(
+                id=ascending_id("part"),
+                message_id=part.message_id,
+                session_id=part.session_id,
+                text=output,
+                synthetic=True,
+            ),
+            part.model_copy(update={"mime": "application/x-directory"}),
+        ]
+
+    if part.mime == "text/plain":
+        try:
+            async with aiofiles.open(filepath, mode="r", encoding="utf-8") as f:
+                content = await f.read()
+            if line_range is not None:
+                content = select_text_by_line_range(content, line_range)
+            FileTime.read(part.session_id, filepath.as_posix())
+            return [
+                TextPart(
+                    id=ascending_id("part"),
+                    message_id=part.message_id,
+                    session_id=part.session_id,
+                    text=build_read_tool_call_input(filepath, line_range),
+                    synthetic=True,
+                ),
+                TextPart(
+                    id=ascending_id("part"),
+                    message_id=part.message_id,
+                    session_id=part.session_id,
+                    text=content,
+                    synthetic=True,
+                ),
+                part,
+            ]
+        except UnicodeDecodeError:
+            data = base64.b64encode(filepath.read_bytes()).decode("ascii")
+            return [
+                TextPart(
+                    id=ascending_id("part"),
+                    message_id=part.message_id,
+                    session_id=part.session_id,
+                    text=f"File {filepath} is not UTF-8 text. Attached as binary content.",
+                    synthetic=True,
+                ),
+                part.model_copy(
+                    update={"mime": "application/octet-stream", "url": f"data:application/octet-stream;base64,{data}"}),
+            ]
+        except Exception as e:
+            return [
+                TextPart(
+                    id=ascending_id("part"),
+                    message_id=part.message_id,
+                    session_id=part.session_id,
+                    text=f"Read tool failed to read {filepath} with the following error: {e}",
+                    synthetic=True,
+                ),
+                part,
+            ]
+
+    try:
+        FileTime.read(part.session_id, filepath.as_posix())
+        data = base64.b64encode(filepath.read_bytes()).decode("ascii")
+        return [
+            TextPart(
+                id=ascending_id("part"),
+                message_id=part.message_id,
+                session_id=part.session_id,
+                text=build_read_tool_call_input(filepath),
+                synthetic=True,
+            ),
+            part.model_copy(update={"url": f"data:{part.mime};base64,{data}"}),
+        ]
+    except Exception as e:
+        return [
+            TextPart(
+                id=ascending_id("part"),
+                message_id=part.message_id,
+                session_id=part.session_id,
+                text=f"Failed to attach file {filepath}: {e}",
+                synthetic=True,
+            ),
+            part,
+        ]
+
+
+async def create_user_message(_input: PromptInput) -> MessageWithParts:
+    """Create user message from prompt input"""
+    # Parse agent
+    agent_name = _input.agent or await Agent.default_agent()
+    agent = await Agent.get(agent_name)
+
+    # Parse model
+    model: Optional[MessageModel] = _input.model
+    if model is None and agent and agent.model:
+        model = MessageModel(
+            provider_id=agent.model.provider_id,
+            model_id=agent.model.model_id,
+        )
+    if model is None:
+        model = await Session.get_last_model(_input.session_id)
+
+    # Create UserMessage
+    msg_id = _input.message_id or ascending_id("message")
+    info = UserMessage(
+        id=msg_id,
+        session_id=_input.session_id,
+        time=TimeCreated(created=_now()),
+        agent=agent_name,
+        model=model,
+        system=_input.system,
+        tools=_input.tools,
+        variant=_input.variant,
+    )
+
+    # Process parts
+    # Expand FilePart to synthetic text so model sees actual file content
+    parts: List[PromptPartInput] = []
+    for p in _input.parts:
+        part_id = p.id or ascending_id("part")
+        assigned = p.model_copy(update={
+            "id": part_id,
+            "message_id": msg_id,
+            "session_id": _input.session_id,
+        })
+        if isinstance(assigned, FilePart):
+            parts.extend(await expand_file_part(assigned))
+        else:
+            parts.append(assigned)
+
+    # Write to database
+    await Session.update_message(info)
+    for part in parts:
+        await Session.update_part(part)
+
+    return MessageWithParts(info=info, parts=parts)
+
+
+async def _truncate_has_task_tool(agent: Optional[Any]) -> bool:
+    resolved = agent
+    if isinstance(agent, str):
+        resolved = await Agent.get(agent)
+    ruleset = getattr(resolved, "permission", None)
+    if not ruleset:
+        return False
+
+    from we0_agent.core.permission.permission import PermissionNext
+
+    rule = PermissionNext.evaluate(Constants.PermissionNames.TASK, "*", ruleset)
+    return rule.action != "deny"
+
+
+async def truncate_output(
+        text: str,
+        agent: Optional[Any] = None,
+        session_id: Optional[str] = None,
+        tool_id: Optional[str] = None,
+) -> TruncateResult:
+    lines = text.split("\n")
+    total_bytes = len(text.encode("utf-8"))
+    if len(lines) <= MAX_TRUNCATE_LINES and total_bytes <= MAX_TRUNCATE_BYTES:
+        return TruncateResult(content=text, truncated=False)
+
+    preview_lines: List[str] = []
+    preview_bytes = 0
+    hit_bytes = False
+
+    for index, line in enumerate(lines):
+        if len(preview_lines) >= MAX_TRUNCATE_LINES:
+            break
+        line_bytes = len(line.encode("utf-8")) + (1 if index > 0 else 0)
+        if preview_bytes + line_bytes > MAX_TRUNCATE_BYTES:
+            hit_bytes = True
+            break
+        preview_lines.append(line)
+        preview_bytes += line_bytes
+
+    removed = (total_bytes - preview_bytes) if hit_bytes else (len(lines) - len(preview_lines))
+    unit = "bytes" if hit_bytes else "lines"
+    preview = "\n".join(preview_lines)
+
+    output_path: Optional[str] = None
+    if session_id and tool_id:
+        from we0_agent.core.storage.tool_output_storage import ToolOutputStorageState
+
+        output_path = (await ToolOutputStorageState.write_output(session_id, tool_id, text)).as_posix()
+
+    hint_lines: List[str] = []
+    if output_path:
+        hint_lines.append(f"The tool call succeeded but the output was truncated. Full output saved to: {output_path}")
+        if await _truncate_has_task_tool(agent):
+            hint_lines.append(
+                "Use the Task tool to have an explore agent process this file with Grep and Read "
+                "(with offset/limit). Do NOT read the full file yourself - delegate to save context."
+            )
+        else:
+            hint_lines.append(
+                "Use Grep to search the full content or Read with offset/limit to view specific sections."
+            )
+
+    content_parts: List[str] = []
+    if preview:
+        content_parts.append(preview)
+    content_parts.append(f"...{removed} {unit} truncated...")
+    if hint_lines:
+        content_parts.append("\n".join(hint_lines))
+
+    return TruncateResult(
+        content="\n\n".join(content_parts),
+        truncated=True,
+        output_path=output_path,
+    )
+
+
+async def inject_system_reminders(
+        msgs: List[MessageWithParts],
+        session_id: str,
+        step: int,
+        last_finished: Optional[AssistantMessage],
+        provider_id: str,
+        model_id: str,
+) -> List[MessageWithParts]:
+    def _first_user() -> Optional[MessageWithParts]:
+        return next((m for m in msgs if isinstance(m.info, UserMessage)), None)
+
+    def _last_user() -> Optional[MessageWithParts]:
+        return next((m for m in reversed(msgs) if isinstance(m.info, UserMessage)), None)
+
+    def _compaction_anchor() -> Optional[MessageWithParts]:
+        first_user = _first_user()
+        if first_user is None:
+            return None
+        if any(isinstance(part, CompactionPart) for part in first_user.parts):
+            return first_user
+        return None
+
+    def _persistent_anchor() -> Optional[MessageWithParts]:
+        return _compaction_anchor() or _first_user()
+
+    def _current_user_anchor() -> Optional[MessageWithParts]:
+        return _compaction_anchor() or _last_user()
+
+    def _insert_persistent_part(mwp: MessageWithParts, part: TextPart) -> None:
+        insert_idx = 0
+        while insert_idx < len(mwp.parts):
+            existing = mwp.parts[insert_idx]
+            if isinstance(existing, TextPart) and existing.synthetic:
+                insert_idx += 1
+                continue
+            break
+        mwp.parts.insert(insert_idx, part)
+
+    # --- (0) AGENT.md 注入（第一轮持久化到首条 user message）---
+    if step == 1:
+        loaded = await load_agent_md_reminder()
+        if loaded is not None:
+            agent_path, agent_block = loaded
+            if has_synthetic_text(msgs, agent_block):
+                logger.info("[inject] skip duplicated AGENT.md reminder")
+            else:
+                anchor = _persistent_anchor()
+                if anchor is not None:
+                    reminder_part = TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=anchor.info.id,
+                        text=agent_block,
+                        synthetic=True,
+                        metadata={"source": "agent_md", "path": agent_path},
+                    )
+                    await Session.update_part(reminder_part)
+                    _insert_persistent_part(anchor, reminder_part)
+                    logger.info("[inject] AGENT.md persisted from {}", agent_path)
+
+    # --- (1) available-deferred-tools 注入（优先级最高，第一轮持久化）---
+    from we0_agent.core.session.tool_resolver import ToolResolver
+    from we0_agent.core.mcp.mcp_manager import MCPServerManager
+    if ToolResolver.supports_feature(provider_id, model_id, "defer_loading"):
+        all_tools = await MCPServerManager.get_tools()
+        lazy_names = MCPServerManager.get_lazy_tool_names(all_tools)
+        if lazy_names:
+            deferred_block = "\n".join([
+                "<available-deferred-tools>",
+                *sorted(lazy_names),
+                "</available-deferred-tools>",
+            ])
+            if not has_synthetic_text(msgs, deferred_block):
+                anchor = _current_user_anchor()
+                if anchor is not None:
+                    deferred_part = TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=anchor.info.id,
+                        text=deferred_block,
+                        synthetic=True,
+                        metadata={"source": "available_deferred_tools"},
+                    )
+                    await Session.update_part(deferred_part)
+                    _insert_persistent_part(anchor, deferred_part)
+                    logger.info("[inject] available-deferred-tools persisted, count={}", len(lazy_names))
+
+    # --- (2) 后台任务完成通知（内存注入，一次性，不需要持久化） ---
+    notifications = notification_manager.drain(session_id)
+    if notifications:
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, UserMessage):
+                for n in notifications:
+                    mwp.parts.append(TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=mwp.info.id,
+                        text=n.to_system_reminder(),
+                        synthetic=True,
+                    ))
+                break
+        logger.info(f"[inject] {len(notifications)} background task notifications")
+
+    # --- (3) skill reminder — 第一轮或 skills 变更时注入，写回 DB 持久化 ---
+    skill_reminder = skill_watcher.consume()
+    if skill_reminder is None and _compaction_anchor() is not None:
+        skill_reminder = skill_scanner.to_system_reminder()
+    if skill_reminder:
+        reminder_block = "\n".join([
+            "<system-reminder>",
+            skill_reminder,
+            "</system-reminder>",
+        ])
+        if has_synthetic_text(msgs, reminder_block):
+            logger.info("[inject] skip duplicated skill reminder")
+        else:
+            anchor = _current_user_anchor()
+            if anchor is not None:
+                reminder_part = TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=anchor.info.id,
+                    text=reminder_block,
+                    synthetic=True,
+                    metadata={"source": "skills"},
+                )
+                await Session.update_part(reminder_part)
+                _insert_persistent_part(anchor, reminder_part)
+                logger.info("[inject] skill reminder persisted to part={}", reminder_part.id)
+
+    # --- (4) Cron 调度通知（内存注入，一次性） ---
+    cron_payloads = cron_dispatcher.drain(session_id)
+    if cron_payloads:
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, UserMessage):
+                for cp in cron_payloads:
+                    mwp.parts.append(TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=mwp.info.id,
+                        text=cp.to_system_reminder(),
+                        synthetic=True,
+                    ))
+                break
+        logger.info(f"[inject] {len(cron_payloads)} cron prompt(s)")
+
+    # --- (5) step > 1 的 user message 包装
+    if step > 1 and last_finished:
+        wrapper_text = "\n".join([
+            "<system-reminder>",
+            "The user sent the following message.",
+            "Please address this message and continue with your tasks.",
+            "</system-reminder>",
+        ])
+        for mwp in msgs:
+            if not isinstance(mwp.info, UserMessage):
+                continue
+            mwp_idx = msgs.index(mwp)
+            finished_idx = next(
+                (i for i, m in enumerate(msgs) if m.info.id == last_finished.id), -1
+            )
+            if mwp_idx <= finished_idx:
+                continue
+            if any(
+                    isinstance(p, TextPart)
+                    and p.synthetic
+                    and (p.text or "").strip() == wrapper_text
+                    for p in mwp.parts
+            ):
+                continue
+            for idx, part in enumerate(mwp.parts):
+                if (
+                        not isinstance(part, TextPart)
+                        or part.ignored
+                        or part.synthetic
+                        or not part.text.strip()
+                ):
+                    continue
+                mwp.parts.insert(idx, TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=mwp.info.id,
+                    text=wrapper_text,
+                    synthetic=True,
+                ))
+                break
+
+    return msgs
+
+
+async def insert_reminders(
+        messages: List[MessageWithParts],
+        agent_name: str,
+        session_id: str,
+        session: Any,
+) -> List[MessageWithParts]:
+    """
+    Insert reminders for plan/build transitions.
+
+    - Path A (plan→build): Check plan file existence, append BUILD_SWITCH + hints
+    - Path B (enter plan): Create plan directory, append system prompt with workflow
+    """
+    if session is None:
+        return messages
+
+    last_user_mwp = next(
+        (m for m in reversed(messages) if isinstance(m.info, UserMessage)),
+        None,
+    )
+    if last_user_mwp is None:
+        return messages
+
+    last_assistant_mwp = next(
+        (m for m in reversed(messages) if isinstance(m.info, AssistantMessage)),
+        None,
+    )
+    last_assistant_agent = last_assistant_mwp.info.agent if last_assistant_mwp else None
+
+    plan = Session.plan(session)
+
+    # Path A: plan → build switch
+    if agent_name != "plan" and last_assistant_agent == "plan":
+        if os.path.exists(plan):
+            part = TextPart(
+                id=ascending_id("part"),
+                session_id=session_id,
+                message_id=last_user_mwp.info.id,
+                text=_BUILD_SWITCH + "\n\n" + f"A plan file exists at {plan}. You should execute on the plan defined within it",
+                synthetic=True,
+            )
+            await Session.update_part(part)
+            last_user_mwp.parts.append(part)
+        return messages
+
+    # Path B: enter plan mode
+    if agent_name == "plan" and last_assistant_agent != "plan":
+        plan_exists = os.path.exists(plan)
+        if not plan_exists:
+            os.makedirs(os.path.dirname(plan), exist_ok=True)
+
+        plan_file_info = (
+            f"A plan file already exists at {plan}. You can read it and make incremental edits using the edit tool."
+            if plan_exists
+            else f"No plan file exists yet. You should create your plan at {plan} using the write tool."
+        )
+
+        part = TextPart(
+            id=ascending_id("part"),
+            session_id=session_id,
+            message_id=last_user_mwp.info.id,
+            text=f"""<system-reminder>
+Plan mode is active. The user indicated that they do not want you to execute yet -- you MUST NOT make any edits (with the exception of the plan file mentioned below), run any non-readonly tools (including changing configs or making commits), or otherwise make any changes to the system. This supersedes any other instructions you have received.
+
+## Plan File Info:
+{plan_file_info}
+You should build your plan incrementally by writing to or editing this file. NOTE that this is the only file you are allowed to edit - other than this you are only allowed to take READ-ONLY actions.
+
+## Plan Workflow
+
+### Phase 1: Initial Understanding
+Goal: Gain a comprehensive understanding of the user's request by reading through code and asking them questions. Critical: In this phase you should only use the explore subagent type.
+
+1. Focus on understanding the user's request and the code associated with their request
+
+2. **Launch up to 3 explore agents IN PARALLEL** (single message, multiple tool calls) to efficiently explore the codebase.
+   - Use 1 agent when the task is isolated to known files, the user provided specific file paths, or you're making a small targeted change.
+   - Use multiple agents when: the scope is uncertain, multiple areas of the codebase are involved, or you need to understand existing patterns before planning.
+   - Quality over quantity - 3 agents maximum, but you should try to use the minimum number of agents necessary (usually just 1)
+   - If using multiple agents: Provide each agent with a specific search focus or area to explore. Example: One agent searches for existing implementations, another explores related components, a third investigates testing patterns
+
+3. After exploring the code, use the question tool to clarify ambiguities in the user request up front.
+
+### Phase 2: Design
+Goal: Design an implementation approach.
+
+Launch general agent(s) to design the implementation based on the user's intent and your exploration results from Phase 1.
+
+You can launch up to 1 agent(s) in parallel.
+
+**Guidelines:**
+- **Default**: Launch at least 1 Plan agent for most tasks - it helps validate your understanding and consider alternatives
+- **Skip agents**: Only for truly trivial tasks (typo fixes, single-line changes, simple renames)
+
+Examples of when to use multiple agents:
+- The task touches multiple parts of the codebase
+- It's a large refactor or architectural change
+- There are many edge cases to consider
+- You'd benefit from exploring different approaches
+
+Example perspectives by task type:
+- New feature: simplicity vs performance vs maintainability
+- Bug fix: root cause vs workaround vs prevention
+- Refactoring: minimal change vs clean architecture
+
+In the agent prompt:
+- Provide comprehensive background context from Phase 1 exploration including filenames and code path traces
+- Describe requirements and constraints
+- Request a detailed implementation plan
+
+### Phase 3: Review
+Goal: Review the plan(s) from Phase 2 and ensure alignment with the user's intentions.
+1. Read the critical files identified by agents to deepen your understanding
+2. Ensure that the plans align with the user's original request
+3. Use question tool to clarify any remaining questions with the user
+
+### Phase 4: Final Plan
+Goal: Write your final plan to the plan file (the only file you can edit).
+- Include only your recommended approach, not all alternatives
+- Ensure that the plan file is concise enough to scan quickly, but detailed enough to execute effectively
+- Include the paths of critical files to be modified
+- Include a verification section describing how to test the changes end-to-end (run the code, use MCP tools, run tests)
+
+### Phase 5: Call plan_exit tool
+At the very end of your turn, once you have asked the user questions and are happy with your final plan file - you should always call plan_exit to indicate to the user that you are done planning.
+This is critical - your turn should only end with either asking the user a question or calling plan_exit. Do not stop unless it's for these 2 reasons.
+
+**Important:** Use question tool to clarify requirements/approach, use plan_exit to request plan approval. Do NOT use question tool to ask "Is this plan okay?" - that's what plan_exit does.
+
+NOTE: At any point in time through this workflow you should feel free to ask the user questions or clarifications. Don't make large assumptions about user intent. The goal is to present a well researched plan to the user, and tie any loose ends before implementation begins.
+</system-reminder>""",
+            synthetic=True,
+        )
+        await Session.update_part(part)
+        last_user_mwp.parts.append(part)
+        return messages
+
+    return messages
+
+
+async def ensure_title(
+        session: Any,
+        history: List[MessageWithParts],
+        provider_id: str,
+        model_id: str,
+) -> None:
+    """
+    Generate title for conversation on first step.
+    """
+    if session is None:
+        return
+    session_id = session.id
+    if not session_id:
+        return
+
+    # Skip subtasks
+    if session.parent_id:
+        return
+
+    # Skip if not default title
+    if not Session.is_default_title(session.title):
+        return
+
+    # Find first real user message (non-synthetic parts)
+    first_real_user_idx = -1
+    for i, mwp in enumerate(history):
+        if not isinstance(mwp.info, UserMessage):
+            continue
+        all_synthetic = all(isinstance(p, TextPart) and p.synthetic for p in mwp.parts)
+        if not all_synthetic:
+            first_real_user_idx = i
+            break
+    if first_real_user_idx == -1:
+        return
+
+    # Only generate if exactly one real user message
+    real_user_count = sum(
+        1 for mwp in history
+        if isinstance(mwp.info, UserMessage)
+        and not all(isinstance(p, TextPart) and p.synthetic for p in mwp.parts)
+    )
+    if real_user_count != 1:
+        return
+
+    # Get title agent
+    agent = await Agent.get("title")
+    if agent is None:
+        return
+
+    # Build context messages (all messages up to first real user)
+    context_messages = history[:first_real_user_idx + 1]
+    first_real_user_mwp = history[first_real_user_idx]
+
+    # Subtask-only path preserved for compatibility
+    has_only_subtask = False
+    if has_only_subtask:
+        context_model_msgs = []
+
+    else:
+        context_model_msgs = messages_to_model(context_messages)
+
+    messages = [
+        {"role": "user", "content": "Generate a title for this conversation:\n"},
+        *context_model_msgs,
+    ]
+
+    # Use agent's system prompt with fast tier model
+    system_msgs: List[Dict[str, Any]] = []
+    if agent.prompt:
+        system_msgs = [{"role": "system", "content": agent.prompt}]
+
+    all_messages = system_msgs + messages
+
+    # Use fast tier model if available, fallback to current model
+    try:
+        from we0_agent.core.provider.model_provider import model_card_manager
+        title_provider_id, title_model_id = model_card_manager.get_tier_model_ids("fast")
+    except Exception:
+        title_provider_id, title_model_id = provider_id, model_id
+
+    abort = asyncio.Event()
+    stream_input = StreamInput(
+        provider_id=title_provider_id,
+        model_id=title_model_id,
+        messages=all_messages,
+        session_id=session_id,
+        abort=abort,
+        temperature=agent.temperature,
+        top_p=agent.top_p,
+    )
+
+    text = ""
+    try:
+        async for chunk in llm_stream(stream_input):
+            delta = chunk.choices[0].delta
+            if delta.content:
+                text += delta.content
+    except Exception as e:
+        logger.error(f"failed to generate title error={e}")
+        return
+
+    if not text:
+        return
+
+    # Clean think tags, get first non-empty line, truncate to 100 chars
+    cleaned_text = re.sub(r"<think>[\s\S]*?</think>\s*", "", text)
+    first_line = next(
+        (line.strip() for line in cleaned_text.split("\n") if line.strip()),
+        None,
+    )
+    if not first_line:
+        return
+
+    final_title = first_line[:97] + "..." if len(first_line) > 100 else first_line
+    await Session.set_title(session_id, final_title)

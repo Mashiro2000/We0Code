@@ -1,0 +1,337 @@
+"""MCP 工具管理器
+
+负责加载、过滤和导入外部 MCP 服务器到主 FastMCP 实例
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Dict, List
+
+from fastmcp import FastMCP
+from loguru import logger
+
+from we0_agent.core.mcp.mcp_config_loader import (
+    EnhancedMCPServerTypes,
+    BuiltinMCPServer,
+    ToolFilterConfig,
+    get_mcp_config_loader,
+)
+
+
+class MCPServerManager:
+    """MCP 服务器管理器"""
+
+    # 类变量：module_spec → FastMCP 实例缓存（key: "module.path:attr"）
+    _builtin_cache: Dict[str, FastMCP] = {}
+    _main_mcp: FastMCP | None = None
+    # initialize() 后缓存 builtin 工具名，供 get_lazy_tool_names() 区分 builtin/外部
+    _builtin_tool_names: set[str] = set()
+    # module_spec → 该模块注册的工具名集合（供 get_lazy_tool_names 按 server 精确匹配）
+    _module_tool_names: Dict[str, set[str]] = {}
+
+    @staticmethod
+    def get_main_mcp() -> FastMCP:
+        if MCPServerManager._main_mcp is None:
+            MCPServerManager._main_mcp = FastMCP(name="we0-agent")
+        return MCPServerManager._main_mcp
+
+    @staticmethod
+    def reset():
+        """重置所有状态（用于测试或重新初始化）"""
+        MCPServerManager._main_mcp = None
+        MCPServerManager._builtin_cache.clear()
+        MCPServerManager._builtin_tool_names.clear()
+        MCPServerManager._module_tool_names.clear()
+
+    @staticmethod
+    async def initialize():
+        """初始化：加载所有 builtin + 外部 MCP 到主实例"""
+        mcp = MCPServerManager.get_main_mcp()
+        await MCPServerManager.load_builtins_from_config(mcp)
+        await MCPServerManager.load_servers_from_config(mcp)
+        # 缓存 builtin 工具名，initialize 后只需一次 list_tools
+        for module_spec, mcp_instance in MCPServerManager._builtin_cache.items():
+            tool_names: set[str] = set()
+            for t in await mcp_instance.list_tools():
+                MCPServerManager._builtin_tool_names.add(t.name)
+                tool_names.add(t.name)
+            MCPServerManager._module_tool_names[module_spec] = tool_names
+
+        logger.info("MCPServerManager initialized")
+
+    @staticmethod
+    def get_module_tool_names(module_spec: str) -> set[str]:
+        """返回指定 builtin module 注册的工具名集合。"""
+        return MCPServerManager._module_tool_names.get(module_spec, set())
+
+    @staticmethod
+    def get_mount_prefix(server_name: str, config: EnhancedMCPServerTypes) -> str | None:
+        """Return the FastMCP mount prefix for a server.
+
+        Builtins keep their configured prefix as-is.
+        External servers are namespaced under ``mcp__`` and, when the user does
+        not provide a prefix, default to ``<server_name>_`` so FastMCP produces
+        names like ``mcp__context7__tool_name``.
+        """
+        if isinstance(config, BuiltinMCPServer):
+            return config.prefix
+
+        prefix = (config.prefix or "").strip()
+        if not prefix:
+            return f"mcp__{server_name}_"
+        if prefix.startswith("mcp__"):
+            return prefix
+        return f"mcp__{prefix}"
+
+    @staticmethod
+    def get_tool_name_prefix(server_name: str, config: EnhancedMCPServerTypes) -> str:
+        """Return the actual mounted tool-name prefix including FastMCP joiner."""
+        prefix = MCPServerManager.get_mount_prefix(server_name, config)
+        if not prefix:
+            return ""
+        return f"{prefix}_"
+
+    @staticmethod
+    def _get_enabled_builtin_configs_by_module() -> Dict[str, List[BuiltinMCPServer]]:
+        """Group enabled builtin configs by module for raw FunctionTool filtering."""
+        config = get_mcp_config_loader()
+        builtin_configs_by_module: Dict[str, List[BuiltinMCPServer]] = {}
+
+        for server in config.get_enabled_servers().values():
+            if isinstance(server, BuiltinMCPServer):
+                builtin_configs_by_module.setdefault(server.module, []).append(server)
+
+        return builtin_configs_by_module
+
+    @staticmethod
+    def _get_enabled_external_configs() -> Dict[str, EnhancedMCPServerTypes]:
+        """Return enabled external server configs keyed by server name."""
+        config = get_mcp_config_loader()
+        return {
+            name: server
+            for name, server in config.get_enabled_servers().items()
+            if not isinstance(server, BuiltinMCPServer)
+        }
+
+    @staticmethod
+    def get_lazy_tool_names(all_tools: List) -> set[str]:
+        """从已有工具列表中，返回所有标记了 lazy 的工具名集合。
+
+        接收 get_tools() 已返回的列表，避免重复 list_tools() IO。
+        工具名以挂载后的实际名字（含 prefix）为准。
+        """
+        config = get_mcp_config_loader()
+        lazy_names: set[str] = set()
+
+        for server_name, server_config in config.get_enabled_servers().items():
+            if server_config.lazy is False:
+                continue
+
+            mounted_prefix = MCPServerManager.get_tool_name_prefix(server_name, server_config)
+            if isinstance(server_config, BuiltinMCPServer):
+                # 用 module_spec 精确取该 server 自己注册的工具名，避免跨 server 污染
+                own_names = MCPServerManager.get_module_tool_names(server_config.module)
+                if mounted_prefix:
+                    candidate_tools = [
+                        t for t in all_tools
+                        if t.name in own_names and t.name.startswith(mounted_prefix)
+                    ]
+                else:
+                    candidate_tools = [t for t in all_tools if t.name in own_names]
+            else:
+                candidate_tools = [t for t in all_tools if t.name.startswith(mounted_prefix)]
+
+            for tool in candidate_tools:
+                bare_name = tool.name
+                if mounted_prefix and bare_name.startswith(mounted_prefix):
+                    bare_name = bare_name[len(mounted_prefix):]
+                if not MCPServerManager.should_include_tool(bare_name, server_config.tool_filters):
+                    continue
+                if server_config.is_tool_lazy(bare_name):
+                    lazy_names.add(tool.name)
+
+        return lazy_names
+
+    @staticmethod
+    async def get_tools() -> List:
+        """返回所有可用工具列表。
+
+        - builtin：从子 mcp 直接 list_tools() 拿原始 FunctionTool，
+          保证 set_context(ToolContext) 注入能穿透到工具函数。
+        - 外部 MCP：从主 mcp list_tools() 里筛出非 builtin 的工具（FastMCPProviderTool）。
+        """
+        # builtin — 原始 FunctionTool（直接从子 mcp 收集）
+        all_tools: List = []
+        builtin_configs_by_module = MCPServerManager._get_enabled_builtin_configs_by_module()
+
+        for module_spec, mcp_instance in MCPServerManager._builtin_cache.items():
+            module_configs = builtin_configs_by_module.get(module_spec, [])
+            if not module_configs:
+                continue
+
+            tools = await mcp_instance.list_tools()
+            all_tools.extend([
+                t for t in tools
+                if any(
+                    MCPServerManager.should_include_tool(t.name, server_config.tool_filters)
+                    for server_config in module_configs
+                )
+            ])
+
+        # 外部 MCP — 按已启用 external server 的挂载前缀精确收集，避免 builtin 从 main_mcp 回流
+        mounted_tools = await MCPServerManager.get_main_mcp().list_tools()
+        external_configs = MCPServerManager._get_enabled_external_configs()
+        for server_name, server_config in external_configs.items():
+            mounted_prefix = MCPServerManager.get_tool_name_prefix(server_name, server_config)
+            for tool in mounted_tools:
+                if not tool.name.startswith(mounted_prefix):
+                    continue
+
+                bare_name = tool.name[len(mounted_prefix):]
+                if not MCPServerManager.should_include_tool(bare_name, server_config.tool_filters):
+                    continue
+
+                all_tools.append(tool)
+
+        return all_tools
+
+    @staticmethod
+    def _load_builtin_mcp(module_spec: str) -> FastMCP:
+        if module_spec in MCPServerManager._builtin_cache:
+            return MCPServerManager._builtin_cache[module_spec]
+
+        if ":" not in module_spec:
+            raise ValueError(f"Invalid module spec '{module_spec}': expected 'module.path:attr'")
+        module_path, attr = module_spec.split(":", 1)
+
+        # 基本安全校验：只允许合法的 Python 标识符和点号
+        if not re.match(r'^[\w.]+$', module_path) or not re.match(r'^\w+$', attr):
+            raise ValueError(f"Invalid module spec '{module_spec}': contains illegal characters")
+
+        module = __import__(module_path, fromlist=[attr])
+        mcp_instance = getattr(module, attr)
+
+        if not isinstance(mcp_instance, FastMCP):
+            raise TypeError(f"'{module_spec}' is not a FastMCP instance, got {type(mcp_instance).__name__}")
+
+        MCPServerManager._builtin_cache[module_spec] = mcp_instance
+        return mcp_instance
+
+    @staticmethod
+    async def _build_builtin_provider(config: BuiltinMCPServer):
+        """Wrap a builtin FastMCP with per-mount visibility transforms."""
+        from fastmcp.server.providers.fastmcp_provider import FastMCPProvider
+        from fastmcp.server.transforms import Visibility
+
+        module_mcp = MCPServerManager._load_builtin_mcp(config.module)
+        provider = FastMCPProvider(module_mcp)
+        tools = await module_mcp.list_tools()
+
+        disabled_names = {
+            tool.name
+            for tool in tools
+            if not MCPServerManager.should_include_tool(tool.name, config.tool_filters)
+        }
+        if disabled_names:
+            provider = provider.wrap_transform(
+                Visibility(False, names=disabled_names, components={"tool"})
+            )
+
+        return provider, len(tools), len(tools) - len(disabled_names)
+
+    @staticmethod
+    async def load_builtins_from_config(target_mcp: FastMCP):
+        logger.info("【Stage 1】Loading builtin MCP tools...")
+        config = get_mcp_config_loader()
+        builtin_servers = {
+            name: server for name, server in config.mcpServers.items()
+            if isinstance(server, BuiltinMCPServer)
+        }
+
+        if not builtin_servers:
+            logger.info("  No builtin servers configured")
+            return
+
+        for server_name, server_config in builtin_servers.items():
+            if not server_config.enabled:
+                logger.debug(f"  ⊘ Skipped: {server_name} (disabled)")
+                continue
+
+            try:
+                provider, total, active = await MCPServerManager._build_builtin_provider(server_config)
+                target_mcp.add_provider(
+                    provider,
+                    namespace=MCPServerManager.get_mount_prefix(server_name, server_config) or "",
+                )
+                logger.info(f"  ✓ Loaded: {server_name} ({active}/{total} tools)")
+            except (ImportError, AttributeError, TypeError, ValueError) as e:
+                logger.error(f"  ✗ Failed to load '{server_name}': {e}")
+
+    @staticmethod
+    def _matches_patterns(tool_name: str, patterns: list[str]) -> bool:
+        for pattern in patterns:
+            if pattern.startswith("regex:"):
+                try:
+                    if re.match(pattern[6:], tool_name):
+                        return True
+                except re.error as e:
+                    logger.warning(f"Invalid regex pattern '{pattern}': {e}")
+            elif pattern == tool_name:
+                return True
+        return False
+
+    @staticmethod
+    def should_include_tool(tool_name: str, filters: ToolFilterConfig | None) -> bool:
+        if not filters:
+            return True
+        if filters.allowed and not MCPServerManager._matches_patterns(tool_name, filters.allowed):
+            return False
+        if filters.rejected and MCPServerManager._matches_patterns(tool_name, filters.rejected):
+            return False
+        return True
+
+    @staticmethod
+    async def load_server(
+            server_name: str,
+            config: EnhancedMCPServerTypes,
+            target_mcp: FastMCP,
+    ):
+        try:
+            from fastmcp.server import create_proxy
+            standard_config = config.to_standard_mcp_server()
+            proxy = create_proxy({"mcpServers": {server_name: standard_config.model_dump(exclude_none=True)}})
+            proxy_tools = await proxy.list_tools()
+
+            disabled_names: set[str] = set()
+            if config.tool_filters:
+                for tool in proxy_tools:
+                    if not MCPServerManager.should_include_tool(tool.name, config.tool_filters):
+                        disabled_names.add(tool.name)
+
+            if disabled_names:
+                proxy.disable(names=disabled_names)
+
+            target_mcp.mount(proxy, prefix=MCPServerManager.get_mount_prefix(server_name, config))
+            active = len(proxy_tools) - len(disabled_names)
+            logger.info(f"  ✓ Loaded external: {server_name} ({active}/{len(proxy_tools)} tools)")
+        except Exception as e:
+            logger.error(f"  ✗ Failed to load '{server_name}': {e}")
+
+    @staticmethod
+    async def load_servers_from_config(target_mcp: FastMCP):
+        config = get_mcp_config_loader()
+        external_servers = {
+            name: server for name, server in config.get_enabled_servers().items()
+            if not isinstance(server, BuiltinMCPServer)
+        }
+
+        if not external_servers:
+            logger.info("  No external MCP servers found in config")
+            return
+
+        await asyncio.gather(*[
+            MCPServerManager.load_server(name, cfg, target_mcp)
+            for name, cfg in external_servers.items()
+        ])

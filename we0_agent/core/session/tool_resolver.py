@@ -1,0 +1,371 @@
+"""ToolResolver — 工具解析、构建、执行的统一入口
+
+将 prompt.py 中工具相关逻辑集中到此类，职责：
+  - supports_feature(): 按 provider family + model features 判断能力
+  - resolve():          构建 litellm 工具 schema 列表 + 统一执行函数
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from fastmcp.server.context import set_context
+from fastmcp.tools.function_tool import FunctionTool
+from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field
+
+from we0_agent.common.constants.constants import Constants
+from we0_agent.core.mcp.builtins.agent import build_description
+from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.mcp.mcp_manager import MCPServerManager
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import (
+    ToolExecuteAfterHookInput,
+    ToolExecuteAfterHookOutput,
+    ToolExecuteBeforeHookInput,
+    ToolExecuteBeforeHookOutput,
+)
+from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.helper.loop_helper import race_abort, truncate_output
+from we0_agent.core.session.message import ToolStateRunning
+from we0_agent.core.session.session import Session
+from we0_agent.core.session.tool_activation import ToolActivationManager
+
+
+# ── 数据结构 ──────────────────────────────────────────────────────────────────
+
+class ToolExecutionResult(BaseModel):
+    output: str
+    title: str
+    metadata: dict
+    attachments: Optional[list] = None
+    permission_feedbacks: list[str] = Field(default_factory=list)
+    # ToolSearch 专用：非空时在 tool_result content 里注入 tool_reference blocks
+    tool_references: Optional[list[str]] = None
+
+
+class ResolvedTools(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    litellm_tools: Optional[List[Dict[str, Any]]]
+    execute: Callable[[str, str, dict], Awaitable[ToolExecutionResult]]
+
+
+# ── ToolResolver ──────────────────────────────────────────────────────────────
+
+class ToolResolver:
+
+    @staticmethod
+    def get_provider_family(provider_id: str) -> Optional[str]:
+        """返回 provider family，查找失败返回 None。"""
+        try:
+            return model_card_manager.get_active_provider(provider_id).family
+        except KeyError:
+            return None
+
+    @staticmethod
+    def supports_feature(provider_id: str, model_id: str, feature: str) -> bool:
+        """判断指定 provider/model 是否支持某个 feature。
+
+        按 provider family match case 分支，anthropic / openai 细查 model features，
+        其余 family 一律返回 False。查找异常静默降级。
+        """
+        try:
+            provider = model_card_manager.get_active_provider(provider_id)
+            match provider.family:
+                case "anthropic" | "openai":
+                    return model_card_manager.find_model(model_id, provider_id).supports(feature)
+                case _:
+                    return False
+        except KeyError:
+            return False
+
+    @staticmethod
+    def build_tool_schema(
+            tool: Any,
+            agent_tool_description: str,
+            supports_defer: bool,
+            lazy_names: set[str],
+    ) -> Dict[str, Any]:
+        """构建单个工具的 litellm schema，按需注入 defer_loading。"""
+        schema: Dict[str, Any] = {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": (
+                    agent_tool_description
+                    if tool.name == Constants.ToolNames.AGENT
+                    else tool.description
+                ),
+                "parameters": tool.parameters,
+            },
+        }
+        if (
+                supports_defer
+                and tool.name in lazy_names
+                and tool.name != Constants.ToolNames.TOOL_SEARCH
+        ):
+            schema["defer_loading"] = True
+        return schema
+
+    @staticmethod
+    async def resolve(
+            session_id: str,
+            message_id: str,
+            abort: asyncio.Event,
+            agent_name: str,
+            messages: Optional[List[Any]],
+            processor: Any,
+            provider_id: str,
+            model_id: str,
+            parent_session_id: Optional[str] = None,
+            activation: Optional[ToolActivationManager] = None,
+            is_first_step: bool = False,
+    ) -> ResolvedTools:
+        """Build litellm tool schema list + unified execution function.
+
+        Track 1 (Builtin FunctionTool): context injection → set_context → tool.run()
+        Track 2 (External MCP):         context injection → ctx.tool_ask() → tool.run() → content parsing → truncate
+        """
+
+        all_tools = await MCPServerManager.get_tools()
+        tool_map: Dict[str, Any] = {t.name: t for t in all_tools}
+
+        supports_defer = ToolResolver.supports_feature(provider_id, model_id, "defer_loading")
+        lazy_names = MCPServerManager.get_lazy_tool_names(all_tools) if supports_defer else set()
+
+        # defer_loading 激活管理：fresh in-memory entry 的首次请求前恢复历史激活记录
+        if supports_defer and activation is not None and is_first_step:
+            await activation.restore(session_id, messages=messages)
+
+        # 动态构建 Agent tool description
+        # NOTE: 延迟 import — 循环依赖 prompt → mcp.builtins.agent → agent_manager → prompt
+        agent_tool_description = await build_description(caller_agent=agent_name)
+
+        # 已激活的 deferred 工具名（仅 supports_defer 时有意义）
+        activated_names = (
+            activation.get_activated(session_id)
+            if supports_defer and activation is not None
+            else frozenset()
+        )
+
+        litellm_tools: Optional[List[Dict[str, Any]]] = [
+            ToolResolver.build_tool_schema(
+                t, agent_tool_description,
+                supports_defer, lazy_names
+            )
+            for t in tool_map.values()
+            # supports_defer 时：deferred 工具只有已激活才进请求体；非 deferred 工具始终包含。
+            # ToolSearch 始终视为非 deferred，避免误配置 lazy 后被过滤掉。
+            # 非 supports_defer 时：TOOL_SEARCH 本身无意义，过滤掉
+            if (
+                supports_defer and (
+                    t.name == Constants.ToolNames.TOOL_SEARCH
+                    or t.name not in lazy_names
+                    or t.name in activated_names
+                )
+                or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
+            )
+        ] or None
+
+        def _make_metadata_cb(call_id: str, tool_input: dict):
+            async def cb(title: Optional[str] = None, metadata: Optional[Any] = None):
+                match = processor.part_from_tool_call(call_id)
+                if match and isinstance(match.state, ToolStateRunning):
+                    updated_state = ToolStateRunning(
+                        input=tool_input,
+                        title=title,
+                        metadata=metadata,
+                        time=match.state.time,
+                    )
+                    match.state = updated_state
+                    await Session.update_part(match)
+
+            return cb
+
+        def _make_context(call_id: str, tool_input: dict) -> ToolContext:
+            return ToolContext(
+                session_id=session_id,
+                message_id=message_id,
+                call_id=call_id,
+                abort=abort,
+                agent=agent_name,
+                messages=messages,
+                metadata_cb=_make_metadata_cb(call_id, tool_input),
+                parent_session_id=parent_session_id,
+            )
+
+        async def _finalize_result(call_id: str, result: ToolExecutionResult) -> ToolExecutionResult:
+            truncated = await truncate_output(
+                result.output or "",
+                agent=agent_name,
+                session_id=session_id,
+                tool_id=call_id,
+            )
+            result.output = truncated.content
+            result.metadata = {
+                **(result.metadata or {}),
+                "truncated": truncated.truncated,
+                **({"output_path": truncated.output_path} if truncated.output_path else {}),
+            }
+            return result
+
+        async def _execute(call_id: str, tool_name: str, tool_input: dict) -> ToolExecutionResult:
+            tool_info = tool_map.get(tool_name)
+            if tool_info is None:
+                raise ValueError(f"Unknown tool: {tool_name}")
+
+            before = await PluginManager.trigger(
+                "tool.execute.before",
+                ToolExecuteBeforeHookInput(
+                    session_id=session_id,
+                    message_id=message_id,
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    agent=agent_name,
+                ),
+                ToolExecuteBeforeHookOutput(args=copy.deepcopy(tool_input)),
+            )
+            tool_input = before.args
+
+            match = processor.part_from_tool_call(call_id)
+            if match and isinstance(match.state, ToolStateRunning):
+                match.state = ToolStateRunning(
+                    input=tool_input,
+                    title=match.state.title,
+                    metadata=match.state.metadata,
+                    time=match.state.time,
+                )
+                await Session.update_part(match)
+
+            ctx = _make_context(call_id, tool_input)
+
+            if isinstance(tool_info, FunctionTool):
+                # Track 1: Builtin — 注入 ToolContext via set_context
+                with set_context(ctx):
+                    tool_result = await race_abort(tool_info.run(tool_input), abort)
+
+                output_text = ""
+                if tool_result.content:
+                    output_text = "".join(
+                        c.text for c in tool_result.content if hasattr(c, "text")
+                    )
+                sc = tool_result.structured_content if isinstance(
+                    tool_result.structured_content, dict
+                ) else None
+                tool_references = sc.pop("tool_references", None) if sc else None
+                logger.debug(f"tool_execute tool={tool_name} output={output_text!r} tool_references={tool_references}")
+
+                # 运行时激活：ToolSearch 返回 tool_reference 时记录（仅模型支持时）
+                if tool_references and supports_defer and activation is not None:
+                    activation.activate_many(session_id, tool_references)
+
+                result = ToolExecutionResult(
+                    output=output_text,
+                    title="",
+                    metadata=sc or {},
+                    permission_feedbacks=ctx.tool_drain_permission_feedbacks(),
+                    tool_references=tool_references,
+                )
+                after = await PluginManager.trigger(
+                    "tool.execute.after",
+                    ToolExecuteAfterHookInput(
+                        session_id=session_id,
+                        message_id=message_id,
+                        call_id=call_id,
+                        tool_name=tool_name,
+                        agent=agent_name,
+                        args=copy.deepcopy(tool_input),
+                    ),
+                    ToolExecuteAfterHookOutput(
+                        title=result.title,
+                        output=result.output,
+                        metadata=copy.deepcopy(result.metadata),
+                        attachments=copy.deepcopy(result.attachments),
+                    ),
+                )
+                result.title = after.title
+                result.output = after.output
+                result.metadata = after.metadata
+                result.attachments = after.attachments
+                return await _finalize_result(call_id, result)
+            else:
+                # Track 2: 外部 MCP — permission check + content 解析
+                permission_name = Constants.ToolPermissionMap.permission_for_tool_name(tool_name)
+                await ctx.tool_ask(permission=permission_name)
+                tool_result = await race_abort(tool_info.run(tool_input), abort)
+
+                text_parts: List[str] = []
+                attachments: List[dict] = []
+
+                if tool_result.content:
+                    for item in tool_result.content:
+                        if hasattr(item, "text"):
+                            text_parts.append(item.text)
+                        elif hasattr(item, "data") and hasattr(item, "mimeType"):
+                            attachments.append({
+                                "type": "file",
+                                "mime": item.mimeType,
+                                "url": f"data:{item.mimeType};base64,{item.data}",
+                            })
+                        elif hasattr(item, "resource"):
+                            resource = item.resource
+                            if hasattr(resource, "text") and resource.text:
+                                text_parts.append(resource.text)
+                            if hasattr(resource, "blob") and resource.blob:
+                                mime = getattr(resource, "mimeType",
+                                               "application/octet-stream") or "application/octet-stream"
+                                attachments.append({
+                                    "type": "file",
+                                    "mime": mime,
+                                    "url": f"data:{mime};base64,{resource.blob}",
+                                    "filename": getattr(resource, "uri", None),
+                                })
+
+                raw_text = "\n\n".join(text_parts)
+                meta: dict = {}
+                if isinstance(tool_result.structured_content, dict):
+                    meta = dict(tool_result.structured_content)
+
+                from we0_agent.core.session.processor import ascending_id
+
+                for att in attachments:
+                    att["id"] = ascending_id("part")
+                    att["session_id"] = session_id
+                    att["message_id"] = message_id
+
+                result = ToolExecutionResult(
+                    output=raw_text,
+                    title="",
+                    metadata=meta,
+                    attachments=attachments if attachments else None,
+                    permission_feedbacks=ctx.tool_drain_permission_feedbacks(),
+                )
+                after = await PluginManager.trigger(
+                    "tool.execute.after",
+                    ToolExecuteAfterHookInput(
+                        session_id=session_id,
+                        message_id=message_id,
+                        call_id=call_id,
+                        tool_name=tool_name,
+                        agent=agent_name,
+                        args=copy.deepcopy(tool_input),
+                    ),
+                    ToolExecuteAfterHookOutput(
+                        title=result.title,
+                        output=result.output,
+                        metadata=copy.deepcopy(result.metadata),
+                        attachments=copy.deepcopy(result.attachments),
+                    ),
+                )
+                result.title = after.title
+                result.output = after.output
+                result.metadata = after.metadata
+                result.attachments = after.attachments
+                return await _finalize_result(call_id, result)
+
+        return ResolvedTools(
+            litellm_tools=litellm_tools,
+            execute=_execute,
+        )

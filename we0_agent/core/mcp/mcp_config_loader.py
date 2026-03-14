@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional, Dict, List
+
+from fastmcp.mcp_config import MCPConfig, StdioMCPServer, RemoteMCPServer
+from fastmcp.utilities.types import FastMCPBaseModel
+from pydantic import BaseModel, Field, field_validator
+
+from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.settings import get_settings
+
+settings = get_settings()
+
+
+class ToolFilterConfig(BaseModel):
+    allowed: Optional[List[str]] = Field(
+        default=None,
+        description="Allowlist: only load these tools (supports regex, prefix with 'regex:')",
+    )
+    rejected: Optional[List[str]] = Field(
+        default=None,
+        description="Blocklist: exclude these tools (supports regex, prefix with 'regex:')",
+    )
+
+
+class _EnhancedMCPServerMixin(FastMCPBaseModel):
+    enabled: bool = Field(
+        default=True,
+        description="Whether to enable this server",
+    )
+
+    prefix: str | None = Field(
+        default=None,
+        description="Tool prefix when importing the server",
+    )
+
+    tool_filters: Optional[ToolFilterConfig] = Field(
+        default=None,
+        description="Tool filter configuration",
+    )
+
+    lazy: bool | List[str] = Field(
+        default=False,
+        description=(
+            "Deferred loading control. "
+            "false = all tools load immediately (default); "
+            "true = all tools deferred; "
+            '["tool_a", "tool_b"] = only those tools deferred'
+        ),
+    )
+
+    @field_validator("lazy")
+    @classmethod
+    def _validate_lazy(cls, v: bool | List[str]) -> bool | List[str]:
+        if isinstance(v, list) and len(v) == 0:
+            raise ValueError("lazy list must not be empty; use false to disable deferred loading")
+        return v
+
+    def is_tool_lazy(self, tool_name: str) -> bool:
+        """判断指定工具是否应该 defer_loading"""
+        if self.lazy is False:
+            return False
+        if self.lazy is True:
+            return True
+        # list[str]：只有列表中的工具才 deferred
+        return tool_name in self.lazy
+
+    def to_standard_mcp_server(self):
+        """转换为标准 MCP 服务器配置对象（移除增强字段）"""
+        config = self.model_dump(
+            exclude={"enabled", "prefix", "tool_filters", "lazy"},
+            exclude_none=True
+        )
+
+        if isinstance(self, EnhancedStdioMCPServer):
+            return StdioMCPServer.model_validate(config)
+        elif isinstance(self, EnhancedRemoteMCPServer):
+            return RemoteMCPServer.model_validate(config)
+        else:
+            raise TypeError(f"Unknown config type: {type(self).__name__}")
+
+
+class EnhancedStdioMCPServer(_EnhancedMCPServerMixin, StdioMCPServer):
+    ...
+
+
+class EnhancedRemoteMCPServer(_EnhancedMCPServerMixin, RemoteMCPServer):
+    ...
+
+
+class BuiltinMCPServer(_EnhancedMCPServerMixin):
+    """内置 MCP 服务器配置"""
+    type: str = Field(default="builtin", description="Server type (builtin)")
+    module: str = Field(
+        description="Python module path (e.g., 'we0_agent.core.mcp.builtins.todos:mcp')"
+    )
+
+
+EnhancedMCPServerTypes = EnhancedStdioMCPServer | EnhancedRemoteMCPServer | BuiltinMCPServer
+
+
+class EnhancedMCPConfig(MCPConfig):
+    mcpServers: Dict[str, EnhancedMCPServerTypes] = Field(default_factory=dict)
+
+    def get_server(self, name: str) -> Optional[EnhancedMCPServerTypes]:
+        return self.mcpServers.get(name)
+
+    def get_active_servers(self) -> List[EnhancedMCPServerTypes]:
+        return [s for s in self.mcpServers.values() if s.enabled]
+
+    def get_enabled_servers(self) -> Dict[str, EnhancedMCPServerTypes]:
+        return {name: s for name, s in self.mcpServers.items() if s.enabled}
+
+
+@lru_cache(maxsize=1)
+def get_mcp_config_loader() -> EnhancedMCPConfig:
+    config_path = (settings.mcp_server_config if settings else None) or Constants.PathConstants.McpConfig
+    path = Path(config_path)
+    if not path.exists():
+        raise FileNotFoundError(f"MCP config not found: {path}")
+    return EnhancedMCPConfig.from_file(path)

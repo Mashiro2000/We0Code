@@ -1,0 +1,1092 @@
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from prompt_toolkit.enums import EditingMode
+from rich.console import Group, RenderableType
+from rich.live import Live
+from rich.panel import Panel
+from rich.text import Text
+
+from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import SessionInfo
+from we0_agent.core.project.instance import Instance
+from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
+from we0_agent.core.session.message import FileDiff, TextPart, UserMessage
+from we0_agent.core.session.revert import SessionRevert, compute_diff
+from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.ui.console import console
+from we0_agent.ui.keyboard import KeyboardListener, KeyEvent
+from we0_agent.ui.transcript import repaint_session_transcript, reset_terminal_view
+from we0_agent.ui.welcome import print_welcome_card
+
+if TYPE_CHECKING:
+    from we0_agent.ui.shell_app import Shell
+
+type ShellSlashCmdFunc = Callable[[Any, str], None | Awaitable[None]]
+
+# ---------------------------------------------------------------------------
+# SlashCommand + registry
+# ---------------------------------------------------------------------------
+
+
+class SlashCommand(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    name: str
+    description: str
+    func: ShellSlashCmdFunc
+    aliases: list[str] = Field(default_factory=list)
+
+    def slash_name(self) -> str:
+        return f"/{self.name}"
+
+
+class SlashCommandRegistry:
+    def __init__(self) -> None:
+        self._commands: dict[str, SlashCommand] = {}
+
+    def command(
+        self,
+        func: ShellSlashCmdFunc | None = None,
+        *,
+        name: str | None = None,
+        aliases: list[str] | None = None,
+        description: str = "",
+    ) -> Any:
+        """Decorator — can be used as @registry.command or @registry.command(aliases=[...])."""
+
+        def _register(fn: ShellSlashCmdFunc) -> ShellSlashCmdFunc:
+            cmd_name = name or fn.__name__
+            cmd_desc = description or (fn.__doc__ or "").strip().splitlines()[0]
+            cmd = SlashCommand(
+                name=cmd_name,
+                description=cmd_desc,
+                func=fn,
+                aliases=aliases or [],
+            )
+            self._commands[cmd_name] = cmd
+            for alias in cmd.aliases:
+                self._commands[alias] = cmd
+            return fn
+
+        if func is not None:
+            return _register(func)
+        return _register
+
+    def find_command(self, name: str) -> SlashCommand | None:
+        return self._commands.get(name)
+
+    def list_commands(self) -> list[SlashCommand]:
+        seen: set[str] = set()
+        result: list[SlashCommand] = []
+        for cmd in self._commands.values():
+            if cmd.name not in seen:
+                seen.add(cmd.name)
+                result.append(cmd)
+        return sorted(result, key=lambda c: c.name)
+
+
+# ---------------------------------------------------------------------------
+# 全局注册表
+# ---------------------------------------------------------------------------
+
+registry = SlashCommandRegistry()          # agent mode
+shell_mode_registry = SlashCommandRegistry()  # shell mode
+
+
+class ShellExit(Exception):
+    pass
+
+
+def _looks_like_path_input(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return False
+
+    token = stripped.split(None, 1)[0]
+    if len(token) <= 1:
+        return False
+
+    # Absolute paths like /Users/foo, /tmp/file, /.env should not be treated
+    # as slash commands.
+    if "/" in token[1:] or token.startswith("/.") or "." in token[1:]:
+        return True
+
+    try:
+        return Path(token).exists()
+    except OSError:
+        return False
+
+
+def parse_slash_command_call(text: str) -> tuple[str, str] | None:
+    """Return (name, args) if text is a slash command, else None."""
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return None
+    if _looks_like_path_input(stripped):
+        return None
+    rest = stripped[1:]
+    parts = rest.split(None, 1)
+    if not parts:
+        return None
+    return parts[0], parts[1] if len(parts) > 1 else ""
+
+
+@dataclass(frozen=True)
+class _ModelChoice:
+    provider_id: str
+    model_id: str
+    description: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.provider_id}/{self.model_id}"
+
+
+@dataclass(frozen=True)
+class _SessionChoice:
+    session_id: str
+    title: str
+    updated_at_ms: int
+    message_count: int
+
+
+@dataclass(frozen=True)
+class RewindChoice:
+    message_id: str | None
+    preview: str
+    input_text: str
+    created_at_ms: int
+    current: bool = False
+    additions: int = 0
+    deletions: int = 0
+    diffs: tuple[FileDiff, ...] = ()
+
+
+RewindMode = Literal["conversation", "both"]
+
+
+@dataclass(frozen=True)
+class RewindRequest:
+    choice: RewindChoice
+    mode: RewindMode | None
+
+
+def _reload_manager_from_models_toml() -> ModelCardManager:
+    prev_provider = model_card_manager.default_provider
+    prev_model = model_card_manager.default_model
+    fresh = ModelCardManager.parse_toml(Constants.PathConstants.ModelPath)
+    # Keep the exported singleton object identity, only refresh provider/model catalog.
+    model_card_manager.tiers = fresh.tiers
+    model_card_manager.providers = fresh.providers
+
+    # Preserve runtime-selected default model if it still exists; otherwise fallback to file default.
+    try:
+        model_card_manager.find_model(prev_model, prev_provider)
+        model_card_manager.default_provider = prev_provider
+        model_card_manager.default_model = prev_model
+    except Exception:
+        model_card_manager.default_provider = fresh.default_provider
+        model_card_manager.default_model = fresh.default_model
+
+    return model_card_manager
+
+
+def _persist_default_model_to_toml(provider_id: str, model_id: str) -> None:
+    path = Constants.PathConstants.ModelPath
+    with open(path, encoding="utf-8") as f:
+        lines = f.readlines()
+
+    replaced_provider = False
+    replaced_model = False
+    out: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("default_provider ="):
+            out.append(f'default_provider = "{provider_id}"\n')
+            replaced_provider = True
+            continue
+        if stripped.startswith("default_model ="):
+            out.append(f'default_model = "{model_id}"\n')
+            replaced_model = True
+            continue
+        out.append(line)
+
+    if not replaced_provider:
+        out.insert(0, f'default_provider = "{provider_id}"\n')
+    if not replaced_model:
+        insert_at = 1 if out else 0
+        out.insert(insert_at, f'default_model = "{model_id}"\n')
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(out)
+
+
+def _collect_enabled_model_choices(mgr: ModelCardManager) -> list[_ModelChoice]:
+    result: list[_ModelChoice] = []
+    providers = [
+        provider for provider in mgr.providers.values() if provider.enabled
+    ]
+    providers.sort(key=lambda p: p.priority)
+    for provider in providers:
+        for model in provider.models:
+            if not model.enabled:
+                continue
+            result.append(
+                _ModelChoice(
+                    provider_id=provider.id,
+                    model_id=model.id,
+                    description=model.description or "",
+                )
+            )
+    return result
+
+
+class _ModelSelector:
+    def __init__(
+            self,
+            choices: list[_ModelChoice],
+            current_provider: str,
+            current_model: str,
+    ) -> None:
+        self._choices = choices
+        self._current_provider = current_provider
+        self._current_model = current_model
+        self._focus = 0
+        self._window_size = 14
+        for idx, item in enumerate(self._choices):
+            if item.provider_id == current_provider and item.model_id == current_model:
+                self._focus = idx
+                break
+
+    def move(self, delta: int) -> None:
+        if not self._choices:
+            self._focus = 0
+            return
+        self._focus = max(0, min(len(self._choices) - 1, self._focus + delta))
+
+    def current(self) -> _ModelChoice:
+        return self._choices[self._focus]
+
+    def render(self) -> RenderableType:
+        total = len(self._choices)
+        if total == 0:
+            return Panel(Text("No enabled models found in models.toml", style="yellow"))
+
+        window = min(self._window_size, total)
+        start = max(0, min(self._focus - window // 2, total - window))
+        end = min(total, start + window)
+
+        lines: list[RenderableType] = [
+            Text("Choose model", style="bold white"),
+            Text("↑/↓ move · Enter confirm · Esc cancel", style="grey50"),
+            Text(""),
+        ]
+
+        for idx in range(start, end):
+            item = self._choices[idx]
+            focused = idx == self._focus
+            is_current = (
+                item.provider_id == self._current_provider
+                and item.model_id == self._current_model
+            )
+
+            line = Text()
+            line.append("❯ " if focused else "  ", style="cyan" if focused else "grey50")
+            line.append("● " if is_current else "  ", style="green" if is_current else "grey60")
+            line_style = "bold cyan" if focused else ("green" if is_current else "white")
+            line.append(item.label, style=line_style)
+            lines.append(line)
+
+        if total > window:
+            lines.append(Text(""))
+            lines.append(Text(f"Showing {start + 1}-{end} / {total}", style="grey50"))
+
+        focused_item = self._choices[self._focus]
+        if focused_item.description:
+            lines.append(Text(""))
+            lines.append(Text("Description:", style="grey60"))
+            lines.append(Text(focused_item.description, style="grey70"))
+
+        return Panel(
+            Group(*lines),
+            title="[cyan bold]Model Selector[/cyan bold]",
+            subtitle=f"Current: {self._current_provider}/{self._current_model}",
+            border_style="cyan",
+            padding=(0, 1),
+        )
+
+
+@asynccontextmanager
+async def _keyboard_listener() -> Any:
+    listener = KeyboardListener()
+    await listener.start()
+    try:
+        yield listener
+    finally:
+        await listener.stop()
+
+
+async def _pick_model(
+        choices: list[_ModelChoice],
+        current_provider: str,
+        current_model: str,
+) -> _ModelChoice | None:
+    selector = _ModelSelector(choices, current_provider, current_model)
+    with Live(
+            selector.render(),
+            console=console,
+            refresh_per_second=15,
+            transient=True,
+            vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            live.update(selector.render(), refresh=True)
+            while True:
+                event = await listener.get()
+                if event == KeyEvent.UP:
+                    selector.move(-1)
+                elif event in (KeyEvent.DOWN, KeyEvent.TAB):
+                    selector.move(1)
+                elif event == KeyEvent.ENTER:
+                    return selector.current()
+                elif event == KeyEvent.ESCAPE:
+                    return None
+                elif isinstance(event, str):
+                    # j/k support for vim-like navigation.
+                    if event.lower() == "j":
+                        selector.move(1)
+                    elif event.lower() == "k":
+                        selector.move(-1)
+                live.update(selector.render(), refresh=True)
+
+
+def _format_ts(ms: int) -> str:
+    if ms <= 0:
+        return "-"
+    dt = datetime.fromtimestamp(ms / 1000)
+    return dt.strftime("%m-%d %H:%M")
+
+
+async def _list_recent_sessions(limit: int = 30) -> list[_SessionChoice]:
+    from sqlalchemy import desc, func, select
+
+    from we0_agent.core.project.instance import Instance
+    from we0_agent.core.storage.db import get_session
+    from we0_agent.core.storage.schema import MessageRow, SessionRow
+
+    project_id = Instance.project().id
+
+    async for db in get_session():
+        rows = (
+            await db.execute(
+                select(SessionRow)
+                .where(SessionRow.project_id == project_id)
+                .where(SessionRow.time_archived.is_(None))
+                .order_by(desc(SessionRow.time_updated), desc(SessionRow.time_created))
+                .limit(limit)
+            )
+        ).scalars().all()
+
+        if not rows:
+            return []
+
+        ids = [r.id for r in rows]
+        count_rows = (
+            await db.execute(
+                select(MessageRow.session_id, func.count(MessageRow.id))
+                .where(MessageRow.session_id.in_(ids))
+                .group_by(MessageRow.session_id)
+            )
+        ).all()
+        count_map = {sid: int(cnt) for sid, cnt in count_rows}
+
+        return [
+            _SessionChoice(
+                session_id=r.id,
+                title=(r.title or "").strip() or "(untitled)",
+                updated_at_ms=int(r.time_updated or r.time_created or 0),
+                message_count=count_map.get(r.id, 0),
+            )
+            for r in rows
+        ]
+
+    return []
+
+
+class _SessionSelector:
+    def __init__(self, choices: list[_SessionChoice], current_session_id: str | None) -> None:
+        self._choices = choices
+        self._current_session_id = current_session_id
+        self._focus = 0
+        self._window_size = 12
+        if current_session_id:
+            for idx, item in enumerate(self._choices):
+                if item.session_id == current_session_id:
+                    self._focus = idx
+                    break
+
+    def move(self, delta: int) -> None:
+        if not self._choices:
+            self._focus = 0
+            return
+        self._focus = max(0, min(len(self._choices) - 1, self._focus + delta))
+
+    def current(self) -> _SessionChoice:
+        return self._choices[self._focus]
+
+    def render(self) -> RenderableType:
+        total = len(self._choices)
+        if total == 0:
+            return Panel(Text("No sessions found for this project", style="yellow"))
+
+        window = min(self._window_size, total)
+        start = max(0, min(self._focus - window // 2, total - window))
+        end = min(total, start + window)
+
+        lines: list[RenderableType] = [
+            Text("Resume conversation", style="bold white"),
+            Text("↑/↓ move · Enter confirm · Esc cancel", style="grey50"),
+            Text(""),
+        ]
+
+        for idx in range(start, end):
+            item = self._choices[idx]
+            focused = idx == self._focus
+            is_current = item.session_id == self._current_session_id
+
+            head = Text()
+            head.append("❯ " if focused else "  ", style="cyan" if focused else "grey50")
+            head.append("● " if is_current else "  ", style="green" if is_current else "grey60")
+            line_style = "bold cyan" if focused else ("green" if is_current else "white")
+            head.append(item.session_id, style=line_style)
+            lines.append(head)
+
+            detail = Text()
+            detail.append("    ")
+            detail.append(item.title[:84], style="grey70")
+            detail.append("  ·  ", style="grey50")
+            detail.append(_format_ts(item.updated_at_ms), style="grey60")
+            detail.append("  ·  ", style="grey50")
+            detail.append(f"{item.message_count} msgs", style="grey60")
+            lines.append(detail)
+
+        if total > window:
+            lines.append(Text(""))
+            lines.append(Text(f"Showing {start + 1}-{end} / {total}", style="grey50"))
+
+        return Panel(
+            Group(*lines),
+            title="[cyan bold]Resume Session[/cyan bold]",
+            border_style="cyan",
+            padding=(0, 1),
+        )
+
+
+async def _pick_session(
+        choices: list[_SessionChoice],
+        current_session_id: str | None,
+) -> _SessionChoice | None:
+    selector = _SessionSelector(choices, current_session_id)
+    with Live(
+            selector.render(),
+            console=console,
+            refresh_per_second=15,
+            transient=True,
+            vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            live.update(selector.render(), refresh=True)
+            while True:
+                event = await listener.get()
+                if event == KeyEvent.UP:
+                    selector.move(-1)
+                elif event in (KeyEvent.DOWN, KeyEvent.TAB):
+                    selector.move(1)
+                elif event == KeyEvent.ENTER:
+                    return selector.current()
+                elif event == KeyEvent.ESCAPE:
+                    return None
+                elif isinstance(event, str):
+                    if event.lower() == "j":
+                        selector.move(1)
+                    elif event.lower() == "k":
+                        selector.move(-1)
+                live.update(selector.render(), refresh=True)
+
+
+def _normalize_preview_text(text: str, max_len: int = 180) -> str:
+    one_line = " ".join(text.split())
+    if len(one_line) <= max_len:
+        return one_line
+    return one_line[: max_len - 1] + "…"
+
+
+def _message_input_text(message: Any) -> str:
+    text = "\n".join(
+        part.text.rstrip()
+        for part in message.parts
+        if isinstance(part, TextPart) and part.text and part.text.strip() and not part.synthetic
+    ).strip()
+    return text
+
+
+def _message_text_preview(message: Any) -> str:
+    text = _message_input_text(message)
+    return _normalize_preview_text(text) if text else "(no text content)"
+
+
+def _messages_from_boundary(
+        messages: list[MessageWithParts],
+        message_id: str,
+) -> list[MessageWithParts]:
+    found = False
+    selected: list[MessageWithParts] = []
+    for msg in messages:
+        if not found and msg.info.id == message_id:
+            found = True
+        if found:
+            selected.append(msg)
+    return selected
+
+
+def _format_rewind_diff_summary(choice: RewindChoice) -> str:
+    if not choice.diffs:
+        return "Conversation only"
+
+    first = choice.diffs[0]
+    name = Path(first.file).name or first.file
+    summary = f"{name} +{first.additions} -{first.deletions}"
+    if len(choice.diffs) == 1:
+        return summary
+    return f"{summary}  ·  +{len(choice.diffs) - 1} more"
+
+
+def _build_rewind_choices(
+        messages: list[MessageWithParts],
+) -> list[RewindChoice]:
+    rewind_messages = [
+        RewindChoice(
+            message_id=msg.info.id,
+            preview=_message_text_preview(msg),
+            input_text=_message_input_text(msg),
+            created_at_ms=int(getattr(msg.info.time, "created", 0) or 0),
+        )
+        for msg in messages
+        if isinstance(msg.info, UserMessage)
+    ]
+    rewind_messages.append(
+        RewindChoice(
+            message_id=None,
+            preview="(current)",
+            input_text="",
+            created_at_ms=0,
+            current=True,
+        )
+    )
+    return rewind_messages
+
+
+async def _hydrate_rewind_choice_summaries(
+        messages: list[MessageWithParts],
+        choices: list[RewindChoice],
+) -> list[RewindChoice]:
+    hydrated: list[RewindChoice] = []
+    for choice in choices:
+        if choice.current or choice.message_id is None:
+            hydrated.append(choice)
+            continue
+
+        diffs = await compute_diff(_messages_from_boundary(messages, choice.message_id))
+        hydrated.append(replace(
+            choice,
+            additions=sum(item.additions for item in diffs),
+            deletions=sum(item.deletions for item in diffs),
+            diffs=tuple(diffs),
+        ))
+    return hydrated
+
+
+async def list_rewind_choices(
+        session_id: str,
+) -> tuple[list[RewindChoice], str | None]:
+    row = await Session.get(session_id)
+    if row is None:
+        return [], None
+
+    info = Session.from_row(row)
+    messages = await Session.stream_messages(session_id)
+    choices = await _hydrate_rewind_choice_summaries(messages, _build_rewind_choices(messages))
+    return choices, info.revert.message_id if info.revert else None
+
+
+class _RewindSelector:
+    def __init__(self, choices: list[RewindChoice], current_message_id: str | None) -> None:
+        self._choices = choices
+        self._focus = 0
+        self._window_size = 6
+        latest_choice_index = next(
+            (idx for idx in range(len(self._choices) - 1, -1, -1) if not self._choices[idx].current),
+            0,
+        )
+        self._focus = latest_choice_index
+        if current_message_id:
+            for idx, item in enumerate(self._choices):
+                if item.message_id == current_message_id:
+                    self._focus = idx
+                    break
+
+    def move(self, delta: int) -> None:
+        if not self._choices:
+            self._focus = 0
+            return
+        count = len(self._choices)
+        self._focus = (self._focus + delta) % count
+
+    def current(self) -> RewindChoice:
+        return self._choices[self._focus]
+
+    def render(self) -> RenderableType:
+        total = len(self._choices)
+        if total == 0:
+            return Panel(Text("No user messages available to rewind", style="yellow"))
+
+        window = min(self._window_size, total)
+        start = max(0, min(self._focus - window // 2, total - window))
+        end = min(total, start + window)
+
+        lines: list[RenderableType] = [
+            Text("Restore the code and/or conversation to the point before…", style="grey70"),
+            Text("↑/↓ move · Enter confirm · Esc cancel", style="grey50"),
+            Text(""),
+        ]
+
+        for idx in range(start, end):
+            item = self._choices[idx]
+            focused = idx == self._focus
+            prefix_style = "bold cyan" if focused else "grey50"
+            line_style = "bold cyan" if focused else ("italic cyan" if item.current else "white")
+
+            line = Text()
+            line.append("❯ " if focused else "  ", style=prefix_style)
+            line.append(item.preview, style=line_style)
+            lines.append(line)
+
+            detail = Text()
+            detail.append("    ")
+            if item.current:
+                detail.append("Current session state", style="grey60")
+            else:
+                detail.append(_format_rewind_diff_summary(item), style="grey60")
+            lines.append(detail)
+            if idx != end - 1:
+                lines.append(Text(""))
+
+        if total > window:
+            lines.append(Text(""))
+            lines.append(Text(f"Showing {start + 1}-{end} / {total}", style="grey50"))
+
+        return Panel(
+            Group(*lines),
+            title="[blue bold]Rewind[/blue bold]",
+            border_style="blue",
+            padding=(0, 1),
+        )
+
+
+async def _pick_rewind_choice(
+        choices: list[RewindChoice],
+        *,
+        current_message_id: str | None,
+) -> RewindChoice | None:
+    selector = _RewindSelector(choices, current_message_id)
+    with Live(
+            selector.render(),
+            console=console,
+            refresh_per_second=15,
+            transient=True,
+            vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            live.update(selector.render(), refresh=True)
+            while True:
+                event = await listener.get()
+                if event == KeyEvent.UP:
+                    selector.move(-1)
+                elif event in (KeyEvent.DOWN, KeyEvent.TAB):
+                    selector.move(1)
+                elif event == KeyEvent.ENTER:
+                    return selector.current()
+                elif event == KeyEvent.ESCAPE:
+                    return None
+                elif isinstance(event, str):
+                    if event.lower() == "j":
+                        selector.move(1)
+                    elif event.lower() == "k":
+                        selector.move(-1)
+                live.update(selector.render(), refresh=True)
+
+
+@dataclass(frozen=True)
+class _RewindModeChoice:
+    mode: RewindMode | None
+    label: str
+
+
+class _RewindModeSelector:
+    def __init__(self, choice: RewindChoice) -> None:
+        self._choice = choice
+        self._focus = 0
+        self._options = [
+            _RewindModeChoice(mode="both", label="Restore code and conversation"),
+            _RewindModeChoice(mode="conversation", label="Restore conversation"),
+            _RewindModeChoice(mode=None, label="Never mind"),
+        ]
+
+    def move(self, delta: int) -> None:
+        total = len(self._options)
+        self._focus = (self._focus + delta) % total
+
+    def current(self) -> _RewindModeChoice:
+        return self._options[self._focus]
+
+    def render(self) -> RenderableType:
+        body: list[RenderableType] = [
+            Text("Confirm you want to restore to the point before you sent this message:", style="grey70"),
+            Text(""),
+            Text(f"  {self._choice.preview}", style="bold white"),
+        ]
+
+        if self._choice.created_at_ms:
+            body.append(Text(f"  ({_format_ts(self._choice.created_at_ms)})", style="grey60"))
+
+        body.extend([
+            Text(""),
+            Text("The conversation will be forked.", style="grey70"),
+        ])
+
+        if self._choice.diffs:
+            body.append(
+                Text(
+                    f"The code will be restored +{self._choice.additions} -{self._choice.deletions} in "
+                    f"{', '.join(Path(item.file).name or item.file for item in self._choice.diffs[:2])}"
+                    + (" …" if len(self._choice.diffs) > 2 else ""),
+                    style="grey70",
+                )
+            )
+        else:
+            body.append(Text("No recorded code changes for this rewind point.", style="grey70"))
+
+        body.append(Text(""))
+
+        for idx, option in enumerate(self._options, start=1):
+            focused = idx - 1 == self._focus
+            line = Text()
+            line.append("❯ " if focused else "  ", style="bold cyan" if focused else "grey50")
+            line.append(f"{idx}. ", style="bold white" if focused else "grey70")
+            line.append(option.label, style="bold cyan" if focused else "white")
+            body.append(line)
+
+        body.extend([
+            Text(""),
+            Text("Rewinding does not affect files edited manually or via bash.", style="yellow"),
+        ])
+
+        return Panel(
+            Group(*body),
+            title="[blue bold]Rewind[/blue bold]",
+            border_style="blue",
+            padding=(0, 1),
+        )
+
+
+async def _pick_rewind_mode(choice: RewindChoice) -> RewindMode | None:
+    selector = _RewindModeSelector(choice)
+    with Live(
+            selector.render(),
+            console=console,
+            refresh_per_second=15,
+            transient=True,
+            vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            live.update(selector.render(), refresh=True)
+            while True:
+                event = await listener.get()
+                if event == KeyEvent.UP:
+                    selector.move(-1)
+                elif event in (KeyEvent.DOWN, KeyEvent.TAB):
+                    selector.move(1)
+                elif event == KeyEvent.ENTER:
+                    return selector.current().mode
+                elif event == KeyEvent.ESCAPE:
+                    return None
+                elif isinstance(event, str):
+                    if event == "1":
+                        return "both"
+                    if event == "2":
+                        return "conversation"
+                    if event == "3":
+                        return None
+                    if event.lower() == "j":
+                        selector.move(1)
+                    elif event.lower() == "k":
+                        selector.move(-1)
+                live.update(selector.render(), refresh=True)
+
+
+async def pick_rewind_request(session_id: str) -> RewindRequest | None:
+    choices, current_message_id = await list_rewind_choices(session_id)
+    if not any(not item.current for item in choices):
+        return None
+    choice = await _pick_rewind_choice(choices, current_message_id=current_message_id)
+    if choice is None:
+        return None
+    if choice.current:
+        return RewindRequest(choice=choice, mode=None)
+    mode = await _pick_rewind_mode(choice)
+    if mode is None:
+        return None
+    return RewindRequest(choice=choice, mode=mode)
+
+
+async def apply_rewind_request(session_id: str, request: RewindRequest) -> SessionInfo | None:
+    choice = request.choice
+    if choice.current:
+        return await SessionRevert.unrevert(session_id=session_id)
+    if choice.message_id is None:
+        return None
+    return await SessionRevert.revert(
+        session_id=session_id,
+        message_id=choice.message_id,
+        mode=request.mode or "both",
+    )
+
+
+async def _print_session_history_preview(session_id: str, *, limit_messages: int = 8) -> None:
+    from we0_agent.core.session.message import AssistantMessage, UserMessage
+
+    msgs = await Session.stream_messages(session_id)
+    if not msgs:
+        console.print("[grey50]No history in this session yet[/grey50]")
+        return
+
+    tail = msgs[-limit_messages:]
+    lines: list[RenderableType] = [Text("Recent context:", style="bold cyan")]
+    shown = 0
+    for mwp in tail:
+        text_parts = [
+            p.text.strip()
+            for p in mwp.parts
+            if isinstance(p, TextPart) and p.text and p.text.strip()
+        ]
+        if not text_parts:
+            continue
+        preview = _normalize_preview_text("\n".join(text_parts))
+        if isinstance(mwp.info, UserMessage):
+            prefix = "You"
+            style = "bold white"
+        elif isinstance(mwp.info, AssistantMessage):
+            prefix = "Assistant"
+            style = "green"
+        else:
+            prefix = "Message"
+            style = "white"
+        line = Text()
+        line.append("  ")
+        line.append(f"{prefix}: ", style=style)
+        line.append(preview, style="grey70")
+        lines.append(line)
+        shown += 1
+
+    if shown == 0:
+        console.print("[grey50]Session resumed, but no text messages to preview[/grey50]")
+        return
+
+    console.print(Group(*lines))
+
+
+_KEYBOARD_SHORTCUTS = [
+    ("Ctrl-G", "Switch between agent and shell mode"),
+    ("Shift-Tab", "Cycle default, accept-edits, and plan"),
+    ("Esc Esc", "Open rewind selector"),
+    ("Tab", "Complete slash commands"),
+    ("Ctrl-X", "Activate @file line selector (#L...)"),
+    ("Ctrl-J / Alt-Enter", "Insert newline"),
+    ("Ctrl-C", "Clear input; press again to exit"),
+    ("Ctrl-D", "Exit"),
+]
+
+
+@registry.command(aliases=["quit"])
+@shell_mode_registry.command(aliases=["quit"])
+def exit(app: "Shell", args: str) -> None:  # noqa: A001
+    """Exit the application"""
+    raise ShellExit()
+
+
+@registry.command(aliases=["h", "?"])
+@shell_mode_registry.command(aliases=["h", "?"])
+def help(app: "Shell", args: str) -> None:  # noqa: A001
+    """Show help information"""
+    from rich.console import Group, RenderableType
+    from rich.text import Text
+
+    lines: list[RenderableType] = [
+        Text.from_markup("[bold]Keyboard shortcuts:[/bold]"),
+    ]
+    for key, desc in _KEYBOARD_SHORTCUTS:
+        lines.append(Text.from_markup(f"  [yellow]{key}[/yellow]: [grey50]{desc}[/grey50]"))
+
+    cmds = registry.list_commands()
+    if cmds:
+        lines.append(Text(""))
+        lines.append(Text.from_markup("[bold]Slash commands:[/bold]"))
+        for cmd in cmds:
+            lines.append(Text.from_markup(f"  [blue]{cmd.slash_name()}[/blue]: [grey50]{cmd.description}[/grey50]"))
+
+    with console.pager(styles=True):
+        console.print(Group(*lines))
+
+
+@registry.command
+@shell_mode_registry.command
+async def new(app: "Shell", args: str) -> None:
+    """Start a new session"""
+    if args.strip():
+        console.print("[grey50]/new does not take arguments[/grey50]")
+
+    row = await Session.create()
+    app._session_id = row.id
+    reset_terminal_view()
+    print_welcome_card(name=getattr(app, "name", "we0"), session_id=row.id)
+
+
+@registry.command
+@shell_mode_registry.command
+async def model(app: "Shell", args: str) -> None:
+    """Open model selector"""
+    if args.strip():
+        console.print("[grey50]/model does not take args; opening selector...[/grey50]")
+
+    try:
+        mgr = _reload_manager_from_models_toml()
+    except Exception as e:
+        console.print(f"[red]Failed to read models.toml: {e}[/red]")
+        return
+
+    choices = _collect_enabled_model_choices(mgr)
+    if not choices:
+        console.print("[yellow]No enabled models available in resources/models.toml[/yellow]")
+        return
+
+    selected = await _pick_model(
+        choices=choices,
+        current_provider=mgr.default_provider,
+        current_model=mgr.default_model,
+    )
+    if selected is None:
+        console.print("[grey50]Model switch canceled[/grey50]")
+        return
+
+    mgr.default_provider = selected.provider_id
+    mgr.default_model = selected.model_id
+    try:
+        from we0_agent.ui.prompt import set_current_model_label
+        set_current_model_label(f"{mgr.default_provider}/{mgr.default_model}")
+    except Exception:
+        pass
+    try:
+        _persist_default_model_to_toml(mgr.default_provider, mgr.default_model)
+    except Exception as e:
+        console.print(f"[yellow]Switched in-memory, but failed to persist models.toml: {e}[/yellow]")
+    console.print(
+        f"[green]Switched model to[/green] [bold]{mgr.default_provider}/{mgr.default_model}[/bold]"
+    )
+
+
+@registry.command
+@shell_mode_registry.command
+def tasks(app: "Shell", args: str) -> None:
+    """Show background tasks"""
+    if args.strip():
+        console.print("[grey50]/tasks does not take arguments[/grey50]")
+    app.open_tasks_panel()
+
+
+@registry.command
+@shell_mode_registry.command
+def vim(app: "Shell", args: str) -> None:
+    """Toggle vim input mode"""
+    raw = args.strip().lower()
+    if raw in {"", "toggle"}:
+        mode = app.toggle_editor_mode()
+    elif raw in {"on", "enable", "vi", "vim"}:
+        mode = app.set_editor_mode(EditingMode.VI)
+    elif raw in {"off", "disable", "emacs", "readline", "standard", "normal"}:
+        mode = app.set_editor_mode(EditingMode.EMACS)
+    else:
+        console.print("[grey50]Usage: /vim [on|off][/grey50]")
+        return
+
+    if mode == EditingMode.VI:
+        console.print(
+            "[green]Editor mode set to vim.[/green] "
+            "Use [yellow]Escape[/yellow] to switch between [bold]INSERT[/bold] and [bold]NORMAL[/bold]."
+        )
+        return
+
+    console.print(
+        "[green]Editor mode set to standard.[/green] "
+        "Using standard readline bindings."
+    )
+
+
+@registry.command
+@shell_mode_registry.command
+async def compact(app: "Shell", args: str) -> None:
+    """Compact current session context now"""
+    await app.run_compaction(args.strip())
+
+
+@registry.command
+@shell_mode_registry.command
+async def resume(app: "Shell", args: str) -> None:
+    """Resume a previous session"""
+    raw = args.strip()
+    current_session_id = getattr(app, "_session_id", None)
+
+    if raw:
+        row = await Session.get(raw)
+        if row is None:
+            console.print(f"[red]Session not found:[/red] {raw}")
+            return
+        if row.project_id != Instance.project().id:
+            console.print("[red]Session belongs to a different project and cannot be resumed here[/red]")
+            return
+        app._session_id = row.id
+        await repaint_session_transcript(row.id, show_welcome=True, app_name=getattr(app, "name", "we0"))
+        return
+
+    choices = await _list_recent_sessions()
+    if not choices:
+        console.print("[yellow]No sessions available to resume in this project[/yellow]")
+        return
+
+    selected = await _pick_session(choices, current_session_id=current_session_id)
+    if selected is None:
+        console.print("[grey50]Resume canceled[/grey50]")
+        return
+
+    app._session_id = selected.session_id
+    await repaint_session_transcript(
+        selected.session_id,
+        show_welcome=True,
+        app_name=getattr(app, "name", "we0"),
+    )
