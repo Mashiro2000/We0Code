@@ -1,6 +1,6 @@
 """Provider-specific message transformation and caching."""
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Literal
 
 
 # ---------------------------------------------------------------------------
@@ -158,20 +158,31 @@ def _set_cache_on_message(msg: Dict[str, Any], cache_field: str, cache_value: Di
     msg[cache_field] = cache_value
 
 
+def _dedupe_cache_targets(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    targets: List[Dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for msg in candidates:
+        obj_id = id(msg)
+        if obj_id in seen_ids:
+            continue
+        seen_ids.add(obj_id)
+        targets.append(msg)
+    return targets
+
+
 def apply_caching(
     msgs: List[Dict[str, Any]],
     provider_id: str,
+    strategy: Literal["default", "last_user_only"] = "default",
 ) -> List[Dict[str, Any]]:
     system = [m for m in msgs if m.get("role") == "system"][:2]
-    final = [m for m in msgs if m.get("role") != "system"][-2:]
+    non_system = [m for m in msgs if m.get("role") != "system"]
 
-    targets: List[Dict[str, Any]] = []
-    seen_ids: set = set()
-    for m in system + final:
-        obj_id = id(m)
-        if obj_id not in seen_ids:
-            seen_ids.add(obj_id)
-            targets.append(m)
+    if strategy == "last_user_only":
+        last_user = next((m for m in reversed(non_system) if m.get("role") == "user"), None)
+        targets = _dedupe_cache_targets(system + ([last_user] if last_user is not None else []))
+    else:
+        targets = _dedupe_cache_targets(system + non_system[-2:])
 
     for msg in targets:
         if _is_bedrock(provider_id):
@@ -190,10 +201,11 @@ def message(
     msgs: List[Dict[str, Any]],
     provider_id: str,
     model_id: str,
+    cache_strategy: Literal["default", "off", "last_user_only"] = "default",
 ) -> List[Dict[str, Any]]:
     msgs = normalize_messages(msgs, provider_id, model_id)
 
-    if _is_anthropic(provider_id, model_id):
-        msgs = apply_caching(msgs, provider_id)
+    if _is_anthropic(provider_id, model_id) and cache_strategy != "off":
+        msgs = apply_caching(msgs, provider_id, strategy=cache_strategy)
 
     return msgs

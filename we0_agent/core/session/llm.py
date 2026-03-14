@@ -122,6 +122,7 @@ class StreamInput(BaseModel):
     thinking: Optional[Dict[str, Any]] = None
     extra_headers: Optional[Dict[str, str]] = None
     extra_body: Optional[Dict[str, Any]] = None
+    cache_strategy: Literal["default", "off", "last_user_only"] = "default"
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -271,8 +272,13 @@ async def stream(stream_input: StreamInput):
     ]
     all_messages = system_msgs + stream_input.messages
 
-    # Message transformation: normalize (filter empty content, standardize tool_call_id) + inject caching breakpoint
-    all_messages = transform_message(all_messages, stream_input.provider_id, stream_input.model_id)
+    # Message transformation: normalize content/tool ids and optionally inject prompt-cache markers.
+    all_messages = transform_message(
+        all_messages,
+        stream_input.provider_id,
+        stream_input.model_id,
+        stream_input.cache_strategy,
+    )
 
     model_card = model_card_manager.find_model(stream_input.model_id, stream_input.provider_id)
     llm_params = resolve_llm_params(model_card)

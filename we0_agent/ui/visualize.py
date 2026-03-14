@@ -117,13 +117,14 @@ class _ContentBlock:
             is_think: bool = False,
             is_summary: bool = False,
             status_kind: ActivityStatus = "responding",
+            started_at: float | None = None,
     ) -> None:
         self.is_think = is_think
         self.is_summary = is_summary
         self.status_kind = status_kind
         self.done = False  # text-end / reasoning-end 后设为 True
         self.raw_text = ""
-        self._started_at = time.monotonic()
+        self._started_at = time.monotonic() if started_at is None else started_at
         self._token_count = 0  # 近似值，step-finish 会用真实值覆盖
 
     def set_token_count(self, count: int) -> None:
@@ -191,7 +192,7 @@ class _ContentBlock:
         frame = frames[int(time.monotonic() * 8) % len(frames)]
         status_text = f"{frame} {label} ({elapsed}s)"
         status = Text(status_text, style="grey60")
-        if self.is_think and label:
+        if label:
             status = self._compose_scanned_label_status(frame, label, elapsed)
 
         # Streaming: show partial text immediately instead of waiting for final render.
@@ -602,6 +603,8 @@ class LiveView:
         # 当前 assistant message id（用于过滤 user message 的 TextPart）
         self._assistant_message_ids: set[str] = set()
         self._summary_message_ids: set[str] = set()
+        self._assistant_parent_ids: dict[str, str | None] = {}
+        self._assistant_turn_started_at: dict[str, float] = {}
 
         self._permission_panel: _PermissionPanel | None = None
         self._permission_queue: deque[_PermissionPanel] = deque()
@@ -618,6 +621,19 @@ class LiveView:
         self._last_thinking_toggle = 0.0
         self._last_tool_preview_refresh_at = 0.0
         self._last_task_summary_refresh_at = 0.0
+
+    def _assistant_turn_start(self, parent_id: str | None) -> float:
+        key = (parent_id or "").strip()
+        if not key:
+            return time.monotonic()
+        started_at = self._assistant_turn_started_at.get(key)
+        if started_at is None:
+            started_at = time.monotonic()
+            self._assistant_turn_started_at[key] = started_at
+        return started_at
+
+    def _assistant_turn_start_for_message(self, message_id: str) -> float:
+        return self._assistant_turn_start(self._assistant_parent_ids.get(message_id))
 
     async def _prompt_text_input(
             self,
@@ -783,6 +799,7 @@ class LiveView:
             return
         if isinstance(info, AssistantMessage):
             self._assistant_message_ids.add(info.id)
+            self._assistant_parent_ids[info.id] = info.parent_id
             if info.summary or info.mode == "compaction" or info.agent in {"compaction", "summary"}:
                 self._summary_message_ids.add(info.id)
             if info.tokens:
@@ -796,6 +813,7 @@ class LiveView:
                         is_think=False,
                         is_summary=info.id in self._summary_message_ids,
                         status_kind=self._default_content_status,
+                        started_at=self._assistant_turn_start(info.parent_id),
                     )
                     self._render_order.append(("content", placeholder_id))
                     self._active_content_id = placeholder_id
@@ -834,6 +852,7 @@ class LiveView:
                         is_think=False,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind=self._default_content_status,
+                        started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
                 self._content_blocks[part_id] = cb
@@ -867,6 +886,7 @@ class LiveView:
                         is_think=True,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind="thinking",
+                        started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
                 self._content_blocks[part_id] = cb
@@ -968,6 +988,7 @@ class LiveView:
                         is_think=False,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind=self._default_content_status,
+                        started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
                 self._content_blocks[part_id] = cb
@@ -998,6 +1019,7 @@ class LiveView:
                         is_think=True,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind="thinking",
+                        started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
                 self._content_blocks[part_id] = cb
@@ -1182,7 +1204,7 @@ class LiveView:
         style, text = get_current_prompt_hint_rich()
         if not text:
             return Text("")
-        return Text(text, style=style or "grey50")
+        return Text(f"⎿  {text}", style=style or "grey50")
 
     def _compose_task_summary(self) -> RenderableType:
         if not self._interactive_keyboard or self._task_summary_snapshot.total_count <= 0:
@@ -1195,15 +1217,15 @@ class LiveView:
     def _compose_footer(self) -> RenderableType:
         parts: list[RenderableType] = []
         summary = self._compose_task_summary()
-        if not (isinstance(summary, Text) and not summary.plain):
+        has_summary = not (isinstance(summary, Text) and not summary.plain)
+        if has_summary:
             parts.append(summary)
             parts.append(Text(""))
 
         if self._should_render_input_frame():
-            hint = self._compose_waiting_hint()
-            if not (isinstance(hint, Text) and not hint.plain):
-                parts.append(hint)
-                parts.append(Text(""))
+            hint = self._compose_waiting_hint() if not has_summary else Text("")
+            parts.append(hint)
+            parts.append(Text(""))
             parts.append(self._compose_input_frame(active=self._question_panel is None))
         else:
             parts.append(self._thinking_footer())
@@ -1314,6 +1336,8 @@ class LiveView:
     def _flush_content(self) -> None:
         self._content_blocks.clear()
         self._active_content_id = None
+        self._assistant_parent_ids.clear()
+        self._assistant_turn_started_at.clear()
 
     def _flush_finished_tools(self) -> None:
         self._tool_blocks.clear()

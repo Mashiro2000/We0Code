@@ -44,6 +44,13 @@ from we0_agent.core.session.message import (
     UserMessage,
 )
 from we0_agent.core.session.processor import SessionProcessor, ascending_id, _now
+from we0_agent.core.session.prompt_suggestion import (
+    begin_prompt_suggestion_request,
+    cancel_prompt_suggestion_request,
+    clear_prompt_suggestion,
+    init_prompt_suggestion_enabled,
+    trigger_prompt_suggestion,
+)
 from we0_agent.core.session.revert import SessionRevert
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle
@@ -90,6 +97,28 @@ _state = Instance.state(
 class SessionPrompt:
 
     @staticmethod
+    def _close(session_id: str, *, cancel_suggestion: bool) -> None:
+        s = _state()
+        entry = s.sessions.pop(session_id, None)
+        if entry is None:
+            return
+        if cancel_suggestion:
+            cancel_prompt_suggestion_request(session_id, clear_state=True)
+        entry.abort.set()
+        s.tool_activation.clear(session_id)
+        SessionStatus.set(session_id, StatusIdle())
+        # session 变 idle 后，排干 pending 通知（处理 busy→idle 竞态）
+        if notification_manager.has_pending(session_id):
+            asyncio.ensure_future(
+                notification_manager.drain_to_session(session_id)
+            )
+        # 排干 pending cron prompts
+        if cron_dispatcher.has_pending(session_id):
+            asyncio.ensure_future(
+                cron_dispatcher.drain_to_session(session_id)
+            )
+
+    @staticmethod
     def start(session_id: str) -> Optional[asyncio.Event]:
         s = _state()
         if session_id in s.sessions:
@@ -108,24 +137,11 @@ class SessionPrompt:
 
     @staticmethod
     def cancel(session_id: str) -> None:
-        s = _state()
-        entry = s.sessions.get(session_id)
-        if entry is None:
-            return
-        entry.abort.set()
-        del s.sessions[session_id]
-        s.tool_activation.clear(session_id)
-        SessionStatus.set(session_id, StatusIdle())
-        # session 变 idle 后，排干 pending 通知（处理 busy→idle 竞态）
-        if notification_manager.has_pending(session_id):
-            asyncio.ensure_future(
-                notification_manager.drain_to_session(session_id)
-            )
-        # 排干 pending cron prompts
-        if cron_dispatcher.has_pending(session_id):
-            asyncio.ensure_future(
-                cron_dispatcher.drain_to_session(session_id)
-            )
+        SessionPrompt._close(session_id, cancel_suggestion=True)
+
+    @staticmethod
+    def finish(session_id: str) -> None:
+        SessionPrompt._close(session_id, cancel_suggestion=False)
 
     @staticmethod
     async def prompt(
@@ -133,6 +149,8 @@ class SessionPrompt:
     ) -> Optional[MessageWithParts]:
         """Entry point — create UserMessage, then call loop()."""
         with bind_log_session(prompt_input.session_id):
+            cancel_prompt_suggestion_request(prompt_input.session_id)
+            clear_prompt_suggestion(prompt_input.session_id)
             row = await Session.get(prompt_input.session_id)
             if row is not None:
                 session_info = Session.from_row(row)
@@ -192,7 +210,7 @@ class SessionPrompt:
             _entry = _state().sessions.get(session_id)
             _callbacks = _entry.callbacks if _entry else []
 
-            async with defer(lambda: SessionPrompt.cancel(session_id)):
+            async with defer(lambda: SessionPrompt.finish(session_id)):
                 # Fresh in-memory loop entry: restore persisted cron tasks.
                 if started_new_entry:
                     persisted_tasks = await CronStorageState.get_all_tasks(session_id)
@@ -231,6 +249,20 @@ class SessionPrompt:
                             and last_assistant.finish not in ("tool-calls", "unknown")
                             and last_user_idx < last_assistant_idx
                     ):
+                        if init_prompt_suggestion_enabled():
+                            suggestion_abort = begin_prompt_suggestion_request(
+                                session_id,
+                                prompt_id=last_user.id,
+                            )
+                            if suggestion_abort is not None:
+                                asyncio.create_task(
+                                    trigger_prompt_suggestion(
+                                        session_id,
+                                        msgs,
+                                        abort=suggestion_abort,
+                                        prompt_id=last_user.id,
+                                    )
+                                )
                         logger.info(f"exiting loop session_id={session_id}")
                         break
 

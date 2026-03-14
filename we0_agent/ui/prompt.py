@@ -51,6 +51,13 @@ from we0_agent.common.domain.entities.permission import PermissionRule
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import TextPart, TimeCreated, UserMessage
 from we0_agent.core.session.processor import ascending_id, _now
+from we0_agent.core.session.prompt_suggestion import (
+    clear_prompt_suggestion,
+    get_prompt_suggestion,
+    init_prompt_suggestion_enabled,
+    mark_prompt_suggestion_accepted,
+    mark_prompt_suggestion_shown,
+)
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.thinking_state import (
     get_thinking_enabled as _get_thinking_enabled,
@@ -72,6 +79,7 @@ from we0_agent.ui.tasks_panel import TaskPanel, TaskPanelController
 
 PROMPT_SYMBOL = "❯"
 PROMPT_SYMBOL_SHELL = "$"
+TIP_PREFIX = "⎿  "
 
 from we0_agent.ui.slash import (
     SlashCommand,
@@ -671,23 +679,6 @@ _SHELL_PLACEHOLDER_HINTS = (
     "Did you know? Run a shell command here.",
 )
 
-_AGENT_INLINE_SUGGESTIONS = (
-    "Summarize the latest changes and call out the risky parts.",
-    "Review the current implementation and point out likely regressions.",
-    "Suggest the next concrete step and explain why it matters.",
-    "Turn the current plan into an implementation checklist.",
-    "Inspect the last command result and tell me what to do next.",
-)
-
-_SHELL_INLINE_SUGGESTIONS = (
-    "git status",
-    "pytest -q",
-    "rg \"TODO|FIXME\" .",
-    "ls -la",
-    "git diff --stat",
-)
-
-
 # ---------------------------------------------------------------------------
 # Toast
 # ---------------------------------------------------------------------------
@@ -893,6 +884,10 @@ def set_current_prompt_indicator(mode: PromptMode, status: PromptStatus) -> None
     _current_prompt_status = status
 
 
+def get_current_prompt_indicator() -> tuple[PromptMode, PromptStatus]:
+    return _current_prompt_mode, _current_prompt_status
+
+
 def get_current_prompt_badge() -> tuple[str, str]:
     return format_prompt_badge(_current_prompt_mode, _current_prompt_status)
 
@@ -945,8 +940,14 @@ def set_processing_state(active: bool, status: ActivityStatus = "processing") ->
     global _processing_active, _processing_started_at, _processing_status
     if active and not _processing_active:
         _processing_started_at = time.monotonic()
-    _processing_status = status if active else None
-    _processing_active = active
+    if active:
+        _processing_status = status
+        _processing_active = True
+        return
+
+    _processing_active = False
+    _processing_status = None
+    clear_current_prompt_hint()
 
 
 def _processing_banner() -> tuple[str, str]:
@@ -1032,6 +1033,7 @@ class CustomPromptSession:
         self._pending_system_reminders: list[str] = []
         self._last_session_agent: str | None = None
         self._session_agent_synced = False
+        self._plan_context_active = False
         self._input_frame = InputFrameRenderer()
         self._input_windows: list[Any] = []
         self._task_panel_controller = task_panel_controller or TaskPanelController()
@@ -1044,6 +1046,7 @@ class CustomPromptSession:
         self._task_summary_snapshot = SessionTaskSummarySnapshot()
         self._tips = _TipRegistry()
         self._inline_suggestion_text: str = ""
+        self._inline_suggestion_is_prompt_generated = False
         self._inline_auto_suggest = _InlinePromptAutoSuggest(self._build_inline_suggestion)
         self._manual_completions: list[Completion] = []
         self._manual_completion_index: int = 0
@@ -1125,6 +1128,12 @@ class CustomPromptSession:
         @Condition
         def vi_insert_mode() -> bool:
             return self._is_vi_insert_mode()
+
+        @Condition
+        def can_accept_prompt_suggestion() -> bool:
+            app = get_app_or_none()
+            buffer = getattr(app, "current_buffer", None) or self._session.default_buffer
+            return self._can_accept_prompt_suggestion(buffer)
 
         _task_panel_kb = KeyBindings()
 
@@ -1252,6 +1261,16 @@ class CustomPromptSession:
             self._move_selected_image(1)
             event.app.invalidate()
 
+        @_kb.add(
+            "right",
+            filter=prompt_input_active & (~image_strip_active) & can_accept_prompt_suggestion,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._accept_auto_suggestion(event.current_buffer):
+                event.app.invalidate()
+
         @_kb.add("delete", filter=prompt_input_active & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
@@ -1305,7 +1324,10 @@ class CustomPromptSession:
             previous_status = self._status
             next_status = self._status.cycle()
             if previous_status == PromptStatus.PLAN and next_status != PromptStatus.PLAN:
-                self._begin_plan_exit_transition(next_status)
+                if self._has_local_only_plan_status():
+                    self._cancel_local_plan_status(next_status)
+                else:
+                    self._begin_plan_exit_transition(next_status)
                 self._queue_prompt_status_apply(event.app)
             elif next_status == PromptStatus.PLAN:
                 self._pending_status = PromptStatus.PLAN
@@ -1338,7 +1360,11 @@ class CustomPromptSession:
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._mode == PromptMode.AGENT and self._status == PromptStatus.PLAN:
-                self._begin_plan_exit_transition(PromptStatus.DEFAULT)
+                if self._has_local_only_plan_status():
+                    self._cancel_local_plan_status(PromptStatus.DEFAULT)
+                else:
+                    self._begin_plan_exit_transition(PromptStatus.DEFAULT)
+                self._queue_prompt_status_apply(event.app)
             self._mode = self._mode.toggle()
             self._apply_mode(event)
             event.app.invalidate()
@@ -1483,10 +1509,15 @@ class CustomPromptSession:
         frame_width = self._get_frame_width()
         status_style, status_text = _processing_banner()
         hint_style, hint_text = get_current_prompt_hint()
+        show_task_summary = self._should_render_task_summary()
         fragments: list[tuple[str, str]] = []
         if status_text:
-            fragments.extend([(status_style, status_text), ("", "\n")])
-        if self._should_render_task_summary():
+            fragments.append((status_style, status_text))
+        fragments.append(("", "\n"))
+        if hint_text and not show_task_summary:
+            fragments.append((hint_style or "", f"{TIP_PREFIX}{hint_text}"))
+        fragments.append(("", "\n"))
+        if show_task_summary:
             fragments.extend(
                 render_session_task_summary_formatted(
                     self._task_summary_snapshot,
@@ -1498,8 +1529,6 @@ class CustomPromptSession:
         if self._mode == PromptMode.AGENT and self._pending_images:
             fragments.extend(self._render_image_strip())
             fragments.append(("", "\n"))
-        if hint_text:
-            fragments.extend([(hint_style or "", hint_text), ("", "\n")])
         model_text = f"model: {_current_model_label}" if _current_model_label else ""
         if _current_model_label:
             fragments.extend(
@@ -1789,13 +1818,38 @@ class CustomPromptSession:
     def waiting_hint(self) -> tuple[str, str]:
         return self._build_waiting_hint(self._mode, self._current_editing_mode())
 
+    def _current_prompt_suggestion_state(self):
+        if self._mode != PromptMode.AGENT or not init_prompt_suggestion_enabled():
+            return None
+        return get_prompt_suggestion(self._session_id_provider())
+
+    def _can_accept_prompt_suggestion(self, buffer: Buffer) -> bool:
+        state = self._current_prompt_suggestion_state()
+        if state is None or not state.text or state.shown_at <= 0 or state.accepted_at > 0:
+            return False
+        return not buffer.text and buffer.document.is_cursor_at_the_end
+
     def _refresh_inline_suggestion(self) -> None:
-        pool = _SHELL_INLINE_SUGGESTIONS if self._mode == PromptMode.SHELL else _AGENT_INLINE_SUGGESTIONS
-        self._inline_suggestion_text = random.choice(pool) if pool else ""
+        prompt_suggestion = self._current_prompt_suggestion_state()
+        if prompt_suggestion is not None and prompt_suggestion.text:
+            self._inline_suggestion_text = prompt_suggestion.text
+            self._inline_suggestion_is_prompt_generated = True
+            return
+
+        self._inline_suggestion_is_prompt_generated = False
+        self._inline_suggestion_text = ""
 
     def _seed_auto_suggestion(self, buffer: Buffer | None = None) -> None:
         target = buffer or self._session.default_buffer
         try:
+            if (
+                self._inline_suggestion_is_prompt_generated
+                and (state := self._current_prompt_suggestion_state()) is not None
+                and state.accepted_at == 0
+                and not target.document.text
+                and target.document.is_cursor_at_the_end
+            ):
+                mark_prompt_suggestion_shown(self._session_id_provider())
             target.suggestion = self._build_inline_suggestion(target.document)
             app = get_app_or_none()
             if app is not None:
@@ -1810,6 +1864,18 @@ class CustomPromptSession:
         text = document.text
         if "\n" in text:
             return None
+
+        if self._inline_suggestion_is_prompt_generated:
+            state = self._current_prompt_suggestion_state()
+            suggestion_text = (state.text if state is not None else "").strip()
+            if (
+                not suggestion_text
+                or state is None
+                or state.accepted_at > 0
+                or text
+            ):
+                return None
+            return Suggestion(suggestion_text)
 
         stripped = text.lstrip()
         if stripped.startswith("/") or "@" in text:
@@ -1834,14 +1900,33 @@ class CustomPromptSession:
             suggestion = self._inline_auto_suggest.get_suggestion(buffer, buffer.document)
         if suggestion is None or not suggestion.text or not buffer.document.is_cursor_at_the_end:
             return False
+        if self._inline_suggestion_is_prompt_generated:
+            mark_prompt_suggestion_accepted(self._session_id_provider())
         buffer.insert_text(suggestion.text)
         return True
+
+    def _finalize_prompt_suggestion_submission(self, command: str) -> None:
+        session_id = self._session_id_provider()
+        if not session_id:
+            return
+        state = get_prompt_suggestion(session_id)
+        if state is not None and state.text and command == state.text:
+            mark_prompt_suggestion_accepted(session_id)
+        clear_prompt_suggestion(session_id)
 
     def _publish_prompt_indicator(self, *, mode: PromptMode | None = None, status: PromptStatus | None = None) -> None:
         set_current_prompt_indicator(mode or self._mode, status or self._status)
 
     def _has_pending_plan_exit_transition(self) -> bool:
         return self._pending_outbound_agent == "build" and _PLAN_EXIT_REMINDER in self._pending_system_reminders
+
+    def _has_local_only_plan_status(self) -> bool:
+        return (
+            self._status == PromptStatus.PLAN
+            and not self._plan_context_active
+            and self._pending_status == PromptStatus.PLAN
+            and self._pending_status_agent == "plan"
+        )
 
     def _begin_plan_exit_transition(self, next_status: PromptStatus) -> None:
         self._status = next_status
@@ -1850,6 +1935,16 @@ class CustomPromptSession:
         self._pending_outbound_agent = "build"
         if _PLAN_EXIT_REMINDER not in self._pending_system_reminders:
             self._pending_system_reminders.append(_PLAN_EXIT_REMINDER)
+        self._publish_prompt_indicator()
+
+    def _cancel_local_plan_status(self, next_status: PromptStatus) -> None:
+        self._status = next_status
+        self._pending_status = None
+        self._pending_status_agent = None
+        self._pending_outbound_agent = None
+        self._pending_system_reminders = [
+            reminder for reminder in self._pending_system_reminders if reminder != _PLAN_EXIT_REMINDER
+        ]
         self._publish_prompt_indicator()
 
     def _clear_pending_plan_exit_transition(self) -> None:
@@ -2129,6 +2224,8 @@ class CustomPromptSession:
             try:
                 while True:
                     await self._refresh_task_summary()
+                    self._refresh_inline_suggestion()
+                    self._seed_auto_suggestion(self._session.default_buffer)
                     app = get_app_or_none()
                     if app is not None:
                         app.invalidate()
@@ -2186,6 +2283,8 @@ class CustomPromptSession:
             command = command.replace("\x00", "")
             command = _sanitize_surrogates(command)
             break
+
+        self._finalize_prompt_suggestion_submission(command)
 
         if self._status == PromptStatus.PLAN:
             system_reminders = list(self._pending_system_reminders)
@@ -2413,6 +2512,7 @@ class CustomPromptSession:
         if not self._session_agent_synced:
             self._last_session_agent = agent
             self._session_agent_synced = True
+            self._plan_context_active = agent == "plan"
             if agent == "plan":
                 self._status = PromptStatus.PLAN
                 self._publish_prompt_indicator()
@@ -2428,6 +2528,7 @@ class CustomPromptSession:
             self._pending_status = None
             self._pending_status_agent = None
             self._last_session_agent = agent
+            self._plan_context_active = agent == "plan"
             self._publish_prompt_indicator()
             return
 
@@ -2436,10 +2537,12 @@ class CustomPromptSession:
         if previous_agent == agent:
             return
         if previous_agent != "plan" and agent == "plan":
+            self._plan_context_active = True
             self._status = PromptStatus.PLAN
             self._publish_prompt_indicator()
             return
         if previous_agent == "plan" and agent != "plan":
+            self._plan_context_active = False
             self._status = PromptStatus.ACCEPT_EDITS
             self._publish_prompt_indicator()
 

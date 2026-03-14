@@ -317,7 +317,6 @@ class Shell:
             return False
         finally:
             self._active_command = False
-            fade_current_prompt_hint(delay=2.0, fade_duration=1.0)
             set_processing_state(False)
         return True
 
@@ -432,14 +431,6 @@ class Shell:
                         self._print_goodbye()
                         break
 
-                    if user_input.mode == PromptMode.AGENT and user_input.status == PromptStatus.PLAN:
-                        try:
-                            await self._run_plan_command(user_input.command)
-                        except ShellExit:
-                            self._print_goodbye()
-                            break
-                        continue
-
                     if user_input.mode == PromptMode.SHELL:
                         try:
                             await self._run_shell_command(user_input.command)
@@ -452,6 +443,14 @@ class Shell:
                     if cmd_call := parse_slash_command_call(user_input.command):
                         try:
                             await self._run_slash_command(cmd_call[0], cmd_call[1])
+                        except ShellExit:
+                            self._print_goodbye()
+                            break
+                        continue
+
+                    if user_input.mode == PromptMode.AGENT and user_input.status == PromptStatus.PLAN:
+                        try:
+                            await self._run_plan_command(user_input.command)
                         except ShellExit:
                             self._print_goodbye()
                             break
