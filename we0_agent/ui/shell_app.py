@@ -6,6 +6,7 @@ import sys
 from collections.abc import Awaitable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
@@ -19,8 +20,11 @@ from we0_agent.core.permission.permission import get_permission_state, Permissio
 from we0_agent.core.project.bootstrap import instance_bootstrap
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.btw import ask_btw
 from we0_agent.core.session.helper.loop_helper import PromptInput
 from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
+from we0_agent.ui.btw_panel import BtwPanel
+from we0_agent.ui.inline_completer import CompletionItem
 from we0_agent.core.session.message import CompactionPart, FilePart, MessageModel, TextPart, UserMessage
 from we0_agent.core.session.prompt import SessionPrompt
 from we0_agent.core.session.session import Session
@@ -276,6 +280,28 @@ class Shell:
                 )
             )
 
+        async def _btw_handler(question: str, panel: BtwPanel) -> None:
+            history = await Session.stream_messages(session_id)
+            result = await ask_btw(question, session_id, history)
+            if result:
+                panel.finish(result)
+            else:
+                panel.finish_error()
+
+        slash_completions = [
+            CompletionItem(
+                text=f"/{cmd.name} ",
+                display=f"/{cmd.name}",
+                description=cmd.description,
+            )
+            for cmd in self._available_slash_commands.values()
+        ] if interactive_keyboard else None
+
+        try:
+            file_root = Path(Instance.directory()) if interactive_keyboard else None
+        except LookupError:
+            file_root = Path.cwd() if interactive_keyboard else None
+
         view = LiveView(
             session_id=session_id,
             cancel_event=cancel_event,
@@ -283,10 +309,13 @@ class Shell:
             streaming_updates=streaming_updates,
             queue_user_message_cb=_queue_live_user_message if interactive_keyboard else None,
             command_handler=self._handle_live_command if interactive_keyboard else None,
+            btw_handler=_btw_handler if interactive_keyboard else None,
             draft_provider=lambda: self._get_session_draft(session_id),
             draft_setter=lambda text: self._set_session_draft(text, session_id=session_id),
             idle_status=processing_status if not interactive_keyboard else None,
             default_content_status=processing_status,
+            slash_completions=slash_completions,
+            file_root=file_root,
         )
 
         async def _run_session_prompt() -> None:
@@ -295,7 +324,12 @@ class Shell:
             except Exception as e:
                 console.print(f"[red]Error: {e}[/red]")
             finally:
-                cancel_event.set()
+                # btw 面板存在时不立即结束 LiveView，等用户 dismiss 后再退出
+                if view._btw_panel is not None and view._btw_panel.is_visible:
+                    view._pending_idle_exit = True
+                    view._need_recompose = True
+                else:
+                    cancel_event.set()
 
         async def _watch_cancel() -> None:
             await cancel_event.wait()

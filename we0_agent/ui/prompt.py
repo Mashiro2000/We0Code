@@ -158,7 +158,7 @@ class SlashCommandCompleter(Completer):
                 seen.add(cmd.name)
                 insert_name = self._completion_name(cmd, typed, candidate.text)
                 yield Completion(
-                    text=f"/{insert_name}",
+                    text=f"/{insert_name} ",
                     start_position=-len(token),
                     display=FormattedText([
                         ("fg:#555555", "+ "),
@@ -1513,10 +1513,10 @@ class CustomPromptSession:
         fragments: list[tuple[str, str]] = []
         if status_text:
             fragments.append((status_style, status_text))
-        fragments.append(("", "\n"))
+            fragments.append(("", "\n"))
         if hint_text and not show_task_summary:
             fragments.append((hint_style or "", f"{TIP_PREFIX}{hint_text}"))
-        fragments.append(("", "\n"))
+            fragments.append(("", "\n"))
         if show_task_summary:
             fragments.extend(
                 render_session_task_summary_formatted(

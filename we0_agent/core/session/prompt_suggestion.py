@@ -15,7 +15,7 @@ from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.transform import message as transform_message
 from we0_agent.core.question.question import Question
 from we0_agent.core.session.helper.loop_helper import messages_to_model
-from we0_agent.core.session.llm import StreamInput, stream as llm_stream
+from we0_agent.core.session.llm import EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage
 from we0_agent.core.session.session import MessageWithParts
 from we0_agent.core.session.status import SessionStatus
@@ -332,14 +332,6 @@ def _check_suggestion_state(
     return None
 
 
-def _extract_request_id(chunk: object) -> str | None:
-    for attr in ("id", "request_id", "response_id"):
-        value = getattr(chunk, attr, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
-
-
 async def fetch_prompt_suggestion(
     session_id: str,
     history: list[MessageWithParts],
@@ -397,16 +389,11 @@ async def fetch_prompt_suggestion(
 
     response_text = ""
     generation_request_id: str | None = None
-    async for chunk in llm_stream(stream_input):
-        if generation_request_id is None:
-            generation_request_id = _extract_request_id(chunk)
-        choices = getattr(chunk, "choices", None)
-        if not choices:
-            continue
-        delta = getattr(choices[0], "delta", None)
-        content = getattr(delta, "content", None)
-        if isinstance(content, str) and content:
-            response_text += content
+    async for event in full_stream(stream_input):
+        if isinstance(event, EventTextDelta):
+            if generation_request_id is None:
+                generation_request_id = event.id
+            response_text += event.text
 
     suggestion = response_text.strip()
     invalid, reason = is_suggestion_invalid(suggestion)

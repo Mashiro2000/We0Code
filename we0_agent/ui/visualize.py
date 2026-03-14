@@ -8,7 +8,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Coroutine, cast
 
 from loguru import logger
 from prompt_toolkit import PromptSession
@@ -50,6 +50,8 @@ from we0_agent.ui.prompt import (
     set_context_tokens,
     set_thinking_stream_enabled,
 )
+from we0_agent.ui.btw_panel import BtwPanel
+from we0_agent.ui.inline_completer import CompletionItem, InlineCompleter
 from we0_agent.ui.question_ui import (
     QuestionSelectionUI,
     TERMINAL_BLOCK_CURSOR,
@@ -178,9 +180,15 @@ class _ContentBlock:
         return status
 
     def compose(self) -> RenderableType:
-        """Live 运行中：优先显示已生成文本；无文本时显示 spinner。"""
+        """block 级批次渲染：done 后一次性输出，未完成时只显示 spinner。
+
+        - thinking block：thinking 结束后立即渲染完整内容
+        - text block：text 结束后才渲染，不逐 token 流式
+        """
         if self.done:
             return self.compose_final()
+
+        # 未完成：显示 spinner 动画
         elapsed = int(time.monotonic() - self._started_at)
         activity = resolve_activity_status(
             "compacting" if self.is_summary else None,
@@ -191,21 +199,10 @@ class _ContentBlock:
         frames = ("·", "✢", "✶", "✽", "✶", "✢", "·")
         frame = frames[int(time.monotonic() * 8) % len(frames)]
         status_text = f"{frame} {label} ({elapsed}s)"
-        status = Text(status_text, style="grey60")
-        if label:
-            status = self._compose_scanned_label_status(frame, label, elapsed)
-
-        # Streaming: show partial text immediately instead of waiting for final render.
-        if self.raw_text.strip():
-            if self.is_think:
-                prefix = Text(f"∴ {label}", style="bold grey70")
-                body = Text(self.raw_text, style="grey58 italic")
-                return Group(prefix, body)
-            content = Markdown("⏺ " + self.raw_text)
-            return Group(content, status)
 
         if self.is_think:
             prefix = Text(f"∴ {label}", style="bold grey70")
+            status = self._compose_scanned_label_status(frame, label, elapsed)
             return Group(prefix, status)
         return self._scan_text_with_yellow(f" {status_text}", speed=16.0, band=2, slope=0)
 
@@ -574,11 +571,14 @@ class LiveView:
             streaming_updates: bool = True,
             queue_user_message_cb: Callable[[str], Awaitable[None]] | None = None,
             command_handler: Callable[[str], Awaitable[str | None]] | None = None,
+            btw_handler: Callable[[str, "BtwPanel"], Coroutine[Any, Any, None]] | None = None,
             draft_provider: Callable[[], str] = lambda: "",
             draft_setter: Callable[[str], None] = lambda _text: None,
             task_summary_store: SessionTaskSummaryStore | None = None,
             idle_status: ActivityStatus | None = None,
             default_content_status: ActivityStatus = "responding",
+            slash_completions: list[CompletionItem] | None = None,
+            file_root: Path | None = None,
     ) -> None:
         self._session_id = session_id
         self._cancel_event = cancel_event
@@ -586,6 +586,7 @@ class LiveView:
         self._streaming_updates = streaming_updates
         self._queue_user_message_cb = queue_user_message_cb
         self._command_handler = command_handler
+        self._btw_handler = btw_handler
         self._draft_setter = draft_setter
         self._input_buffer: str = draft_provider() if interactive_keyboard else ""
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
@@ -610,17 +611,33 @@ class LiveView:
         self._permission_queue: deque[_PermissionPanel] = deque()
         self._question_panel: QuestionSelectionUI | None = None
         self._question_input_buffer: str = ""
+        self._btw_panel: BtwPanel | None = None
+        self._completer = InlineCompleter(
+            slash_items=slash_completions or [],
+            file_root=file_root,
+        ) if interactive_keyboard else None
         self._idle_status = idle_status
         self._default_content_status = default_content_status
         self._idle_started_at = time.monotonic()
 
         self._need_recompose = False
+        self._pending_idle_exit = False
         self._text_prompt_open = False
         self._un_subs: list[Callable[[], None]] = []
         self._thinking_enabled = get_thinking_stream_enabled()
         self._last_thinking_toggle = 0.0
         self._last_tool_preview_refresh_at = 0.0
         self._last_task_summary_refresh_at = 0.0
+
+    def show_btw(self, question: str) -> BtwPanel:
+        """
+        创建并挂载一个新的 /btw panel。
+        返回 BtwPanel 实例，调用方通过它 append_text() / finish() 驱动内容更新。
+        """
+        panel = BtwPanel(question)
+        self._btw_panel = panel
+        self._need_recompose = True
+        return panel
 
     def _assistant_turn_start(self, parent_id: str | None) -> float:
         key = (parent_id or "").strip()
@@ -694,16 +711,22 @@ class LiveView:
     def _set_input_buffer(self, text: str) -> None:
         self._input_buffer = text
         self._sync_input_draft()
+        if self._completer is not None:
+            self._completer.update(self._input_buffer)
 
     def _append_input_text(self, text: str) -> None:
         self._input_buffer += text
         self._sync_input_draft()
+        if self._completer is not None:
+            self._completer.update(self._input_buffer)
 
     def _pop_input_char(self) -> None:
         if not self._input_buffer:
             return
         self._input_buffer = self._input_buffer[:-1]
         self._sync_input_draft()
+        if self._completer is not None:
+            self._completer.update(self._input_buffer)
 
     def _set_question_input_buffer(self, text: str) -> None:
         self._question_input_buffer = text
@@ -1068,9 +1091,18 @@ class LiveView:
             return
         status: dict = p.status
         if status.get("type") == "idle" and self._cancel_event is not None:
+            # btw 面板存在时延迟退出，等用户主动 dismiss 后再结束
+            if self._btw_panel is not None and self._btw_panel.is_visible:
+                self._pending_idle_exit = True
+                self._need_recompose = True
+                return
             self._cancel_event.set()
 
     # ── 渲染 ──
+
+    def _btw_suppresses_content(self) -> bool:
+        """btw 面板存在时，抑制已完成 content blocks 的渲染，避免长文本把 btw 挤走。"""
+        return self._btw_panel is not None and self._btw_panel.is_visible
 
     def _iter_render_blocks(self) -> list[RenderableType]:
         """Streaming 期间渲染工具调用(静态) + 内容块（推理/正文）。"""
@@ -1079,6 +1111,7 @@ class LiveView:
         seen_tools: set[str] = set()
         seen_queued: set[str] = set()
         seen_system: set[str] = set()
+        suppress_done_content = self._btw_suppresses_content()
 
         def _append_block(block: RenderableType, *, is_tool: bool) -> None:
             if result:
@@ -1093,6 +1126,10 @@ class LiveView:
                 block = self._content_blocks[key]
                 if block.is_think and not self._thinking_enabled:
                     continue
+                # btw 存在时跳过已完成的 content blocks
+                if suppress_done_content and block.done:
+                    seen_content.add(key)
+                    continue
                 seen_content.add(key)
                 _append_block(self._content_blocks[key].compose(), is_tool=False)
             elif kind == "queued" and key in self._queued_blocks and key not in seen_queued:
@@ -1104,6 +1141,8 @@ class LiveView:
 
         for part_id, block in self._content_blocks.items():
             if part_id not in seen_content:
+                if suppress_done_content and block.done:
+                    continue
                 _append_block(block.compose(), is_tool=False)
 
         for call_id, block in self._tool_blocks.items():
@@ -1194,9 +1233,10 @@ class LiveView:
         bottom = Text(border * bottom_border_width, style="grey35")
         bottom.append(" " * gap)
         bottom.append(token_text, style="grey50")
+        parts: list[RenderableType] = [top, prompt, bottom]
         if badge_text:
-            return Group(top, prompt, bottom, Text(badge_text, style=badge_style or ""))
-        return Group(top, prompt, bottom)
+            parts.append(Text(badge_text, style=badge_style or ""))
+        return Group(*parts)
 
     def _compose_waiting_hint(self) -> RenderableType:
         if self._question_panel is not None or self._permission_panel is not None:
@@ -1226,7 +1266,16 @@ class LiveView:
             hint = self._compose_waiting_hint() if not has_summary else Text("")
             parts.append(hint)
             parts.append(Text(""))
+            # btw 面板：在 tips 和输入框之间
+            if self._btw_panel is not None and self._btw_panel.is_visible:
+                parts.append(self._btw_panel.render())
+            # 输入框
             parts.append(self._compose_input_frame(active=self._question_panel is None))
+            # inline 补全候选列表：输入框下方
+            if self._completer is not None:
+                completions = self._completer.render()
+                if completions is not None:
+                    parts.append(completions)
         else:
             parts.append(self._thinking_footer())
         return Group(*parts)
@@ -1413,8 +1462,10 @@ class LiveView:
                 or self._content_blocks
             ):
                 should_refresh = True
-            # question / permission panel 需要持续刷新（等待用户交互）
+            # question / permission / btw panel 需要持续刷新（等待用户交互或 spinner 动画）
             if self._question_panel is not None or self._permission_panel is not None:
+                should_refresh = True
+            if self._btw_panel is not None and self._btw_panel.is_visible:
                 should_refresh = True
             if self._has_live_tool_preview():
                 now = time.monotonic()
@@ -1450,6 +1501,28 @@ class LiveView:
             ) as live:
 
                 async def keyboard_handler(_listener: KeyboardListener, event: KeyInput) -> None:
+                    # /btw panel：ESC 优先 dismiss btw，不影响主流程
+                    if self._btw_panel is not None and self._btw_panel.is_visible:
+                        if self._btw_panel.is_answered:
+                            # answered 状态：Space / Enter / Escape 都可关闭
+                            if event in (KeyEvent.SPACE, KeyEvent.ENTER, KeyEvent.ESCAPE):
+                                self._btw_panel.handle_dismiss()
+                                self._btw_panel = None
+                                # 主流程已结束但因 btw 延迟了退出，现在补发
+                                if self._pending_idle_exit and self._cancel_event is not None:
+                                    self._cancel_event.set()
+                                    return
+                                live.update(self.compose(), refresh=True)
+                                return
+                        elif event == KeyEvent.ESCAPE:
+                            # answering 状态：ESC 取消 btw（不取消主流程）
+                            self._btw_panel = None
+                            if self._pending_idle_exit and self._cancel_event is not None:
+                                self._cancel_event.set()
+                                return
+                            live.update(self.compose(), refresh=True)
+                            return
+
                     if self._question_panel is not None:
                         panel = self._question_panel
                         if panel.is_type_option_focused():
@@ -1528,12 +1601,52 @@ class LiveView:
                         live.update(self.compose(), refresh=True)
                         return
 
+                    # inline 补全激活时拦截方向键/Tab/Esc
+                    if self._completer is not None and self._completer.is_active:
+                        if event == KeyEvent.UP:
+                            self._completer.move_up()
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.DOWN:
+                            self._completer.move_down()
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.TAB:
+                            accepted = self._completer.accept()
+                            if accepted is not None:
+                                self._set_input_buffer(accepted)
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.ESCAPE:
+                            self._completer.dismiss()
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+
                     if self._interactive_keyboard and self._queue_user_message_cb is not None:
                         match event:
                             case KeyEvent.ENTER:
                                 draft = self._input_buffer
                                 text = draft.strip()
                                 if text:
+                                    # /btw 拦截：不走 queue，直接发起旁路提问
+                                    if (
+                                        self._btw_handler is not None
+                                        and text.lower().startswith("/btw")
+                                    ):
+                                        question = text[4:].strip()
+                                        self._set_input_buffer("")
+                                        panel = self.show_btw(question)
+                                        live.update(self.compose(), refresh=True)
+                                        asyncio.create_task(self._btw_handler(question, panel))
+                                        return
                                     if self._command_handler is not None:
                                         message = await self._command_handler(text)
                                         if message is not None:

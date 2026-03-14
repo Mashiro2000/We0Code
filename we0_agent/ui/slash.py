@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -943,6 +944,45 @@ Usage notes:
 
 This file provides guidance to We0 Cli when working with code in this repository.
 ```"""
+
+
+@registry.command
+async def btw(app: "Shell", args: str) -> None:
+    """Ask a quick side question using current conversation context"""
+    question = args.strip()
+    if not question:
+        console.print("[grey50]Usage: /btw <question>[/grey50]")
+        return
+
+    session_id = getattr(app, "_session_id", None)
+    if not session_id:
+        console.print("[grey50]No active session[/grey50]")
+        return
+
+    from we0_agent.core.session.btw import ask_btw
+    from we0_agent.core.session.session import Session
+    from we0_agent.ui.btw_panel import BtwPanel
+
+    history = await Session.stream_messages(session_id)
+    panel = BtwPanel(question)
+
+    # spinner 动画阶段：transient=True，结束后自动清除 Live 区域
+    with Live(
+        panel.render(),
+        console=console,
+        refresh_per_second=10,
+        transient=True,
+        vertical_overflow="crop",
+    ) as live:
+        result = await ask_btw(question, session_id, history)
+        if result:
+            panel.finish(result)
+        else:
+            panel.finish_error()
+        # Live 退出时 transient=True 自动擦除 spinner
+
+    # 最终结果直接 print（不阻塞，用户立刻可以继续输入）
+    console.print(panel.render())
 
 
 @registry.command(aliases=["quit"])
