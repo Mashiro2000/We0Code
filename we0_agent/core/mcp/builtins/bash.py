@@ -18,7 +18,7 @@ from pydantic import Field
 from tree_sitter import Language, Parser, Node
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.tool_labels import first_command_line
+from we0_agent.ui.tool_labels import first_command_line
 from we0_agent.core.background.notification import notification_manager, TaskNotification
 from we0_agent.core.background.shell_manager import BackgroundShell
 from we0_agent.core.background.shell_manager import get_shell_manager, ShellManager

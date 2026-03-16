@@ -8,9 +8,9 @@ from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import SessionCompactedPayload
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.bus.bus import Bus, BusEvents
-from we0_agent.core.config.config import Config
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import StreamInput
@@ -45,34 +45,14 @@ PRUNE_PROTECTED_TOOLS = {
     Constants.ToolNames.SKILL.lower(),
 }
 
-_COMPACTION_PROMPT = """\
-Provide a detailed prompt for continuing our conversation above.
-Focus on information that would be helpful for continuing the conversation, including what we did, what we're doing, which files we're working on, and what we're going to do next.
-The summary that you construct will be used so that another agent can read it and continue the work.
+from we0_agent.common.constants.constants import Constants as _C
+from we0_agent.core.session.prompt_registry import prompts
 
-When constructing the summary, try to stick to this template:
----
-## Goal
+_COMPACTION_PROMPT = prompts.get(_C.PromptKeys.COMPACTION_SUMMARY)
 
-[What goal(s) is the user trying to accomplish?]
 
-## Instructions
-
-- [What important instructions did the user give you that are relevant]
-- [If there is a plan or spec, include information about it so next agent can continue using it]
-
-## Discoveries
-
-[What notable things were learned during this conversation that would be useful for the next agent to know when continuing the work]
-
-## Accomplished
-
-[What work has been completed, what work is still in progress, and what work is left?]
-
-## Relevant files / directories
-
-[Construct a structured list of relevant files that have been read, edited, or created that pertain to the task at hand. If all the files in a directory are relevant, include the path to the directory.]
----"""
+def _compaction_settings():
+    return SettingsStore.current().runtime.compaction
 
 
 def _build_compaction_prompt(custom_prompt: str | None) -> str:
@@ -126,16 +106,16 @@ class SessionCompaction:
             return None
 
         max_output = model_card.max_tokens or COMPACTION_BUFFER
-        reserved = Config.compaction.reserved if Config.compaction.reserved is not None else min(
-            COMPACTION_BUFFER,
-            max_output,
-        )
+        compaction = _compaction_settings()
+        if compaction.reserved is not None:
+            return int(context * (1.0 - compaction.reserved))
+        reserved = min(COMPACTION_BUFFER, max_output)
         return context - reserved
 
     @staticmethod
     async def is_overflow(tokens: Tokens, provider_id: str, model_id: str) -> bool:
         """Check if token usage exceeds model context limit."""
-        if Config.compaction.auto is False:
+        if _compaction_settings().auto is False:
             return False
 
         usable = SessionCompaction._usable_context(provider_id, model_id)
@@ -158,7 +138,7 @@ class SessionCompaction:
             system: Optional[List[Any]] = None,
     ) -> bool:
         """Estimate whether the next model request would exceed usable context."""
-        if Config.compaction.auto is False:
+        if _compaction_settings().auto is False:
             return False
 
         usable = SessionCompaction._usable_context(provider_id, model_id)
@@ -174,7 +154,7 @@ class SessionCompaction:
         """Mark old tool outputs as compacted to reduce context."""
         from we0_agent.core.session.session import Session
 
-        if Config.compaction.prune is False:
+        if _compaction_settings().prune is False:
             return
         logger.info("[compaction] pruning session={}", session_id)
 

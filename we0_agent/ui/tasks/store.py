@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from we0_agent.common.tool_labels import first_command_line
+from we0_agent.ui.tool_labels import first_command_line
 from we0_agent.core.background.agent_manager import BackgroundAgentInfo
 from we0_agent.core.background.shell_manager import ShellInfo
 from we0_agent.ui.tasks.models import AgentDetail, AgentToolProgress, TaskItem, TaskSnapshot

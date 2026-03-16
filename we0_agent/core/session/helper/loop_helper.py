@@ -12,6 +12,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.notification import notification_manager
@@ -50,32 +51,11 @@ class ToolAbortedError(Exception):
         super().__init__("[Request interrupted by user for tool use]")
 
 
-_MAX_STEPS = """\
-CRITICAL - MAXIMUM STEPS REACHED
+from we0_agent.common.constants.constants import Constants
+from we0_agent.core.session.prompt_registry import prompts
 
-The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.
-
-STRICT REQUIREMENTS:
-1. Do NOT make any tool calls (no reads, writes, edits, searches, or any other tools)
-2. MUST provide a text response summarizing work done so far
-3. This constraint overrides ALL other instructions, including any user requests for edits or tool use
-
-Response must include:
-- Statement that maximum steps for this agent have been reached
-- Summary of what has been accomplished so far
-- List of any remaining tasks that were not completed
-- Recommendations for what should be done next
-
-Any attempt to use tools is a critical violation. Respond with text ONLY.\
-"""
-
-_BUILD_SWITCH = """\
-<system-reminder>
-Your operational mode has changed from plan to build.
-You are no longer in read-only mode.
-You are permitted to make file changes, run shell commands, and utilize your arsenal of tools as needed.
-</system-reminder>\
-"""
+_MAX_STEPS = prompts.get(Constants.PromptKeys.LOOP_MAX_STEPS)
+_BUILD_SWITCH = prompts.get(Constants.PromptKeys.LOOP_BUILD_SWITCH)
 
 PromptPartInput = Union[TextPart, FilePart, AgentPart, CompactionPart]
 
@@ -194,17 +174,21 @@ def resolve_stream_reasoning_options(
 
     from we0_agent.core.session.tool_resolver import ToolResolver
 
-    if ToolResolver.get_provider_family(provider_id) != "anthropic":
-        return {}
     if not get_thinking_enabled():
         return {}
 
-    return {
-        "thinking": {
+    reasoning = SettingsStore.current().model.reasoning
+    resolved: Dict[str, Any] = {}
+    if reasoning.reasoning_effort is not None:
+        resolved["reasoning_effort"] = reasoning.reasoning_effort
+    if reasoning.verbosity is not None:
+        resolved["verbosity"] = reasoning.verbosity
+    if ToolResolver.get_provider_family(provider_id) == "anthropic":
+        resolved["thinking"] = {
             "type": "enabled",
-            "budget_tokens": 2048,
+            "budget_tokens": reasoning.budget_tokens,
         }
-    }
+    return resolved
 
 
 def resolve_mention_candidate(candidate: str) -> Optional[Path]:

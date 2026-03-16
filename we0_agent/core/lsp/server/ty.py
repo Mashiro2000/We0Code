@@ -9,12 +9,9 @@ from typing import Optional
 
 from loguru import logger
 
-from we0_agent.common.settings.settings import get_settings
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root, path_exists
-
-settings = get_settings()
-
 
 class TyServer:
     """
@@ -63,7 +60,7 @@ class TyServer:
         """
 
         # 1. 检查 Feature Flag
-        if not settings.lsp_experimental_ty:
+        if not SettingsStore.current().lsp_experimental_ty:
             logger.info("ty LSP is disabled (experimental feature flag not set)")
             return None
 

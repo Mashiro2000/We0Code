@@ -24,7 +24,7 @@ from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import Reply
-from we0_agent.common.tool_labels import fallback_tool_label
+from we0_agent.ui.tool_labels import fallback_tool_label
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.session.message import (
@@ -180,15 +180,10 @@ class _ContentBlock:
         return status
 
     def compose(self) -> RenderableType:
-        """block 级批次渲染：done 后一次性输出，未完成时只显示 spinner。
-
-        - thinking block：thinking 结束后立即渲染完整内容
-        - text block：text 结束后才渲染，不逐 token 流式
-        """
+        """Live 运行中：优先显示已生成文本；无文本时显示 spinner。"""
         if self.done:
             return self.compose_final()
 
-        # 未完成：显示 spinner 动画
         elapsed = int(time.monotonic() - self._started_at)
         activity = resolve_activity_status(
             "compacting" if self.is_summary else None,
@@ -199,10 +194,21 @@ class _ContentBlock:
         frames = ("·", "✢", "✶", "✽", "✶", "✢", "·")
         frame = frames[int(time.monotonic() * 8) % len(frames)]
         status_text = f"{frame} {label} ({elapsed}s)"
+        status = Text(status_text, style="grey60")
+        if label:
+            status = self._compose_scanned_label_status(frame, label, elapsed)
+
+        # Streaming: show partial text immediately instead of waiting for final render.
+        if self.raw_text.strip():
+            if self.is_think:
+                prefix = Text(f"∴ {label}", style="bold grey70")
+                body = Text(self.raw_text, style="grey58 italic")
+                return Group(prefix, body)
+            content = Markdown("⏺ " + self.raw_text)
+            return Group(content, status)
 
         if self.is_think:
             prefix = Text(f"∴ {label}", style="bold grey70")
-            status = self._compose_scanned_label_status(frame, label, elapsed)
             return Group(prefix, status)
         return self._scan_text_with_yellow(f" {status_text}", speed=16.0, band=2, slope=0)
 
@@ -577,6 +583,7 @@ class LiveView:
             task_summary_store: SessionTaskSummaryStore | None = None,
             idle_status: ActivityStatus | None = None,
             default_content_status: ActivityStatus = "responding",
+            show_thinking_footer: bool = True,
             slash_completions: list[CompletionItem] | None = None,
             file_root: Path | None = None,
     ) -> None:
@@ -618,6 +625,7 @@ class LiveView:
         ) if interactive_keyboard else None
         self._idle_status = idle_status
         self._default_content_status = default_content_status
+        self._show_thinking_footer = show_thinking_footer
         self._idle_started_at = time.monotonic()
 
         self._need_recompose = False
@@ -1355,7 +1363,9 @@ class LiveView:
             body = Text("")
 
         if not self._interactive_keyboard:
-            return Group(body, Text(""), self._thinking_footer())
+            if self._show_thinking_footer:
+                return Group(body, Text(""), self._thinking_footer())
+            return Group(body)
 
         return _render_with_sticky_footer(
             body,
@@ -1374,7 +1384,7 @@ class LiveView:
         if not blocks:
             blocks.append(Text(""))
 
-        if not self._interactive_keyboard:
+        if not self._interactive_keyboard and self._show_thinking_footer:
             blocks.append(Text(""))
             blocks.append(self._thinking_footer())
         return Group(*blocks)

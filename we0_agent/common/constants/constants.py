@@ -96,6 +96,48 @@ class Constants:
                 return cls.BY_TOOL_NAME_LOWER[lowered]
             return key
 
+    class PromptKeys:
+        # core.* — provider-specific system prompts
+        CORE_ANTHROPIC = "core.anthropic"
+        CORE_TRINITY = "core.trinity"
+        CORE_BEAST = "core.beast"
+        CORE_GEMINI = "core.gemini"
+        CORE_CODEX = "core.codex"
+        CORE_DEFAULT = "core.default"
+        # env/loop/compaction/suggestion
+        ENV_INFO = "env.info"
+        LOOP_MAX_STEPS = "loop.max_steps"
+        LOOP_BUILD_SWITCH = "loop.build_switch"
+        COMPACTION_SUMMARY = "compaction.summary"
+        SUGGESTION_SYSTEM = "suggestion.system"
+        # alma.* — Alma personality & systems
+        ALMA_CORE_PERSONALITY = "alma.core_personality"
+        ALMA_CORE_BEHAVIOR = "alma.core_behavior"
+        ALMA_SKILLS_AGENT = "alma.skills_agent"
+        ALMA_EMOTION = "alma.emotion"
+        ALMA_FATIGUE_SLEEPING = "alma.fatigue_sleeping"
+        ALMA_FATIGUE_SLEEPY = "alma.fatigue_sleepy"
+        ALMA_FATIGUE_TIRED = "alma.fatigue_tired"
+        ALMA_FATIGUE_AWAKE = "alma.fatigue_awake"
+        ALMA_SOUL_EVOLUTION = "alma.soul_evolution"
+        ALMA_MEMORY_FILE = "alma.memory_file"
+        ALMA_MEMORY_EXTRACTION = "alma.memory_extraction"
+        ALMA_MEMORY_QUERY_REWRITE = "alma.memory_query_rewrite"
+        ALMA_MEMORY_CLEANUP = "alma.memory_cleanup"
+        ALMA_TELEGRAM_CHANNEL = "alma.telegram_channel"
+        ALMA_GROUP_CHAT = "alma.group_chat"
+        ALMA_TRAVEL = "alma.travel"
+        ALMA_GLOBAL_CONFIG = "alma.global_config"
+        ALMA_COMPACTION_SUMMARY = "alma.compaction_summary"
+        # agent.* — Built-in agent prompts
+        AGENT_TITLE = "agent.title"
+        AGENT_SUMMARY = "agent.summary"
+        AGENT_EXPLORE = "agent.explore"
+        AGENT_URL_ANALYZER = "agent.url_analyzer"
+        AGENT_COMPACTION = "agent.compaction"
+        # slash.* — Slash command prompts
+        SLASH_INIT_PROJECT = "slash.init_project"
+
     class PathConstants:
         RootPath: str = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -109,6 +151,7 @@ class Constants:
         McpBuiltinsPath: str = os.path.join(AppPath, "core", "mcp", "builtins")
 
         ModelPath: str = os.path.join(ResourcesPath, "models.toml")
+        SettingsPath: str = os.path.join(ResourcesPath, "settings.json")
         McpConfig: str = os.path.join(ResourcesPath, "mcp-servers.json")
         PluginConfig: str = os.path.join(ResourcesPath, "plugin.json")
         LspConfig: str = os.path.join(ResourcesPath, "lsp-servers.json")
@@ -129,10 +172,6 @@ class Constants:
         ToolOutputStoragePath: str = os.path.join(StoragePath, "tool_outputs")
 
         RipgrepPath: str = shutil.which('rg') or 'rg'
-
-        @classmethod
-        def get_yaml_path(cls, environment: str) -> str:
-            return os.path.join(cls.ResourcesPath, f"{environment}.yaml")
 
 
 Constants.ToolPermissionMap.BY_TOOL_NAME = {

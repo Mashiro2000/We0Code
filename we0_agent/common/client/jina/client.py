@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# @Time    : 2025/7/15
-# @Author  : .*?
-# @Email   : amashiro2233@gmail.com
-# @File    : client
-# @Software: PyCharm
-import os
 from typing import Any, Dict, List, Literal, Optional, Union
 
 import httpx
 
-from we0_agent.core.config.config import Config
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class BaseJinaClient(httpx.AsyncClient):
@@ -25,10 +19,10 @@ class BaseJinaClient(httpx.AsyncClient):
             **kwargs,
     ):
         if api_key is None:
-            api_key = os.environ.get("JINA_API_KEY")
+            api_key = SettingsStore.current().web.jina_api_key.strip() or None
         if api_key is None:
             raise ValueError(
-                "The api_key clients option must be set either by passing api_key to the clients or by setting the JINA_API_KEY environment variable"
+                "Jina API key is required. Pass api_key explicitly or configure web.jina_api_key in settings.json."
             )
         self.api_key = api_key
 
@@ -385,7 +379,7 @@ class JinaAsyncClient:
         初始化Jina异步客户端
 
         Args:
-            api_key: Jina API密钥，如果未提供将从环境变量JINA_API_KEY获取
+            api_key: Jina API密钥，如果未提供将从 settings.json 读取
             timeout: 请求超时时间（秒）
             eu_compliance: 是否使用EU合规端点（GDPR合规）
         """
@@ -431,7 +425,7 @@ class JinaAsyncClient:
 if __name__ == '__main__':
     import asyncio
     async def main():
-        async with JinaAsyncClient(api_key=Config.jina_api_key) as client:
+        async with JinaAsyncClient(api_key=SettingsStore.current().web.jina_api_key) as client:
             response = await client.search.search(
                 query="jina",
                 num=5,

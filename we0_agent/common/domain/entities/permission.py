@@ -31,6 +31,7 @@ PermissionName = Literal[
     Constants.PermissionNames.TODO_WRITE,         # 写入 todo
     Constants.PermissionNames.TODO_READ,          # 读取 todo
     Constants.PermissionNames.QUESTION,           # 提问工具
+    Constants.PermissionNames.CRON,               # 定时任务工具
     Constants.PermissionNames.WEB_FETCH,          # 网页获取
     Constants.PermissionNames.WEB_SEARCH,         # 网页搜索
     # --- 行为级权限 ---

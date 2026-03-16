@@ -9,13 +9,10 @@ from typing import Optional
 from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import path_exists, bun_resolve
 from we0_agent.core.project.instance import Instance
-
-settings = get_settings()
-
 
 class BashServer:
     """
@@ -86,7 +83,7 @@ class BashServer:
 
             if not await path_exists(js_path):
                 # 3. 如果 bash-language-server 也不存在，检查是否允许下载
-                if settings.lsp_disable_download:
+                if SettingsStore.current().lsp_disable_download:
                     logger.info("bash-language-server not found and download is disabled")
                     return None
 

@@ -12,7 +12,7 @@ from lsprotocol.types import Diagnostic, TEXT_DOCUMENT_HOVER, WORKSPACE_SYMBOL, 
     TEXT_DOCUMENT_IMPLEMENTATION, TEXT_DOCUMENT_PREPARE_CALL_HIERARCHY, CALL_HIERARCHY_INCOMING_CALLS
 from pydantic import BaseModel, Field, ConfigDict
 
-from we0_agent.common.settings.settings import get_settings
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.client import LSPClient, path_to_uri
 from we0_agent.core.lsp.lsp_config_loader import get_lsp_config_loader, EnabledLSPServerConfig
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
@@ -28,21 +28,20 @@ from we0_agent.core.lsp.server.typescript import Typescript
 from we0_agent.core.lsp.server.vue import Vue
 from we0_agent.core.project.instance import Instance
 
-we0_settings = get_settings()
 
-# 内置 LSP 服务器列表
-# 注意：根据 LSP_EXPERIMENTAL_TY 配置决定使用 Ty 还是 Pyright
-BUILTIN_SERVERS: Dict[str, LSPServerInfo] = {
-    "pyright": Ty if we0_settings.lsp_experimental_ty else Pyright,
-    "bash": Bash,
-    "dockerfile": Dockerfile,
-    "typescript": Typescript,
-    "vue": Vue,
-    "oxlint": Oxlint,
-    "eslint": ESLint,
-    "gopls": Gopls,
-    "jdtls": JDTLS,
-}
+def _builtin_servers() -> Dict[str, LSPServerInfo]:
+    return {
+        "pyright": Pyright,
+        "ty": Ty,
+        "bash": Bash,
+        "dockerfile": Dockerfile,
+        "typescript": Typescript,
+        "vue": Vue,
+        "oxlint": Oxlint,
+        "eslint": ESLint,
+        "gopls": Gopls,
+        "jdtls": JDTLS,
+    }
 
 
 class LSPState(BaseModel):
@@ -120,7 +119,7 @@ class Lsp:
     @classmethod
     def filter_experimental_servers(cls, servers: Dict[str, Any]):
 
-        if we0_settings.lsp_experimental_ty:
+        if SettingsStore.current().lsp_experimental_ty:
             if "pyright" in servers:
                 logger.info("LSP server pyright is disabled because LSP_EXPERIMENTAL_TY is enabled")
                 del servers["pyright"]
@@ -170,6 +169,7 @@ class Lsp:
     @classmethod
     async def init(cls) -> LSPState:
         config = await get_lsp_config_loader()
+        builtin_servers = _builtin_servers()
 
         # 情况1: 配置文件存在 + 禁用 -> 不启动任何服务器
         if config.is_disabled():
@@ -185,7 +185,7 @@ class Lsp:
 
             for name, item in config.lsp.items():
                 # 获取对应的内置服务器（如果存在）
-                existing = BUILTIN_SERVERS.get(name)
+                existing = builtin_servers.get(name)
 
                 if config.is_server_disabled(name):
                     logger.info(f"LSP server {name} is disabled")
@@ -198,7 +198,7 @@ class Lsp:
             # 情况2/4: 配置文件不存在 或 内容为空 -> 启动所有内置服务器
             logger.info("LSP config is empty or not exists, starting all builtin servers")
 
-            for server_id, server_info in BUILTIN_SERVERS.items():
+            for server_id, server_info in builtin_servers.items():
                 cls.lsp_state.servers[server_id] = server_info
 
         # 过滤实验性服务器

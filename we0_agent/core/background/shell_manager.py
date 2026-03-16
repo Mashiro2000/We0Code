@@ -14,9 +14,7 @@ from loguru import logger
 from pydantic import BaseModel, Field, PrivateAttr, ConfigDict
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
-
-we0_settings = get_settings()
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class CreateShellResult(BaseModel):
@@ -146,7 +144,7 @@ class ShellManager:
             shell = BackgroundShell(
                 id=shell_id,
                 command=command,
-                cwd=cwd or we0_settings.workdir,
+                cwd=cwd or SettingsStore.current().workdir,
                 output_file=output_file,
                 description=description,
             )

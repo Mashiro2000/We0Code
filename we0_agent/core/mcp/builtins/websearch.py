@@ -9,7 +9,7 @@ from mcp.types import TextContent
 
 from we0_agent.common.client.jina.client import JinaAsyncClient
 from we0_agent.common.constants.constants import Constants
-from we0_agent.core.config.config import Config
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.mcp.context import ToolContext
 
 mcp = FastMCP()
@@ -59,9 +59,9 @@ async def web_search(query: str, ctx: ToolContext) -> ToolResult:
     if len(query) > 500:
         raise ToolError("Search query is too long (max 500 characters)")
 
-    api_key = Config.jina_api_key
+    api_key = SettingsStore.current().web.jina_api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in Config")
+        raise ToolError("Jina API key not configured in settings.json")
 
     try:
         async with JinaAsyncClient(api_key=api_key) as client:

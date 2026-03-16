@@ -11,7 +11,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.core.config.config import Config
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import FileDiff
 from we0_agent.core.utils.git import git
@@ -96,7 +96,7 @@ class Snapshot:
         """Run git gc --prune=7.days on snapshot repo."""
         if Instance.project().vcs != "git":
             return
-        if not Config.snapshot:
+        if not SettingsStore.current().runtime.snapshot:
             return
 
         gitdir = get_gitdir()
@@ -120,7 +120,7 @@ class Snapshot:
         """Track current state and return tree hash."""
         if Instance.project().vcs != "git":
             return None
-        if not Config.snapshot:
+        if not SettingsStore.current().runtime.snapshot:
             return None
 
         gitdir = get_gitdir()

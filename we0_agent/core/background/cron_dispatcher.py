@@ -91,6 +91,10 @@ class CronDispatcher(BaseSessionDispatcher[CronPrompt]):
             session_id=session_id,
             text=payload.prompt,
             synthetic=True,
+            metadata={
+                "source": "cron",
+                "task_id": payload.task_id,
+            },
         )
 
         await Session.update_message(info)

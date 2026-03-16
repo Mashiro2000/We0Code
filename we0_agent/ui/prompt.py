@@ -855,16 +855,16 @@ def get_current_model_label() -> str:
     return _current_model_label
 
 
-def set_thinking_stream_enabled(enabled: bool) -> None:
-    _set_thinking_enabled(enabled)
+def set_thinking_stream_enabled(enabled: bool, *, persist: bool = False) -> None:
+    _set_thinking_enabled(enabled, persist=persist)
 
 
 def get_thinking_stream_enabled() -> bool:
     return _get_thinking_enabled()
 
 
-def toggle_thinking_stream_enabled() -> bool:
-    return _toggle_thinking_enabled()
+def toggle_thinking_stream_enabled(*, persist: bool = False) -> bool:
+    return _toggle_thinking_enabled(persist=persist)
 
 
 def format_thinking_token_status() -> str:
@@ -936,7 +936,7 @@ def build_waiting_prompt_hint(
     return "fg:#6b7280", random.choice(hints)
 
 
-def set_processing_state(active: bool, status: ActivityStatus = "processing") -> None:
+def set_processing_state(active: bool, status: ActivityStatus = "responding") -> None:
     global _processing_active, _processing_started_at, _processing_status
     if active and not _processing_active:
         _processing_started_at = time.monotonic()
@@ -1385,7 +1385,7 @@ class CustomPromptSession:
         @_kb.add("c-t", filter=prompt_input_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
-            toggle_thinking_stream_enabled()
+            toggle_thinking_stream_enabled(persist=True)
             event.app.invalidate()
 
         @_kb.add("escape", filter=prompt_input_active & (~vi_insert_mode), eager=True)

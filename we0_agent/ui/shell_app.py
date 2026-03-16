@@ -96,6 +96,7 @@ class Shell:
         self._pending_shell_context: PendingShellContext | None = None
         self._editor_mode: EditingMode = EditingMode.EMACS
         self._prompt_session: CustomPromptSession | None = None
+        self._notification_watcher_attached: bool = False
 
     @property
     def available_slash_commands(self) -> dict[str, SlashCommand]:
@@ -261,7 +262,7 @@ class Shell:
             session_id: str,
             prompt_input: PromptInput,
             interactive_keyboard: bool,
-            processing_status: ActivityStatus = "processing",
+            processing_status: ActivityStatus = "responding",
             streaming_updates: bool = True,
     ) -> bool:
         mgr = model_card_manager
@@ -519,7 +520,7 @@ class Shell:
             session_id=session_id,
             prompt_input=prompt_input,
             interactive_keyboard=True,
-            processing_status="processing",
+            processing_status="responding",
         )
 
     async def _run_shell_command(self, command: str) -> None:
@@ -597,6 +598,8 @@ class Shell:
 
     def _attach_notification_watcher(self) -> None:
         """订阅 SessionStatus，当 session 被通知唤醒（idle→busy）且无活跃命令时，自动 attach LiveView。"""
+        if self._notification_watcher_attached:
+            return
 
         def _on_session_status(msg: Any) -> None:
             p = msg.payload
@@ -606,9 +609,11 @@ class Shell:
                 return
             if self._active_command:
                 return
+            self._active_command = True
             self._start_background_task(self._watch_resumed_session())
 
         self._bus_unsubs.append(Bus.subscribe(BusEvents.SessionStatus, _on_session_status))
+        self._notification_watcher_attached = True
 
     async def _watch_resumed_session(self) -> None:
         """为空闲唤醒的 session 创建 LiveView，等待 loop 结束后取消订阅。"""
@@ -621,9 +626,10 @@ class Shell:
             session_id=sid,
             cancel_event=cancel_event,
             interactive_keyboard=False,
-            streaming_updates=True,
+            streaming_updates=False,
             draft_provider=lambda: self._get_session_draft(sid),
             draft_setter=lambda text: self._set_session_draft(text, session_id=sid),
+            show_thinking_footer=False,
         )
         try:
             await view.run()
@@ -653,7 +659,7 @@ class Shell:
             session_id=session_id,
             prompt_input=prompt_input,
             interactive_keyboard=interactive_keyboard,
-            processing_status="processing",
+            processing_status="responding",
         )
 
     def _enqueue_command(self, command: str | UserInput) -> None:
@@ -686,7 +692,7 @@ class Shell:
         while True:
             queued_command = await self._command_queue.get()
             try:
-                set_processing_state(True, "processing")
+                set_processing_state(True, "responding")
                 await self.run_command(queued_command, interactive_keyboard=True)
             finally:
                 self._command_queue.task_done()

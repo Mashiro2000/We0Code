@@ -12,12 +12,9 @@ from typing import Optional
 from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root, path_exists
-
-settings = get_settings()
-
 
 class JDTLSServer:
     """
@@ -85,7 +82,7 @@ class JDTLSServer:
 
         # 4. 如果未安装，下载并安装
         if not installed:
-            if settings.lsp_disable_download:
+            if SettingsStore.current().lsp_disable_download:
                 logger.info("JDTLS not found and download is disabled")
                 return None
 

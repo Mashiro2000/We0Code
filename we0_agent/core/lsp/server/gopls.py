@@ -10,12 +10,9 @@ from typing import Optional
 from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root
-
-settings = get_settings()
-
 
 class GoplsServer:
 
@@ -73,7 +70,7 @@ class GoplsServer:
                 return None
 
             # 检查是否允许下载
-            if settings.lsp_disable_download:
+            if SettingsStore.current().lsp_disable_download:
                 logger.info("gopls not found and download is disabled")
                 return None
 

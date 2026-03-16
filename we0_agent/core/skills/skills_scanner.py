@@ -8,9 +8,7 @@ from loguru import logger
 
 from we0_agent.common.domain.entities.skill_card import SkillCard
 from we0_agent.common.exceptions.skill_exception import ParseException
-from we0_agent.common.settings.settings import get_settings
-
-we0_settings = get_settings()
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class SkillScanner:
@@ -32,9 +30,9 @@ class SkillScanner:
             Path to the SKILL.md file, or None if not found
         """
         try:
-            skills_path = Path(we0_settings.skills_path)
+            skills_path = Path(SettingsStore.current().skills_path)
             if not skills_path.exists():
-                logger.warning(f"⚠️ Skills directory not found: {we0_settings.skills_path}")
+                logger.warning(f"⚠️ Skills directory not found: {SettingsStore.current().skills_path}")
                 return None
 
             skill_dir = skills_path / skill_name
@@ -113,7 +111,7 @@ class SkillScanner:
         dirs: List[Path] = []
 
         # 全局 skills 目录
-        global_path = we0_settings.skills_path
+        global_path = SettingsStore.current().skills_path
         if global_path:
             global_dir = Path(global_path)
             if global_dir.exists():

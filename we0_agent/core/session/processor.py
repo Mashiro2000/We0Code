@@ -5,10 +5,10 @@ from typing import Any, Dict, List, Literal, Optional
 
 from loguru import logger
 
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.domain.entities.bus_message import SessionErrorPayload
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError, QuestionRejectedError
 from we0_agent.core.bus.bus import Bus, BusEvents
-from we0_agent.core.config.config import Config
 from we0_agent.core.session import llm
 from we0_agent.core.session.llm import (
     EventError,
@@ -56,6 +56,10 @@ from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle,
 from we0_agent.core.snapshot.snapshot import Snapshot
 
 DOOM_LOOP_THRESHOLD = 3
+
+
+def _continue_loop_on_deny() -> bool:
+    return SettingsStore.current().runtime.experimental.continue_loop_on_deny is True
 
 
 def _now() -> float:
@@ -129,7 +133,7 @@ class SessionProcessor:
     async def process(self, stream_input: StreamInput) -> Literal["compact", "stop", "continue"]:
         logger.info("process")
         self._needs_compaction = False
-        should_break = Config.experimental.continue_loop_on_deny is not True
+        should_break = not _continue_loop_on_deny()
 
         while True:
             # 提升到 try 外部，以便 InferenceAbortedError 分支能访问并清理半成品 parts
@@ -215,7 +219,16 @@ class SessionProcessor:
 
                     # case "tool-input-delta"
                     elif isinstance(event, EventToolInputDelta):
-                        pass
+                        match = self.tool_calls.get(event.id)
+                        if match and isinstance(match.state, ToolStatePending) and event.delta:
+                            match.state.raw += event.delta
+                            await Session.update_part_delta(
+                                session_id=match.session_id,
+                                message_id=match.message_id,
+                                part_id=match.id,
+                                field="raw",
+                                delta=event.delta,
+                            )
 
                     # case "tool-input-end"
                     elif isinstance(event, EventToolInputEnd):
@@ -538,5 +551,5 @@ class SessionProcessor:
             )
             await Session.update_part(match)
             if isinstance(error, (PermissionRejectedError, QuestionRejectedError)):
-                self._blocked = Config.experimental.continue_loop_on_deny is not True
+                self._blocked = not _continue_loop_on_deny()
             del self.tool_calls[tool_call_id]

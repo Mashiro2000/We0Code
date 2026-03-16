@@ -6,7 +6,10 @@ from typing import Any, Dict, List, Literal, overload
 
 from pydantic import BaseModel, ConfigDict
 
-from we0_agent.core.plugins.plugin_config_loader import get_plugin_config_loader
+from we0_agent.core.plugins.plugin_config_loader import (
+    clear_plugin_config_loader_cache,
+    get_plugin_config_loader,
+)
 from we0_agent.core.plugins.types import (
     HookName,
     LLMHeadersHookInput,
@@ -55,7 +58,7 @@ class PluginManager:
         PluginManager._definitions.clear()
         PluginManager._plugins_by_scope.clear()
         PluginManager._config_loaded = False
-        get_plugin_config_loader.cache_clear()
+        clear_plugin_config_loader_cache()
 
     @staticmethod
     async def init() -> None:

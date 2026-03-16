@@ -1,84 +1,167 @@
 from __future__ import annotations
 
+import json
 import os
-from functools import lru_cache
-from typing import Type, Tuple, Optional
+from pathlib import Path
+from typing import Any, ClassVar, cast
 
-from pydantic import Field, BaseModel
-from pydantic_settings import (
-    PydanticBaseSettingsSource,
-    BaseSettings,
-    YamlConfigSettingsSource,
-    SettingsConfigDict,
-)
+from pydantic import BaseModel, SecretStr
+from pydantic_settings import JsonConfigSettingsSource
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.models import (
+    ProjectSettings,
+)
+from we0_agent.core.project.instance import Instance
 
 
-class EnvSettings(BaseSettings):
-    environment: str = Field(default="development", validation_alias="ENVIRONMENT")
-
-    @property
-    def yaml_path(self) -> str:
-        return Constants.PathConstants.get_yaml_path(self.environment)
-
-
-_env_settings = EnvSettings()
-
-
-
-
-class LspSettings(BaseModel):
-    config: str = Field(default=Constants.PathConstants.LspConfig)
-
-
-class McpSettings(BaseModel):
-    config: str = Field(default=Constants.PathConstants.McpConfig)
-
-
-class We0ServerSettings(BaseModel):
-    skip_ask: bool = Field(default=True)
-    enable_skills: bool = Field(default=True)
-    workdir: Optional[str] = Field(default_factory=os.getcwd)
-    lsp_server_config: Optional[str] = Field(default=Constants.PathConstants.LspConfig)
-    mcp_server_config: Optional[str] = Field(default=Constants.PathConstants.McpConfig)
-    plugin_config: Optional[str] = Field(default=Constants.PathConstants.PluginConfig)
-    skills_path: Optional[str] = Field(default=Constants.PathConstants.SkillsPath)
-    lsp_disable_download: Optional[bool] = Field(default=False)
-    lsp_experimental_ty: Optional[bool] = Field(default=False)
-
-
-class AppSettings(BaseSettings):
-    we0_server: We0ServerSettings | None = Field(default=None)
-
-    model_config = SettingsConfigDict(
-        env_nested_delimiter='__',
-        extra="ignore"
-    )
+class SettingsStore:
+    _cache: ClassVar[dict[str, ProjectSettings]] = {}
 
     @classmethod
-    def settings_customise_sources(
+    def current(
             cls,
-            settings_cls: Type[BaseSettings],
-            init_settings: PydanticBaseSettingsSource,
-            env_settings: PydanticBaseSettingsSource,
-            dotenv_settings: PydanticBaseSettingsSource,
-            file_secret_settings: PydanticBaseSettingsSource,
-    ) -> Tuple[PydanticBaseSettingsSource, ...]:
-        return (
-            init_settings,
-            env_settings,
-            YamlConfigSettingsSource(
-                settings_cls,
-                yaml_file=_env_settings.yaml_path,
-                yaml_file_encoding="utf-8",
-            ),
-            dotenv_settings,
-            file_secret_settings,
+            project_root: str | os.PathLike[str] | None = None,
+            *,
+            refresh: bool = False,
+    ) -> ProjectSettings:
+        settings_path = cls.resolve_settings_path(project_root)
+        key = str(settings_path)
+        if refresh or key not in cls._cache:
+            cls._cache[key] = cls._load_project_settings(settings_path)
+        return cls._cache[key]
+
+    @classmethod
+    def refresh(
+            cls,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        cls._cache.clear()
+
+    @classmethod
+    def resolve_project_root(
+            cls,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> Path:
+        if project_root is not None:
+            return Path(project_root).expanduser().resolve()
+
+        try:
+            resolved = Path(Instance.project().worktree).expanduser().resolve()
+            if str(resolved) != "/":
+                return resolved
+        except Exception:
+            pass
+
+        return Path(Constants.PathConstants.RootPath).resolve()
+
+    @classmethod
+    def resolve_settings_path(
+            cls,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> Path:
+        return cls.resolve_project_root(project_root) / "resources" / "settings.json"
+
+    @classmethod
+    def save(
+            cls,
+            settings: ProjectSettings,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> Path:
+        settings_path = cls.resolve_settings_path(project_root or settings.project_root)
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = cls._to_plain_data(settings)
+        settings_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        cls.clear_cache()
+        cls.refresh(settings_path.parent.parent)
+        return settings_path
+
+    @classmethod
+    def set_default_model_selection(
+            cls,
+            provider_id: str,
+            model_id: str,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        settings = cls.current(project_root)
+        settings.model.default.provider_id = provider_id
+        settings.model.default.model_id = model_id
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def set_model_tier_selection(
+            cls,
+            tier: str,
+            provider_id: str,
+            model_id: str,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        key = tier.strip().lower()
+        if key not in {"fast", "pro", "max"}:
+            raise ValueError(f"unsupported model tier: {tier!r}")
+
+        settings = cls.current(project_root)
+        ref = getattr(settings.model.tiers, key)
+        ref.provider_id = provider_id
+        ref.model_id = model_id
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def set_model_reasoning_enabled(
+            cls,
+            enabled: bool,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        settings = cls.current(project_root)
+        settings.model.reasoning.enabled = bool(enabled)
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def _load_project_settings(cls, settings_path: Path) -> ProjectSettings:
+        raw = cls._load_json_settings(settings_path)
+        settings = ProjectSettings.model_validate(raw)
+        return settings.bind_paths(
+            project_root=settings_path.parent.parent,
+            settings_path=settings_path,
         )
 
+    @staticmethod
+    def _load_json_settings(settings_path: Path) -> dict[str, Any]:
+        if not settings_path.exists():
+            return {}
+        source = JsonConfigSettingsSource(
+            ProjectSettings,
+            json_file=settings_path,
+            json_file_encoding="utf-8",
+        )
+        return dict(source())
 
-@lru_cache()
-def get_settings() -> We0ServerSettings:
-    app_settings = AppSettings()
-    return app_settings.we0_server or We0ServerSettings()
+    @classmethod
+    def _to_plain_data(cls, value: Any) -> Any:
+        if isinstance(value, SecretStr):
+            return value.get_secret_value()
+        if isinstance(value, BaseModel):
+            return {
+                key: cls._to_plain_data(getattr(value, key))
+                for key in cast(dict[str, Any], value.model_fields)
+                if getattr(value, key) is not None
+            }
+        if isinstance(value, dict):
+            return {
+                str(key): cls._to_plain_data(item)
+                for key, item in value.items()
+                if item is not None
+            }
+        if isinstance(value, list):
+            return [cls._to_plain_data(item) for item in value]
+        return value

@@ -1,6 +1,6 @@
 """Question management and user interaction."""
 import asyncio
-from typing import Dict, List, Optional, TypedDict
+from typing import Callable, Dict, List, Optional, TypedDict
 
 from loguru import logger
 
@@ -14,6 +14,7 @@ from we0_agent.common.domain.entities.question import (
 )
 from we0_agent.common.exceptions.exceptions import QuestionRejectedError
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.processor import ascending_id
 
 
@@ -23,10 +24,36 @@ class PendingQuestion(TypedDict):
     future: asyncio.Future[List[Answer]]
 
 
+class QuestionState(TypedDict):
+    """问题状态管理"""
+    pending: Dict[str, PendingQuestion]
+
+
+_state_getter_box: List[Optional[Callable[[], QuestionState]]] = [None]
+
+
+def get_question_state() -> QuestionState:
+    """返回当前 Instance 下的问题状态。"""
+    if _state_getter_box[0] is None:
+        def _init() -> QuestionState:
+            return QuestionState(pending={})
+
+        async def _dispose(state: QuestionState) -> None:
+            for pending in list(state["pending"].values()):
+                try:
+                    if not pending["future"].done():
+                        pending["future"].set_exception(QuestionRejectedError())
+                except Exception:
+                    pass
+            state["pending"].clear()
+
+        _state_getter_box[0] = Instance.state(_init, _dispose)
+
+    return _state_getter_box[0]()
+
+
 class Question:
     """Question management."""
-
-    pending: Dict[str, PendingQuestion] = {}
 
     @staticmethod
     async def ask(
@@ -48,7 +75,8 @@ class Question:
             questions=questions,
             tool=tool,
         )
-        Question.pending[qid] = PendingQuestion(payload=payload, future=future)
+        state = get_question_state()
+        state["pending"][qid] = PendingQuestion(payload=payload, future=future)
 
         await Bus.publish(BusEvents.QuestionAsked, payload)
 
@@ -57,7 +85,8 @@ class Question:
     @staticmethod
     async def reply(request_id: str, answers: List[Answer]) -> None:
         """User answers questions."""
-        existing = Question.pending.pop(request_id, None)
+        state = get_question_state()
+        existing = state["pending"].pop(request_id, None)
         if existing is None:
             logger.warning("Question.reply for unknown request id={}", request_id)
             return
@@ -75,7 +104,8 @@ class Question:
     @staticmethod
     async def reject(request_id: str) -> None:
         """User rejects answering."""
-        existing = Question.pending.pop(request_id, None)
+        state = get_question_state()
+        existing = state["pending"].pop(request_id, None)
         if existing is None:
             logger.warning("Question.reject for unknown request id={}", request_id)
             return
@@ -92,4 +122,5 @@ class Question:
     @staticmethod
     def list_pending() -> List[QuestionAskedPayload]:
         """List all pending questions."""
-        return [p["payload"] for p in Question.pending.values()]
+        state = get_question_state()
+        return [p["payload"] for p in state["pending"].values()]

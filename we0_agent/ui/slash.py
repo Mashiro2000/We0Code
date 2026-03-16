@@ -14,6 +14,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.domain.entities.bus_message import SessionInfo
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
@@ -179,54 +180,7 @@ class RewindRequest:
 
 
 def _reload_manager_from_models_toml() -> ModelCardManager:
-    prev_provider = model_card_manager.default_provider
-    prev_model = model_card_manager.default_model
-    fresh = ModelCardManager.parse_toml(Constants.PathConstants.ModelPath)
-    # Keep the exported singleton object identity, only refresh provider/model catalog.
-    model_card_manager.tiers = fresh.tiers
-    model_card_manager.providers = fresh.providers
-
-    # Preserve runtime-selected default model if it still exists; otherwise fallback to file default.
-    try:
-        model_card_manager.find_model(prev_model, prev_provider)
-        model_card_manager.default_provider = prev_provider
-        model_card_manager.default_model = prev_model
-    except Exception:
-        model_card_manager.default_provider = fresh.default_provider
-        model_card_manager.default_model = fresh.default_model
-
-    return model_card_manager
-
-
-def _persist_default_model_to_toml(provider_id: str, model_id: str) -> None:
-    path = Constants.PathConstants.ModelPath
-    with open(path, encoding="utf-8") as f:
-        lines = f.readlines()
-
-    replaced_provider = False
-    replaced_model = False
-    out: list[str] = []
-
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("default_provider ="):
-            out.append(f'default_provider = "{provider_id}"\n')
-            replaced_provider = True
-            continue
-        if stripped.startswith("default_model ="):
-            out.append(f'default_model = "{model_id}"\n')
-            replaced_model = True
-            continue
-        out.append(line)
-
-    if not replaced_provider:
-        out.insert(0, f'default_provider = "{provider_id}"\n')
-    if not replaced_model:
-        insert_at = 1 if out else 0
-        out.insert(insert_at, f'default_model = "{model_id}"\n')
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.writelines(out)
+    return model_card_manager.reload_from_toml(Constants.PathConstants.ModelPath)
 
 
 def _collect_enabled_model_choices(mgr: ModelCardManager) -> list[_ModelChoice]:
@@ -924,26 +878,10 @@ _KEYBOARD_SHORTCUTS = [
     ("Ctrl-D", "Exit"),
 ]
 
-_INIT_PROJECT_PROMPT = """Please analyze this codebase and create a AGENT.md file, which will be given to future instances of We0 Cli to operate in this repository.
+from we0_agent.common.constants.constants import Constants as _C
+from we0_agent.core.session.prompt_registry import prompts as _prompts
 
-What to add:
-1. Commands that will be commonly used, such as how to build, lint, and run tests. Include the necessary commands to develop in this codebase, such as how to run a single test.
-2. High-level code architecture and structure so that future instances can be productive more quickly. Focus on the "big picture" architecture that requires reading multiple files to understand.
-
-Usage notes:
-- If there's already a AGENT.md, suggest improvements to it.
-- When you make the initial AGENT.md, do not repeat yourself and do not include obvious instructions like "Provide helpful error messages to users", "Write unit tests for all new utilities", "Never include sensitive information (API keys, tokens) in code or commits".
-- Avoid listing every component or file structure that can be easily discovered.
-- Don't include generic development practices.
-- If there is a README.md, make sure to include the important parts.
-- Do not make up information such as "Common Development Tasks", "Tips for Development", "Support and Documentation" unless this is expressly included in other files that you read.
-- Be sure to prefix the file with the following text:
-
-```
-# AGENT.md
-
-This file provides guidance to We0 Cli when working with code in this repository.
-```"""
+_INIT_PROJECT_PROMPT = _prompts.get(_C.PromptKeys.SLASH_INIT_PROJECT)
 
 
 @registry.command
@@ -1056,19 +994,17 @@ async def model(app: "Shell", args: str) -> None:
         console.print("[grey50]Model switch canceled[/grey50]")
         return
 
-    mgr.default_provider = selected.provider_id
-    mgr.default_model = selected.model_id
     try:
         from we0_agent.ui.prompt import set_current_model_label
-        set_current_model_label(f"{mgr.default_provider}/{mgr.default_model}")
+        set_current_model_label(f"{selected.provider_id}/{selected.model_id}")
     except Exception:
         pass
     try:
-        _persist_default_model_to_toml(mgr.default_provider, mgr.default_model)
+        SettingsStore.set_default_model_selection(selected.provider_id, selected.model_id)
     except Exception as e:
-        console.print(f"[yellow]Switched in-memory, but failed to persist models.toml: {e}[/yellow]")
+        console.print(f"[yellow]Switched in-memory, but failed to persist settings.json: {e}[/yellow]")
     console.print(
-        f"[green]Switched model to[/green] [bold]{mgr.default_provider}/{mgr.default_model}[/bold]"
+        f"[green]Switched model to[/green] [bold]{selected.provider_id}/{selected.model_id}[/bold]"
     )
 
 

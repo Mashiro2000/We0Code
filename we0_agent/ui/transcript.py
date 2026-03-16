@@ -6,7 +6,7 @@ from rich.console import Group, RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
 
-from we0_agent.common.tool_labels import fallback_tool_label
+from we0_agent.ui.tool_labels import fallback_tool_label
 from we0_agent.common.domain.entities.bus_message import SessionRevert
 from we0_agent.core.session.message import (
     AssistantMessage,

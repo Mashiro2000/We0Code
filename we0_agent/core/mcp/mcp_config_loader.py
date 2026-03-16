@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 from typing import Optional, Dict, List
 
@@ -9,9 +8,7 @@ from fastmcp.utilities.types import FastMCPBaseModel
 from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
-
-settings = get_settings()
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class ToolFilterConfig(BaseModel):
@@ -114,10 +111,21 @@ class EnhancedMCPConfig(MCPConfig):
         return {name: s for name, s in self.mcpServers.items() if s.enabled}
 
 
-@lru_cache(maxsize=1)
 def get_mcp_config_loader() -> EnhancedMCPConfig:
-    config_path = (settings.mcp_server_config if settings else None) or Constants.PathConstants.McpConfig
-    path = Path(config_path)
+    path = Path(SettingsStore.current().mcp_server_config or Constants.PathConstants.McpConfig)
+    key = str(path.resolve())
+    cached = _MCP_CONFIG_CACHE.get(key)
+    if cached is not None:
+        return cached
     if not path.exists():
         raise FileNotFoundError(f"MCP config not found: {path}")
-    return EnhancedMCPConfig.from_file(path)
+    config = EnhancedMCPConfig.from_file(path)
+    _MCP_CONFIG_CACHE[key] = config
+    return config
+
+
+def clear_mcp_config_loader_cache() -> None:
+    _MCP_CONFIG_CACHE.clear()
+
+
+_MCP_CONFIG_CACHE: dict[str, EnhancedMCPConfig] = {}

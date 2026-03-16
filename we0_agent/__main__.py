@@ -15,6 +15,7 @@ except ImportError:
 from we0_agent.core.log import LOG_FILE  # noqa: F401 — 触发 loguru 初始化，供外部导入
 
 import click
+from we0_agent.core.im.runner import run_telegram_service
 from we0_agent.ui.shell_app import main
 
 
@@ -27,6 +28,21 @@ def cli(ctx: click.Context, resume: str | None) -> None:
         from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
         redirect_stderr_to_logger()
         asyncio.run(main(resume))
+
+
+@cli.group()
+def im() -> None:
+    """Run IM integrations."""
+
+
+@im.command("telegram")
+def im_telegram() -> None:
+    """Run Telegram IM adapter with static config."""
+    from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
+
+    click.echo(f"Main log: {LOG_FILE}")
+    redirect_stderr_to_logger()
+    asyncio.run(run_telegram_service())
 
 
 if __name__ == "__main__":

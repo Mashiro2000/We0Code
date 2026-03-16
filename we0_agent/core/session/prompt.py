@@ -95,6 +95,9 @@ _state = Instance.state(
 
 
 class SessionPrompt:
+    @staticmethod
+    def is_active(session_id: str) -> bool:
+        return session_id in _state().sessions
 
     @staticmethod
     def _close(session_id: str, *, cancel_suggestion: bool) -> None:

@@ -5,16 +5,13 @@ LSP 配置加载器
 """
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Union, Any, Literal
 
 import aiofiles
 from pydantic import BaseModel, Field, model_validator
 
-from we0_agent.common.settings.settings import get_settings
-
-we0_settings = get_settings()
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class DisabledLSPServerConfig(BaseModel):
@@ -186,13 +183,24 @@ class LSPConfig(BaseModel):
         return cls.model_validate(config)
 
 
-@lru_cache(maxsize=1)
 async def get_lsp_config_loader() -> LSPConfig:
     """
     异步加载 LSP 配置
 
     从 Constants.PathConstants.LspConfig 指定的文件加载配置
     """
-    file = Path(we0_settings.lsp_server_config)
+    file = Path(SettingsStore.current().lsp_server_config)
+    key = str(file.resolve())
+    cached = _LSP_CONFIG_CACHE.get(key)
+    if cached is not None:
+        return cached
     lsp_config_loader: LSPConfig = await LSPConfig.from_file(file)
+    _LSP_CONFIG_CACHE[key] = lsp_config_loader
     return lsp_config_loader
+
+
+def clear_lsp_config_loader_cache() -> None:
+    _LSP_CONFIG_CACHE.clear()
+
+
+_LSP_CONFIG_CACHE: dict[str, LSPConfig] = {}

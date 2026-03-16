@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import time
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
-from we0_agent.core.config.config import Config
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.transform import message as transform_message
@@ -20,36 +19,10 @@ from we0_agent.core.session.message import AssistantMessage
 from we0_agent.core.session.session import MessageWithParts
 from we0_agent.core.session.status import SessionStatus
 
-SUGGESTION_SYSTEM_PROMPT = """[SUGGESTION MODE: Suggest what the user might naturally type next into Claude Code.]
+from we0_agent.common.constants.constants import Constants as _C
+from we0_agent.core.session.prompt_registry import prompts
 
-FIRST: Look at the user's recent messages and original request.
-
-Your job is to predict what THEY would type - not what you think they should do.
-
-THE TEST: Would they think "I was just about to type that"?
-
-EXAMPLES:
-User asked "fix the bug and run tests", bug is fixed -> "run the tests"
-After code written -> "try it out"
-Claude offers options -> suggest the one the user would likely pick, based on conversation
-Claude asks to continue -> "yes" or "go ahead"
-Task complete, obvious follow-up -> "commit this" or "push it"
-After error or misunderstanding -> silence (let them assess/correct)
-
-Be specific: "run the tests" beats "continue".
-
-NEVER SUGGEST:
-- Evaluative ("looks good", "thanks")
-- Questions ("what about...?")
-- Claude-voice ("Let me...", "I'll...", "Here's...")
-- New ideas they didn't ask about
-- Multiple sentences
-
-Stay silent if the next step isn't obvious from what the user said.
-
-Format: 2-12 words, match the user's style. Or nothing.
-
-Reply with ONLY the suggestion, no quotes or explanation."""
+SUGGESTION_SYSTEM_PROMPT = prompts.get(_C.PromptKeys.SUGGESTION_SYSTEM)
 
 _HIGH_FREQUENCY_SINGLE_WORD_SUGGESTIONS = {
     "yes",
@@ -171,14 +144,7 @@ _state = Instance.state(
 
 
 def init_prompt_suggestion_enabled() -> bool:
-    override = os.getenv("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION")
-    if override is not None:
-        lowered = override.strip().lower()
-        if lowered in {"0", "false", "no"}:
-            return False
-        if lowered in {"1", "true", "yes"}:
-            return True
-    return bool(getattr(Config, "prompt_suggestions", False))
+    return bool(SettingsStore.current().runtime.prompt_suggestions)
 
 
 def get_prompt_suggestion(session_id: str | None) -> PromptSuggestionState | None:

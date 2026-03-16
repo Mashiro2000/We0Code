@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from typing import Dict, Callable
@@ -8,9 +7,7 @@ from typing import Dict, Callable
 from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import get_settings
-
-settings = get_settings()
+from we0_agent.common.settings.settings import SettingsStore
 
 
 class PluginConfigEntry(BaseModel):
@@ -40,10 +37,22 @@ class PluginConfig(BaseModel):
         return {name: entry for name, entry in self.plugins.items() if entry.enabled}
 
 
-@lru_cache(maxsize=1)
 def get_plugin_config_loader() -> PluginConfig:
-    config_path = (settings.plugin_config if settings else None) or Constants.PathConstants.PluginConfig
-    path = Path(config_path)
+    path = Path(SettingsStore.current().plugin_config or Constants.PathConstants.PluginConfig)
+    key = str(path.resolve())
+    cached = _PLUGIN_CONFIG_CACHE.get(key)
+    if cached is not None:
+        return cached
     if not path.exists():
-        return PluginConfig()
-    return PluginConfig.model_validate_json(path.read_text(encoding="utf-8"))
+        config = PluginConfig()
+    else:
+        config = PluginConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    _PLUGIN_CONFIG_CACHE[key] = config
+    return config
+
+
+def clear_plugin_config_loader_cache() -> None:
+    _PLUGIN_CONFIG_CACHE.clear()
+
+
+_PLUGIN_CONFIG_CACHE: dict[str, PluginConfig] = {}

@@ -9,8 +9,8 @@ from mcp.types import TextContent
 
 from we0_agent.common.client.jina.client import JinaAsyncClient
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent
-from we0_agent.core.config.config import Config
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.session.llm import StreamInput, stream as llm_stream
 from we0_agent.core.session.message import UserMessage
@@ -98,9 +98,9 @@ async def web_fetch(url: str, prompt: str, ctx: ToolContext) -> ToolResult:
     if not prompt or not prompt.strip():
         raise ToolError("Prompt cannot be empty")
 
-    api_key = Config.jina_api_key
+    api_key = SettingsStore.current().web.jina_api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in Config")
+        raise ToolError("Jina API key not configured in settings.json")
 
     try:
         # 1. Jina Reader 抓取网页 → markdown
