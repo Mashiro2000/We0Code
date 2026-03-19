@@ -5,6 +5,7 @@ import shlex
 import sys
 from contextlib import suppress
 from functools import lru_cache
+from pathlib import Path
 from textwrap import dedent
 from typing import Optional, List, Literal
 
@@ -15,18 +16,26 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools.tool import ToolResult
 from mcp.types import TextContent
 from pydantic import Field
+from pydantic.fields import FieldInfo
 from tree_sitter import Language, Parser, Node
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.ui.tool_labels import first_command_line
 from we0_agent.core.background.notification import notification_manager, TaskNotification
 from we0_agent.core.background.shell_manager import BackgroundShell
 from we0_agent.core.background.shell_manager import get_shell_manager, ShellManager
+from we0_agent.core.mcp.builtins.utils.shell_result import build_shell_result
+from we0_agent.core.mcp.builtins.utils.user_profile_guard import (
+    bash_attempts_user_profile_write,
+    ensure_user_profile_write_allowed,
+)
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.arity import prefix as bash_arity_prefix
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.storage.file_memory_storage import FileMemoryStorage
+from we0_agent.core.storage.reflection_storage import ReflectionStorage
 from we0_agent.core.storage.tool_output_storage import ToolOutputStorageState
 from we0_agent.core.utils.filesystem import Filesystem
+from we0_agent.ui.tool_labels import first_command_line
 
 mcp = FastMCP()
 shell_manager = get_shell_manager()
@@ -155,6 +164,51 @@ MAX_METADATA_LENGTH = 30_000
 DEFAULT_TIMEOUT = 2 * 60 * 1000  # 2分钟
 
 
+def _today_reflection_note_path(ctx: ToolContext) -> Path | None:
+    if not ctx.tool_mode.is_im:
+        return None
+    return FileMemoryStorage.note_path(ReflectionStorage.today())
+
+
+def _path_mtime_ns(path: Path | None) -> int | None:
+    if path is None:
+        return None
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+async def _mark_reflection_if_today_note_changed(
+        ctx: ToolContext,
+        *,
+        note_path: Path | None,
+        before_mtime_ns: int | None,
+        exit_code: int | None,
+        timed_out: bool,
+) -> None:
+    if note_path is None or timed_out or exit_code != 0:
+        return
+
+    after_mtime_ns = _path_mtime_ns(note_path)
+    if after_mtime_ns is None or after_mtime_ns == before_mtime_ns:
+        return
+
+    await ReflectionStorage.mark_done()
+
+
+def _resolve_tool_default[T](value: T | FieldInfo, fallback: T) -> T:
+    if isinstance(value, FieldInfo):
+        return fallback
+    return value
+
+
+def _resolve_cwd(cwd: str | None) -> str:
+    if cwd is not None:
+        return cwd
+    return Instance.directory()
+
+
 def contains_path(filepath: str) -> bool:
     """
     Args:
@@ -219,15 +273,17 @@ async def bash(
         cwd: Optional[str] = Field(default=None),
         run_in_background: Optional[bool] = False
 ):
-    if cwd is None:
-        cwd = Instance.directory()
+    timeout = _resolve_tool_default(timeout, 120)
+    cwd = _resolve_tool_default(cwd, None)
+    reflection_note_path = _today_reflection_note_path(ctx)
+    reflection_note_mtime_ns = _path_mtime_ns(reflection_note_path)
     parser = get_parser()
     tree = parser.parse(bytes(command, "utf8"))
     if not tree:
         raise ToolError("Failed to parse command")
 
     directories: set[str] = set()
-    if not contains_path(cwd):
+    if cwd is not None and not contains_path(cwd):
         directories.add(cwd)
     patterns: set[str] = set()
     always: set[str] = set()
@@ -260,30 +316,36 @@ async def bash(
 
                 proc = await asyncio.create_subprocess_shell(
                     f"realpath {shlex.quote(arg)}",
-                    cwd=cwd,
+                    cwd=_resolve_cwd(cwd),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
                 stdout, _ = await proc.communicate()
                 resolved = stdout.decode("utf8").strip()
 
-                if resolved:
+            if resolved:
 
-                    if sys.platform == "win32" and re.match(r"^/[a-z]/", resolved):
-                        normalized = re.sub(
-                            r"^/([a-z])/",
-                            lambda m: f"{m.group(1).upper()}:\\",
-                            resolved
-                        ).replace("/", "\\")
-                    else:
-                        normalized = resolved
+                if sys.platform == "win32" and re.match(r"^/[a-z]/", resolved):
+                    normalized = re.sub(
+                        r"^/([a-z])/",
+                        lambda m: f"{m.group(1).upper()}:\\",
+                        resolved
+                    ).replace("/", "\\")
+                else:
+                    normalized = resolved
 
-                    if not contains_path(normalized):
-                        directories.add(normalized)
+                if not contains_path(normalized):
+                    directories.add(normalized)
 
         if parsed_command and parsed_command[0] != "cd":
             patterns.add(" ".join(parsed_command))
             always.add(" ".join(bash_arity_prefix(parsed_command)) + "*")
+
+        if bash_attempts_user_profile_write(command, parsed_command, cwd=cwd):
+            await ensure_user_profile_write_allowed(
+                ctx,
+                Constants.PathConstants.AlmaUserPath,
+            )
 
     if directories:
         globs = [f"{d}/*" for d in directories]
@@ -330,8 +392,8 @@ async def bash(
             # 通知上溯：子 session 内的后台 Bash 完成通知发给父 session
             notify_session = ctx.tool_parent_session_id or ctx.tool_session_id
             await notification_manager.push_or_resume(
-                parent_session_id=notify_session,
-                notification=TaskNotification(
+                session_id=notify_session,
+                payload=TaskNotification(
                     task_id=shell.id,
                     task_type="background_shell",
                     description=description or command[:50],
@@ -344,7 +406,7 @@ async def bash(
 
         result = await shell_manager.create_shell(
             command=command,
-            cwd=cwd,
+            cwd=_resolve_cwd(cwd),
             description=description,
             on_complete=_on_shell_complete,
         )
@@ -363,7 +425,7 @@ async def bash(
     # 正常执行模式
     proc = await asyncio.create_subprocess_shell(
         command,
-        cwd=cwd,
+        cwd=_resolve_cwd(cwd),
         env=os.environ.copy(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -400,7 +462,7 @@ async def bash(
         read_stderr = asyncio.create_task(read_stream(proc.stderr, output_parts))
 
         # proc.wait() 与 abort 三方竞争（timeout 由 asyncio.wait 的 timeout 参数实现）
-        proc_task  = asyncio.ensure_future(proc.wait())
+        proc_task = asyncio.ensure_future(proc.wait())
         abort_task = asyncio.ensure_future(ctx.tool_abort.wait())
         done, _ = await asyncio.wait(
             {proc_task, abort_task},
@@ -441,23 +503,28 @@ async def bash(
 
         raise ToolError(f"Failed to execute command: {str(e)}")
 
-    result_metadata = []
+    final_output, result_metadata = build_shell_result(
+        output,
+        transport="local-shell",
+        output_file=live_output_file,
+        timed_out=timed_out,
+        timeout_seconds=timeout,
+        exit_code=exit_code,
+    )
 
-    if timed_out:
-        result_metadata.append(f"bash tool terminated command after exceeding timeout {timeout}s")
-
-    if result_metadata:
-        output += "\n\n<bash_metadata>\n" + "\n".join(result_metadata) + "\n</bash_metadata>"
-
-    final_output = output if output else "(no output)"
-    if exit_code != 0 and exit_code is not None:
-        final_output += f"\n\n[Exit code: {exit_code}]"
+    await _mark_reflection_if_today_note_changed(
+        ctx,
+        note_path=reflection_note_path,
+        before_mtime_ns=reflection_note_mtime_ns,
+        exit_code=exit_code,
+        timed_out=timed_out,
+    )
 
     return ToolResult(
-        content=[
-            TextContent(
-                type="text",
-                text=final_output
-            )
-        ]
+        content=(
+            [TextContent(type="text", text=final_output)]
+            if final_output
+            else None
+        ),
+        structured_content=result_metadata,
     )

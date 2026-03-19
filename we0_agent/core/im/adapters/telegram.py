@@ -3,15 +3,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import mimetypes
+import os
 import re
-import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-try:
-    from loguru import logger
-except ModuleNotFoundError:
-    logger = logging.getLogger(__name__)
+from loguru import logger
 
 from we0_agent.core.im.base import BaseIMChannel
 from we0_agent.core.im.config import TelegramIMConfig
@@ -60,14 +57,13 @@ class TelegramIMChannel(BaseIMChannel):
             return
 
         httpx = _require_httpx()
-        timeout = httpx.Timeout(
-            timeout=self.config.polling.timeout_seconds + 15,
-            connect=10.0,
-            read=self.config.polling.timeout_seconds + 15,
-            write=30.0,
-        )
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._client = httpx.AsyncClient(**self._client_kwargs(httpx))
         self._running = True
+        logger.info(
+            "Telegram HTTP client configured trust_env={} proxy={}",
+            self.config.trust_env,
+            self._proxy_label(),
+        )
         await self._load_bot_identity()
         if self.config.register_commands and self._command_specs:
             await self._sync_commands()
@@ -94,28 +90,194 @@ class TelegramIMChannel(BaseIMChannel):
         self._bot_username = None
 
     async def send(self, message: IMOutboundMessage) -> None:
-        text = (message.text or "").strip()
-        if not text:
-            if message.attachments:
-                text = f"[{len(message.attachments)} attachment(s) omitted]"
-            else:
-                return
+        metadata = dict(message.metadata or {})
+        await self._send_chat_action(
+            message.conversation,
+            action=str(metadata.get("telegram_chat_action") or "").strip() or None,
+        )
+        await self._send_reaction(
+            message,
+            emoji=str(metadata.get("telegram_reaction") or "").strip() or None,
+        )
+        await self._send_sticker(
+            message.conversation,
+            sticker_file_id=str(metadata.get("telegram_sticker_file_id") or "").strip() or None,
+            reply_to_message_id=message.reply_to_message_id,
+        )
 
-        chunks = _chunk_text(text, limit=4000)
-        for index, chunk in enumerate(chunks):
-            payload: dict[str, Any] = {
+        text = (message.text or "").strip()
+        if text:
+            chunks = _chunk_text(text, limit=4000)
+            for index, chunk in enumerate(chunks):
+                payload: dict[str, Any] = {
+                    "chat_id": _telegram_scalar(message.conversation.chat_id),
+                    "text": chunk,
+                }
+                if message.conversation.thread_id:
+                    payload["message_thread_id"] = _telegram_scalar(message.conversation.thread_id)
+                if index == 0 and message.reply_to_message_id:
+                    payload["reply_to_message_id"] = _telegram_scalar(message.reply_to_message_id)
+                if index == 0:
+                    markup = self._build_reply_markup(message.actions)
+                    if markup:
+                        payload["reply_markup"] = markup
+                await self._call("sendMessage", payload)
+
+        if message.attachments:
+            await self._send_attachments(
+                message.conversation,
+                attachments=message.attachments,
+                reply_to_message_id=message.reply_to_message_id if not text else None,
+            )
+            return
+
+        if not text:
+            return
+
+    async def _send_chat_action(
+            self,
+            conversation: IMConversationRef,
+            *,
+            action: str | None,
+    ) -> None:
+        if not action:
+            return
+        payload: dict[str, Any] = {
+            "chat_id": _telegram_scalar(conversation.chat_id),
+            "action": action,
+        }
+        if conversation.thread_id:
+            payload["message_thread_id"] = _telegram_scalar(conversation.thread_id)
+        try:
+            await self._call("sendChatAction", payload)
+        except Exception as exc:
+            logger.debug(f"Telegram chat action failed: {exc}")
+
+    async def _send_reaction(
+            self,
+            message: IMOutboundMessage,
+            *,
+            emoji: str | None,
+    ) -> None:
+        if not emoji or not message.reply_to_message_id:
+            return
+        try:
+            await self._call("setMessageReaction", {
                 "chat_id": _telegram_scalar(message.conversation.chat_id),
-                "text": chunk,
-            }
-            if message.conversation.thread_id:
-                payload["message_thread_id"] = _telegram_scalar(message.conversation.thread_id)
-            if index == 0 and message.reply_to_message_id:
-                payload["reply_to_message_id"] = _telegram_scalar(message.reply_to_message_id)
-            if index == 0:
-                markup = self._build_reply_markup(message.actions)
-                if markup:
-                    payload["reply_markup"] = markup
-            await self._call("sendMessage", payload)
+                "message_id": _telegram_scalar(message.reply_to_message_id),
+                "reaction": [{"type": "emoji", "emoji": emoji}],
+                "is_big": False,
+            })
+        except Exception as exc:
+            logger.debug(f"Telegram reaction failed: {exc}")
+
+    async def _send_sticker(
+            self,
+            conversation: IMConversationRef,
+            *,
+            sticker_file_id: str | None,
+            reply_to_message_id: str | None,
+    ) -> None:
+        if not sticker_file_id:
+            return
+        payload: dict[str, Any] = {
+            "chat_id": _telegram_scalar(conversation.chat_id),
+            "sticker": sticker_file_id,
+        }
+        if conversation.thread_id:
+            payload["message_thread_id"] = _telegram_scalar(conversation.thread_id)
+        if reply_to_message_id:
+            payload["reply_to_message_id"] = _telegram_scalar(reply_to_message_id)
+        try:
+            await self._call("sendSticker", payload)
+        except Exception as exc:
+            logger.debug(f"Telegram sticker send failed: {exc}")
+
+    async def _send_attachments(
+            self,
+            conversation: IMConversationRef,
+            *,
+            attachments: list[IMAttachment],
+            reply_to_message_id: str | None,
+    ) -> None:
+        for index, attachment in enumerate(attachments):
+            await self._send_attachment(
+                conversation,
+                attachment=attachment,
+                reply_to_message_id=reply_to_message_id if index == 0 else None,
+            )
+
+    async def _send_attachment(
+            self,
+            conversation: IMConversationRef,
+            *,
+            attachment: IMAttachment,
+            reply_to_message_id: str | None,
+    ) -> None:
+        path = Path(attachment.path).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"attachment not found: {path}")
+
+        method, field_name = self._telegram_upload_target(attachment)
+        payload: dict[str, Any] = {
+            "chat_id": _telegram_scalar(conversation.chat_id),
+        }
+        if conversation.thread_id:
+            payload["message_thread_id"] = _telegram_scalar(conversation.thread_id)
+        if reply_to_message_id:
+            payload["reply_to_message_id"] = _telegram_scalar(reply_to_message_id)
+
+        await self._call_upload(
+            method,
+            payload=payload,
+            field_name=field_name,
+            attachment=attachment,
+            path=path,
+        )
+
+    async def _call_upload(
+            self,
+            method: str,
+            *,
+            payload: dict[str, Any],
+            field_name: str,
+            attachment: IMAttachment,
+            path: Path,
+    ) -> Any:
+        client = self._require_client()
+        httpx = _require_httpx()
+        try:
+            with path.open("rb") as handle:
+                response = await client.post(
+                    self._api_url(method),
+                    data=payload,
+                    files={
+                        field_name: (
+                            attachment.filename or path.name,
+                            handle,
+                            attachment.mime or "application/octet-stream",
+                        )
+                    },
+                )
+        except httpx.ConnectError as exc:
+            raise RuntimeError(self._connect_error_message(method)) from exc
+
+        response.raise_for_status()
+        data = response.json()
+        if not data.get("ok"):
+            description = data.get("description") or "unknown Telegram API error"
+            raise RuntimeError(f"Telegram {method} failed: {description}")
+        return data.get("result")
+
+    @staticmethod
+    def _telegram_upload_target(attachment: IMAttachment) -> tuple[str, str]:
+        if attachment.kind == "image":
+            return "sendPhoto", "photo"
+        if attachment.kind == "audio":
+            return "sendAudio", "audio"
+        if attachment.kind == "video":
+            return "sendVideo", "video"
+        return "sendDocument", "document"
 
     def set_commands(self, commands: list[TelegramCommandSpec]) -> None:
         self._command_specs = list(commands)
@@ -142,7 +304,7 @@ class TelegramIMChannel(BaseIMChannel):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.warning("Telegram poll loop error: {}", exc)
+                logger.warning(f"Telegram poll loop error: {exc}")
                 await asyncio.sleep(self.config.polling.reconnect_delay_seconds)
 
     async def _normalize_update(self, update: dict[str, Any]) -> IMInboundMessage | None:
@@ -177,6 +339,7 @@ class TelegramIMChannel(BaseIMChannel):
                     "telegram_command_args": command["args"] if command else None,
                     "telegram_command_targeted": command["targeted"] if command else False,
                     "telegram_command_raw": command["raw"] if command else None,
+                    "telegram_sender_username": _username(query.get("from")),
                     "raw_update": update,
                 },
             )
@@ -202,11 +365,15 @@ class TelegramIMChannel(BaseIMChannel):
             is_private=chat_type not in _GROUP_CHAT_TYPES,
             reply_to_bot=reply_to_bot,
         )
+        sticker = message.get("sticker") if isinstance(message.get("sticker"), dict) else None
+        text = str(message.get("text") or message.get("caption") or "")
+        if not text and sticker is not None:
+            text = str(sticker.get("emoji") or "[sticker]")
         return IMInboundMessage(
             conversation=conversation,
             sender_id=str((message.get("from") or {}).get("id") or ""),
             sender_name=_display_name(message.get("from")),
-            text=str(message.get("text") or message.get("caption") or ""),
+            text=text,
             attachments=attachments,
             message_id=str(message.get("message_id") or ""),
             metadata={
@@ -223,6 +390,10 @@ class TelegramIMChannel(BaseIMChannel):
                 "telegram_command_args": command["args"] if command else None,
                 "telegram_command_targeted": command["targeted"] if command else False,
                 "telegram_command_raw": command["raw"] if command else None,
+                "telegram_sender_username": _username(message.get("from")),
+                "telegram_sticker_file_id": str(sticker.get("file_id") or "") if sticker else None,
+                "telegram_sticker_emoji": str(sticker.get("emoji") or "") if sticker else None,
+                "telegram_sticker_set_name": str(sticker.get("set_name") or "") if sticker else None,
             },
         )
 
@@ -285,12 +456,12 @@ class TelegramIMChannel(BaseIMChannel):
         return attachments
 
     async def _download_attachment(
-        self,
-        *,
-        file_id: str,
-        kind: str,
-        filename: str | None,
-        mime: str,
+            self,
+            *,
+            file_id: str,
+            kind: Literal["image", "audio", "video", "file"],
+            filename: str | None,
+            mime: str,
     ) -> IMAttachment | None:
         if not file_id:
             return None
@@ -327,7 +498,7 @@ class TelegramIMChannel(BaseIMChannel):
         try:
             await self._call("answerCallbackQuery", {"callback_query_id": callback_query_id})
         except Exception as exc:
-            logger.debug("Telegram callback ack failed: {}", exc)
+            logger.debug(f"Telegram callback ack failed: {exc}")
 
     async def _load_bot_identity(self) -> None:
         me = await self._call("getMe")
@@ -349,13 +520,73 @@ class TelegramIMChannel(BaseIMChannel):
 
     async def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
         client = self._require_client()
-        response = await client.post(self._api_url(method), json=payload or {})
+        httpx = _require_httpx()
+        try:
+            response = await client.post(self._api_url(method), json=payload or {})
+        except httpx.ConnectError as exc:
+            raise RuntimeError(self._connect_error_message(method)) from exc
         response.raise_for_status()
         data = response.json()
         if not data.get("ok"):
             description = data.get("description") or "unknown Telegram API error"
             raise RuntimeError(f"Telegram {method} failed: {description}")
         return data.get("result")
+
+    def _client_kwargs(self, httpx_module: Any) -> dict[str, Any]:
+        timeout = httpx_module.Timeout(
+            timeout=self.config.polling.timeout_seconds + 15,
+            connect=10.0,
+            read=self.config.polling.timeout_seconds + 15,
+            write=30.0,
+        )
+        return {
+            "timeout": timeout,
+            "trust_env": self.config.trust_env,
+            "proxy": self._explicit_proxy_url(),
+        }
+
+    def _explicit_proxy_url(self) -> str | None:
+        proxy_url = str(self.config.proxy_url or "").strip()
+        return proxy_url or None
+
+    def _proxy_label(self) -> str:
+        explicit = self._explicit_proxy_url()
+        if explicit:
+            return f"explicit:{explicit}"
+        if not self.config.trust_env:
+            return "disabled"
+        env_proxy = self._env_proxy()
+        if env_proxy is None:
+            return "env:none"
+        return f"env:{env_proxy}"
+
+    def _connect_error_message(self, method: str) -> str:
+        proxy = self._proxy_label()
+        if proxy.startswith(("explicit:", "env:")) and proxy != "env:none":
+            return (
+                f"Telegram {method} connect failed. Active proxy configuration: {proxy}. "
+                "Check the local proxy, set im.telegram.proxy_url explicitly, "
+                "or disable environment proxies with im.telegram.trust_env=false."
+            )
+        return (
+            f"Telegram {method} connect failed. No proxy is configured. "
+            "Check network connectivity to api.telegram.org."
+        )
+
+    @staticmethod
+    def _env_proxy() -> str | None:
+        for key in (
+                "https_proxy",
+                "HTTPS_PROXY",
+                "all_proxy",
+                "ALL_PROXY",
+                "http_proxy",
+                "HTTP_PROXY",
+        ):
+            value = str(os.environ.get(key) or "").strip()
+            if value:
+                return f"{key}={value}"
+        return None
 
     def _build_reply_markup(self, actions: list[IMAction]) -> dict[str, Any] | None:
         if not actions:
@@ -365,7 +596,7 @@ class TelegramIMChannel(BaseIMChannel):
         for action in actions:
             callback_data = f"{_CALLBACK_PREFIX}{action.value}"
             if len(callback_data.encode("utf-8")) > _CALLBACK_LIMIT_BYTES:
-                logger.debug("Skip Telegram inline button with oversized payload: {}", action.id)
+                logger.debug(f"Skip Telegram inline button with oversized payload: {action.id}")
                 return None
             rows.append([{
                 "text": action.label,
@@ -448,12 +679,19 @@ def _display_name(user: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _username(user: dict[str, Any] | None) -> str | None:
+    if not user:
+        return None
+    username = str(user.get("username") or "").strip()
+    return username or None
+
+
 def _extract_command(
-    message: dict[str, Any],
-    *,
-    bot_username: str | None,
-    is_private: bool,
-    reply_to_bot: bool,
+        message: dict[str, Any],
+        *,
+        bot_username: str | None,
+        is_private: bool,
+        reply_to_bot: bool,
 ) -> dict[str, Any] | None:
     return _extract_command_text(
         _message_text(message).strip(),
@@ -464,11 +702,11 @@ def _extract_command(
 
 
 def _extract_command_text(
-    text: str,
-    *,
-    bot_username: str | None,
-    is_private: bool,
-    reply_to_bot: bool,
+        text: str,
+        *,
+        bot_username: str | None,
+        is_private: bool,
+        reply_to_bot: bool,
 ) -> dict[str, Any] | None:
     if not text.startswith("/"):
         return None
@@ -506,10 +744,10 @@ def _message_entities(message: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _mentions_bot(
-    message: dict[str, Any],
-    *,
-    bot_username: str | None,
-    bot_user_id: str | None,
+        message: dict[str, Any],
+        *,
+        bot_username: str | None,
+        bot_user_id: str | None,
 ) -> bool:
     username = (bot_username or "").strip().lstrip("@").lower()
     text = _message_text(message)
@@ -527,10 +765,10 @@ def _mentions_bot(
 
 
 def _is_reply_to_bot(
-    message: dict[str, Any],
-    *,
-    bot_username: str | None,
-    bot_user_id: str | None,
+        message: dict[str, Any],
+        *,
+        bot_username: str | None,
+        bot_user_id: str | None,
 ) -> bool:
     reply_message = message.get("reply_to_message")
     if not isinstance(reply_message, dict):

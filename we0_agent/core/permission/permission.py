@@ -97,6 +97,35 @@ def get_permission_state() -> PermissionState:
 class PermissionNext:
     """权限控制核心"""
 
+    @staticmethod
+    def _bus_session_id(session_id: str) -> str:
+        """Resolve which session should receive permission UI events."""
+        try:
+            from we0_agent.core.team.teammate_manager import teammate_manager
+
+            teammate = teammate_manager.get_teammate(session_id)
+            if teammate and teammate.lead_session_id:
+                return teammate.lead_session_id
+        except Exception:
+            logger.exception("failed to resolve permission bus session for {}", session_id)
+        return session_id
+
+    @staticmethod
+    def _event_metadata(session_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
+        payload_metadata = dict(metadata or {})
+        try:
+            from we0_agent.core.team.teammate_manager import teammate_manager
+
+            teammate = teammate_manager.get_teammate(session_id)
+            if teammate is not None:
+                payload_metadata.setdefault("team_name", teammate.team_name)
+                payload_metadata.setdefault("requesting_agent_name", teammate.agent_name)
+                if teammate.color:
+                    payload_metadata.setdefault("requesting_agent_color", teammate.color)
+        except Exception:
+            logger.exception("failed to enrich permission metadata for {}", session_id)
+        return payload_metadata
+
     # ------------------------------------------------------------------
     # 路径展开 (公共方法)
     # ------------------------------------------------------------------
@@ -135,7 +164,7 @@ class PermissionNext:
             if isinstance(value, str):
                 ruleset.append(PermissionRule(
                     permission=perm_name,
-                    action=value,  # type: ignore[arg-type]
+                    action=value,
                     pattern="*",
                 ))
             elif isinstance(value, dict):
@@ -143,7 +172,7 @@ class PermissionNext:
                     ruleset.append(PermissionRule(
                         permission=perm_name,
                         pattern=PermissionNext.expand(pattern),
-                        action=action,  # type: ignore[arg-type]
+                        action=action,
                     ))
         return ruleset
 
@@ -201,15 +230,15 @@ class PermissionNext:
 
     @staticmethod
     async def ask(
-        session_id: str,
-        permission: PermissionName,
-        patterns: List[str],
-        metadata: Optional[Dict[str, Any]] = None,
-        message: Optional[str] = None,
-        always: Optional[List[str]] = None,
-        tool: Optional[PermissionToolRef] = None,
-        ruleset: Optional[Ruleset] = None,
-        request_id: Optional[str] = None,
+            session_id: str,
+            permission: PermissionName,
+            patterns: List[str],
+            metadata: Optional[Dict[str, Any]] = None,
+            message: Optional[str] = None,
+            always: Optional[List[str]] = None,
+            tool: Optional[PermissionToolRef] = None,
+            ruleset: Optional[Ruleset] = None,
+            request_id: Optional[str] = None,
     ) -> Optional[str]:
         """
         权限请求流程：
@@ -262,10 +291,10 @@ class PermissionNext:
                 # Bus 发布
                 await Bus.publish(BusEvents.PermissionAsked, PermissionAskedPayload(
                     id=info.id,
-                    session_id=info.session_id,
+                    session_id=PermissionNext._bus_session_id(info.session_id),
                     permission=info.permission,
                     patterns=info.patterns,
-                    metadata=info.metadata,
+                    metadata=PermissionNext._event_metadata(info.session_id, info.metadata),
                     message=info.message,
                     always=info.always,
                     tool=info.tool,
@@ -284,9 +313,9 @@ class PermissionNext:
 
     @staticmethod
     async def reply(
-        request_id: str,
-        reply: Reply,
-        message: Optional[str] = None,
+            request_id: str,
+            reply: Reply,
+            message: Optional[str] = None,
     ) -> None:
         """
         权限回复处理：

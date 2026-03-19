@@ -152,12 +152,12 @@ class CronStorageState:
 
     @classmethod
     async def create_task(
-        cls,
-        session_id: str,
-        cron: str,
-        prompt: str,
-        recurring: bool,
-        durable: bool,
+            cls,
+            session_id: str,
+            cron: str,
+            prompt: str,
+            recurring: bool,
+            durable: bool,
     ) -> str:
         """ZU7 — create a new cron task. Returns the 8-char job ID."""
         job_id = uuid.uuid4().hex[:8]
@@ -181,9 +181,9 @@ class CronStorageState:
 
     @classmethod
     async def delete_tasks(
-        cls,
-        session_id: str,
-        ids: List[str],
+            cls,
+            session_id: str,
+            ids: List[str],
     ) -> None:
         """Gl_ — delete tasks by IDs from both tracks."""
         if not ids:
@@ -207,4 +207,3 @@ class CronStorageState:
         file_tasks = await cls.read(session_id)
         session = cls.get_session_tasks(session_id)
         return [*file_tasks, *session]
-

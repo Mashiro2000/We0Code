@@ -54,18 +54,18 @@ class APICallError:
         is_retryable = False
 
         # litellm 的各类 APIError 子类
-        if hasattr(e, "response") and e.response is not None:  # type: ignore[union-attr]
-            resp = e.response  # type: ignore[union-attr]
+        resp = getattr(e, "response", None)
+        if resp is not None:
             try:
-                response_body = resp.text
+                response_body = getattr(resp, "text")
             except Exception:
                 pass
             try:
-                response_headers = dict(resp.headers)
+                response_headers = dict(getattr(resp, "headers"))
             except Exception:
                 pass
             try:
-                url = str(resp.url)
+                url = str(getattr(resp, "url"))
             except Exception:
                 pass
 

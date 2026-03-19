@@ -5,6 +5,8 @@ import os
 import time
 from collections.abc import Awaitable, Callable
 
+from loguru import logger
+
 from we0_agent.core.im.config import IMRoutingConfig
 from we0_agent.core.im.models import (
     IMConversationBinding,
@@ -29,10 +31,10 @@ class IMRouter:
     """Resolve IM conversations to project/session bindings."""
 
     def __init__(
-        self,
-        *,
-        project_resolver: ProjectResolver | None = None,
-        routing: IMRoutingConfig | None = None,
+            self,
+            *,
+            project_resolver: ProjectResolver | None = None,
+            routing: IMRoutingConfig | None = None,
     ) -> None:
         self._project_resolver = project_resolver
         self._routing = routing or IMRoutingConfig()
@@ -41,12 +43,12 @@ class IMRouter:
         return await IMBindingStore.get(conversation.key())
 
     async def resolve(
-        self,
-        inbound: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            inbound: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         conversation = inbound.conversation
         binding = await self.get_binding(conversation)
@@ -75,22 +77,29 @@ class IMRouter:
             session_id=target_session_id,
             title=resolved_title,
             metadata=(binding.metadata if binding else None),
+            allow_recreate_missing_session=(
+                    binding is not None
+                    and session_id is None
+                    and target_session_id is not None
+            ),
         )
 
     async def bind(
-        self,
-        *,
-        conversation: IMConversationRef,
-        project_dir: str,
-        session_id: str | None = None,
-        title: str | None = None,
-        metadata: dict | None = None,
+            self,
+            *,
+            conversation: IMConversationRef,
+            project_dir: str,
+            session_id: str | None = None,
+            title: str | None = None,
+            metadata: dict | None = None,
+            allow_recreate_missing_session: bool = False,
     ) -> IMRoute:
         normalized_project = os.path.abspath(os.path.expanduser(project_dir))
         resolved_session_id, created = await self._ensure_session(
             normalized_project,
             session_id=session_id,
             title=title,
+            allow_recreate_missing_session=allow_recreate_missing_session,
         )
 
         existing = await self.get_binding(conversation)
@@ -110,11 +119,11 @@ class IMRouter:
         return IMRoute(binding=binding, created_session=created)
 
     async def start_new_session(
-        self,
-        *,
-        conversation: IMConversationRef,
-        project_dir: str | None = None,
-        title: str | None = None,
+            self,
+            *,
+            conversation: IMConversationRef,
+            project_dir: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         binding = await self.get_binding(conversation)
         resolved_project = project_dir or (binding.project_dir if binding else None)
@@ -136,22 +145,30 @@ class IMRouter:
         result = self._project_resolver(inbound)
         if inspect.isawaitable(result):
             result = await result
-        if result is None:
+        if not isinstance(result, str):
             return None
         return os.path.abspath(os.path.expanduser(result))
 
     async def _ensure_session(
-        self,
-        project_dir: str,
-        *,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            project_dir: str,
+            *,
+            session_id: str | None = None,
+            title: str | None = None,
+            allow_recreate_missing_session: bool = False,
     ) -> tuple[str, bool]:
         async def _run() -> tuple[str, bool]:
             await storage_db.init()
             if session_id:
                 row = await Session.get(session_id)
                 if row is None:
+                    if allow_recreate_missing_session:
+                        logger.warning(
+                            f"IM binding pointed to missing session in {project_dir}: "
+                            f"{session_id}. Creating a fresh session instead."
+                        )
+                        row = await Session.create(title=title)
+                        return row.id, True
                     raise IMRoutingError(
                         f"Session not found in project {project_dir}: {session_id}"
                     )

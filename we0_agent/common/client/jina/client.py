@@ -54,12 +54,11 @@ class ReaderClient(BaseJinaClient):
             api_key: Optional[str] = None,
             timeout: Optional[int] = 300,
             eu_compliance: bool = False,
-            *args,
             **kwargs,
     ):
         base_url = "https://eu.r.jina.ai" if eu_compliance else "https://r.jina.ai"
         super().__init__(
-            base_url=base_url, api_key=api_key, timeout=timeout, *args, **kwargs
+            base_url=base_url, api_key=api_key, timeout=timeout, **kwargs
         )
 
     async def read_url(
@@ -240,12 +239,11 @@ class SearchClient(BaseJinaClient):
             api_key: Optional[str] = None,
             timeout: Optional[int] = 300,
             eu_compliance: bool = False,
-            *args,
             **kwargs,
     ):
         base_url = "https://eu.s.jina.ai" if eu_compliance else "https://s.jina.ai"
         super().__init__(
-            base_url=base_url, api_key=api_key, timeout=timeout, *args, **kwargs
+            base_url=base_url, api_key=api_key, timeout=timeout, **kwargs
         )
 
     async def search(
@@ -422,8 +420,11 @@ class JinaAsyncClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.close()
 
+
 if __name__ == '__main__':
     import asyncio
+
+
     async def main():
         async with JinaAsyncClient(api_key=SettingsStore.current().web.jina_api_key) as client:
             response = await client.search.search(
@@ -437,4 +438,6 @@ if __name__ == '__main__':
             print(response)
             response = await client.read.read_url(url="https://jina.ai/")
             print(response)
+
+
     asyncio.run(main())

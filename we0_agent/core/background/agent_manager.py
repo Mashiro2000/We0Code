@@ -173,7 +173,8 @@ class BackgroundAgentManager:
             description=description,
             output_file=output_file,
         )
-        agent.set_on_complete(on_complete)
+        if on_complete is not None:
+            agent.set_on_complete(on_complete)
         self._agents[agent_id] = agent
         logger.info(f"[AgentManager] registered background agent {agent_id} type={agent_type}")
         return agent
@@ -269,9 +270,10 @@ class BackgroundAgentManager:
             self._semaphore.release()
 
             # 触发完成回调 (通知机制的 hook 点)
-            if agent.get_on_complete():
+            on_complete = agent.get_on_complete()
+            if on_complete is not None:
                 try:
-                    await agent.get_on_complete()(agent)
+                    await on_complete(agent)
                 except Exception as cb_err:
                     logger.error(f"[AgentManager] on_complete callback error: {cb_err}")
 

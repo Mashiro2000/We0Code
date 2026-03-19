@@ -14,6 +14,7 @@ from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root, path_exists, bun_resolve
 
+
 class PyrightServer:
     """
     Pyright LSP 服务器

@@ -14,6 +14,7 @@ from loguru import logger
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.tasks import TaskV2
 from we0_agent.common.exceptions.exceptions import NotFoundError
+from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.utils.lock import Lock
 
 CLEANUP_THRESHOLD = 3
@@ -37,6 +38,11 @@ class TaskStorageState:
     @classmethod
     async def get_list_dir(cls, list_id: str) -> Path:
         """Get the directory for a specific task list"""
+        team_list_dir = TeamConfigStore.team_tasks_dir(list_id)
+        if TeamConfigStore.team_config_path(list_id).exists() or team_list_dir.exists():
+            team_list_dir.mkdir(parents=True, exist_ok=True)
+            return team_list_dir
+
         base_dir = await cls.get_base_dir()
         list_dir = base_dir.joinpath(list_id)
         list_dir.mkdir(parents=True, exist_ok=True)

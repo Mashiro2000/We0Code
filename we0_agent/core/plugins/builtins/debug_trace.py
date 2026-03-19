@@ -51,11 +51,21 @@ def _image_block_summaries(messages: list[dict[str, Any]]) -> list[dict[str, Any
         if not isinstance(content, list):
             continue
         for content_index, block in enumerate(content):
-            if not isinstance(block, dict) or block.get("type") != "image_url":
+            if not isinstance(block, dict):
                 continue
-            image_url = block.get("image_url")
-            url = image_url.get("url") if isinstance(image_url, dict) else None
-            format_hint = _normalize_image_format(image_url.get("format")) if isinstance(image_url, dict) else None
+            block_map: dict[str, object] = {
+                key: value for key, value in block.items() if isinstance(key, str)
+            }
+            if block_map.get("type") != "image_url":
+                continue
+            image_url = block_map.get("image_url")
+            image_map = (
+                {key: value for key, value in image_url.items() if isinstance(key, str)}
+                if isinstance(image_url, dict)
+                else None
+            )
+            url = image_map.get("url") if image_map is not None else None
+            format_hint = _normalize_image_format(image_map.get("format")) if image_map is not None else None
             url_kind: str | None = None
             url_header: str | None = None
             media_type: str | None = None
@@ -143,9 +153,9 @@ class DebugTracePlugin(
         )
 
     async def tool_execute_before(
-        self,
-        input: ToolExecuteBeforeHookInput,
-        output: ToolExecuteBeforeHookOutput,
+            self,
+            input: ToolExecuteBeforeHookInput,
+            output: ToolExecuteBeforeHookOutput,
     ) -> None:
         logger.debug(
             "{} tool.execute.before session={} message={} call={} tool={} args={}",
@@ -158,9 +168,9 @@ class DebugTracePlugin(
         )
 
     async def tool_execute_after(
-        self,
-        input: ToolExecuteAfterHookInput,
-        output: ToolExecuteAfterHookOutput,
+            self,
+            input: ToolExecuteAfterHookInput,
+            output: ToolExecuteAfterHookOutput,
     ) -> None:
         logger.debug(
             "{} tool.execute.after session={} message={} call={} tool={} title={} output={} metadata_keys={} attachments={}",

@@ -6,6 +6,7 @@ import litellm.exceptions as _lex
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.core.provider.error import (
     APICallError,
     parse_api_call_error,
@@ -389,6 +390,9 @@ class UserMessage(BaseModel):
     variant: Optional[str] = None
     format: Optional[OutputFormat] = None
     summary: Optional[UserSummary] = None
+    mode: AgentMode = AgentMode.TUI
+    source: Optional[ChannelSource] = None
+    user_id: Optional[str] = None
 
 
 class AssistantMessage(BaseModel):
@@ -409,6 +413,7 @@ class AssistantMessage(BaseModel):
     summary: Optional[bool] = None
     structured: Optional[Any] = None
     variant: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
 
 
 Message = Union[UserMessage, AssistantMessage]

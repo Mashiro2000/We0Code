@@ -3,15 +3,14 @@ from __future__ import annotations
 import re
 
 from rich.console import Group, RenderableType
-from rich.markdown import Markdown
 from rich.text import Text
 
-from we0_agent.ui.tool_labels import fallback_tool_label
 from we0_agent.common.domain.entities.bus_message import SessionRevert
 from we0_agent.core.session.message import (
     AssistantMessage,
     FilePart,
     ReasoningPart,
+    StepFinishPart,
     TextPart,
     ToolPart,
     ToolStateCompleted,
@@ -20,8 +19,9 @@ from we0_agent.core.session.message import (
     UserMessage,
 )
 from we0_agent.core.session.session import MessageWithParts, Session
-from we0_agent.ui.console import console
+from we0_agent.ui.console import console, render_markdown
 from we0_agent.ui.layout import render_brand_mark
+from we0_agent.ui.tool_labels import fallback_tool_label
 from we0_agent.ui.welcome import print_welcome_card
 
 
@@ -34,6 +34,7 @@ def reset_terminal_view() -> None:
     except Exception:
         pass
     console.clear(home=True)
+
 
 def _render_tool_part(part: ToolPart) -> RenderableType | None:
     state = part.state
@@ -69,6 +70,28 @@ def _render_tool_part(part: ToolPart) -> RenderableType | None:
     return None
 
 
+def _extract_tokens_total(tokens: object | None) -> int:
+    if tokens is None:
+        return 0
+    cache = getattr(tokens, "cache", None)
+    cache_read = int(getattr(cache, "read", 0) or 0) if cache is not None else 0
+    cache_write = int(getattr(cache, "write", 0) or 0) if cache is not None else 0
+    input_tokens = int(getattr(tokens, "input", 0) or 0)
+    output_tokens = int(getattr(tokens, "output", 0) or 0)
+    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
+
+    total = getattr(tokens, "total", None)
+    if isinstance(total, (int, float)) and total > 0:
+        reduced = int(total) - cache_read
+        if reduced > 0:
+            return reduced
+        return int(total)
+    reduced = input_tokens + output_tokens + reasoning_tokens + cache_write
+    if reduced > 0:
+        return reduced
+    return 0
+
+
 def visible_messages(
         messages: list[MessageWithParts],
         revert: SessionRevert | None,
@@ -97,6 +120,34 @@ def visible_messages(
     if not found_boundary:
         return list(messages)
     return visible
+
+
+def visible_token_total(
+        messages: list[MessageWithParts],
+        revert: SessionRevert | None,
+) -> int:
+    total = 0
+    for item in visible_messages(messages, revert):
+        if not isinstance(item.info, AssistantMessage):
+            continue
+        step_finish = next(
+            (part for part in reversed(item.parts) if isinstance(part, StepFinishPart)),
+            None,
+        )
+        if step_finish is not None:
+            total += _extract_tokens_total(step_finish.tokens)
+            continue
+        total += _extract_tokens_total(item.info.tokens)
+    return total
+
+
+async def load_session_visible_token_total(session_id: str) -> int:
+    row = await Session.get(session_id)
+    if row is None:
+        return 0
+    info = Session.from_row(row)
+    messages = await Session.stream_messages(session_id)
+    return visible_token_total(messages, revert=info.revert)
 
 
 def _render_user_message(text: str) -> RenderableType:
@@ -171,7 +222,7 @@ def render_session_transcript(
             if isinstance(part, ReasoningPart) and part.text.strip():
                 _append(Text(part.text, style="italic red"))
             elif isinstance(part, TextPart) and part.text.strip():
-                _append(Markdown("⏺ " + part.text))
+                _append(render_markdown(part.text, prefix="⏺ "))
             elif isinstance(part, ToolPart):
                 rendered = _render_tool_part(part)
                 if rendered is not None:

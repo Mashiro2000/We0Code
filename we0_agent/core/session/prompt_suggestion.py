@@ -7,8 +7,9 @@ import time
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.common.constants.constants import Constants as _C
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.transform import message as transform_message
@@ -16,11 +17,9 @@ from we0_agent.core.question.question import Question
 from we0_agent.core.session.helper.loop_helper import messages_to_model
 from we0_agent.core.session.llm import EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage
+from we0_agent.core.session.prompt_registry import prompts
 from we0_agent.core.session.session import MessageWithParts
 from we0_agent.core.session.status import SessionStatus
-
-from we0_agent.common.constants.constants import Constants as _C
-from we0_agent.core.session.prompt_registry import prompts
 
 SUGGESTION_SYSTEM_PROMPT = prompts.get(_C.PromptKeys.SUGGESTION_SYSTEM)
 
@@ -154,11 +153,11 @@ def get_prompt_suggestion(session_id: str | None) -> PromptSuggestionState | Non
 
 
 def set_prompt_suggestion(
-    session_id: str,
-    *,
-    text: str,
-    prompt_id: str | None = None,
-    generation_request_id: str | None = None,
+        session_id: str,
+        *,
+        text: str,
+        prompt_id: str | None = None,
+        generation_request_id: str | None = None,
 ) -> None:
     _state().suggestions[session_id] = PromptSuggestionState(
         text=text,
@@ -170,9 +169,9 @@ def set_prompt_suggestion(
 
 
 def begin_prompt_suggestion_request(
-    session_id: str | None,
-    *,
-    prompt_id: str | None = None,
+        session_id: str | None,
+        *,
+        prompt_id: str | None = None,
 ) -> asyncio.Event | None:
     if not session_id:
         return None
@@ -231,9 +230,9 @@ def is_cache_cold(last_assistant: AssistantMessage | None) -> bool:
         return False
     cache = last_assistant.tokens.cache
     total = (
-        int(last_assistant.tokens.input or 0)
-        + int(getattr(cache, "read", 0) or 0)
-        + int(getattr(cache, "write", 0) or 0)
+            int(last_assistant.tokens.input or 0)
+            + int(getattr(cache, "read", 0) or 0)
+            + int(getattr(cache, "write", 0) or 0)
     )
     if total == 0:
         return False
@@ -259,10 +258,10 @@ def is_suggestion_invalid(text: str) -> tuple[bool, str]:
     words = re.findall(r"[^\s]+", candidate)
     has_cjk = bool(_CJK_CHAR_RE.search(candidate))
     if (
-        len(words) < 2
-        and not candidate.startswith("/")
-        and lowered not in _HIGH_FREQUENCY_SINGLE_WORD_SUGGESTIONS
-        and not has_cjk
+            len(words) < 2
+            and not candidate.startswith("/")
+            and lowered not in _HIGH_FREQUENCY_SINGLE_WORD_SUGGESTIONS
+            and not has_cjk
     ):
         return True, "too_few_words"
     if len(words) > 12:
@@ -281,9 +280,9 @@ def is_suggestion_invalid(text: str) -> tuple[bool, str]:
 
 
 def _check_suggestion_state(
-    session_id: str,
-    *,
-    last_assistant: AssistantMessage | None,
+        session_id: str,
+        *,
+        last_assistant: AssistantMessage | None,
 ) -> str | None:
     if not init_prompt_suggestion_enabled():
         return "disabled"
@@ -299,10 +298,10 @@ def _check_suggestion_state(
 
 
 async def fetch_prompt_suggestion(
-    session_id: str,
-    history: list[MessageWithParts],
-    *,
-    abort: asyncio.Event,
+        session_id: str,
+        history: list[MessageWithParts],
+        *,
+        abort: asyncio.Event,
 ) -> PromptSuggestionResult | None:
     if abort.is_set():
         return None
@@ -379,11 +378,11 @@ async def fetch_prompt_suggestion(
 
 
 async def trigger_prompt_suggestion(
-    session_id: str,
-    history: list[MessageWithParts],
-    *,
-    abort: asyncio.Event | None = None,
-    prompt_id: str | None = None,
+        session_id: str,
+        history: list[MessageWithParts],
+        *,
+        abort: asyncio.Event | None = None,
+        prompt_id: str | None = None,
 ) -> None:
     if not session_id:
         return

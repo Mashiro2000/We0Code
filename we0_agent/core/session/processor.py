@@ -5,9 +5,9 @@ from typing import Any, Dict, List, Literal, Optional
 
 from loguru import logger
 
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.domain.entities.bus_message import SessionErrorPayload
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError, QuestionRejectedError
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.session import llm
 from we0_agent.core.session.llm import (
@@ -339,7 +339,7 @@ class SessionProcessor:
                         raise event.error
 
                     # case "finish-step"
-                    elif isinstance(event, EventFinishStep):  # type: ignore[misc]
+                    elif isinstance(event, EventFinishStep):
                         usage_metadata = _safe_metadata_dict(event.provider_metadata)
                         usage = Session.get_usage(
                             model=self._model,
@@ -378,9 +378,9 @@ class SessionProcessor:
                         # NOTE: 延迟 import — 循环依赖 processor → compaction → processor
                         from we0_agent.core.session.compaction import SessionCompaction
                         if await SessionCompaction.is_overflow(
-                            usage["tokens"],
-                            self._assistant_message.provider_id,
-                            self._assistant_message.model_id,
+                                usage["tokens"],
+                                self._assistant_message.provider_id,
+                                self._assistant_message.model_id,
                         ):
                             self._needs_compaction = True
 

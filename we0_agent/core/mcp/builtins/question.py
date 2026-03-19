@@ -38,8 +38,9 @@ Preview content is rendered as markdown in a monospace box. Multi-line text with
 
 @mcp.tool(name=Constants.ToolNames.ASK_USER_QUESTION, description=description)
 async def question_tool(
-    questions: Annotated[List[QuestionInfo], Field(min_length=1, max_length=4, description="Questions to ask the user (1-4 questions)")],
-    ctx: ToolContext,
+        questions: Annotated[List[QuestionInfo], Field(min_length=1, max_length=4,
+                                                       description="Questions to ask the user (1-4 questions)")],
+        ctx: ToolContext,
 ):
     await ctx.tool_ask(
         permission=Constants.PermissionNames.QUESTION,

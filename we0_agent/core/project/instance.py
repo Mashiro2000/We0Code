@@ -4,7 +4,7 @@ import os
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import AsyncIterator, Dict
+from typing import AsyncIterator, Dict, TypeVar, cast, overload
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict
@@ -25,6 +25,7 @@ _context: ContextVar[InstanceContext] = ContextVar("instance")
 _cache: Dict[str, asyncio.Task[InstanceContext]] = {}
 
 _disposing_all: list[asyncio.Task[None] | None] = [None]
+R = TypeVar("R")
 
 
 @asynccontextmanager
@@ -39,9 +40,27 @@ async def _provide_context(ctx: InstanceContext) -> AsyncIterator[None]:
 class Instance:
 
     @staticmethod
-    async def provide[R](
+    @overload
+    async def provide(
+            directory: str,
+            fn: Callable[[], Awaitable[R]],
+            init: Callable[[], Awaitable[None]] | None = None,
+    ) -> R:
+        ...
+
+    @staticmethod
+    @overload
+    async def provide(
             directory: str,
             fn: Callable[[], R],
+            init: Callable[[], Awaitable[None]] | None = None,
+    ) -> R:
+        ...
+
+    @staticmethod
+    async def provide(
+            directory: str,
+            fn: Callable[[], R | Awaitable[R]],
             init: Callable[[], Awaitable[None]] | None = None,
     ) -> R:
         directory = os.path.abspath(directory)
@@ -64,7 +83,7 @@ class Instance:
         async with _provide_context(ctx):
             f = fn()
             if inspect.isawaitable(f):
-                return await f
+                return await cast(Awaitable[R], f)
             return f
 
     @staticmethod

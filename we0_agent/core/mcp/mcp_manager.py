@@ -12,12 +12,14 @@ from typing import Dict, List
 from fastmcp import FastMCP
 from loguru import logger
 
+from we0_agent.common.constants.constants import ToolAccess
 from we0_agent.core.mcp.mcp_config_loader import (
     EnhancedMCPServerTypes,
     BuiltinMCPServer,
     ToolFilterConfig,
     get_mcp_config_loader,
 )
+from we0_agent.core.mcp.models import SessionToolOverlay
 
 
 class MCPServerManager:
@@ -30,6 +32,8 @@ class MCPServerManager:
     _builtin_tool_names: set[str] = set()
     # module_spec → 该模块注册的工具名集合（供 get_lazy_tool_names 按 server 精确匹配）
     _module_tool_names: Dict[str, set[str]] = {}
+    _session_overlays: Dict[str, SessionToolOverlay] = {}
+    _configured_tool_access: Dict[str, ToolAccess] = {}
 
     @staticmethod
     def get_main_mcp() -> FastMCP:
@@ -44,6 +48,24 @@ class MCPServerManager:
         MCPServerManager._builtin_cache.clear()
         MCPServerManager._builtin_tool_names.clear()
         MCPServerManager._module_tool_names.clear()
+        MCPServerManager._session_overlays.clear()
+        MCPServerManager._configured_tool_access.clear()
+
+    @staticmethod
+    def set_session_overlay(session_id: str, overlay: SessionToolOverlay) -> None:
+        MCPServerManager._session_overlays[session_id] = overlay
+
+    @staticmethod
+    def clear_session_overlay(session_id: str) -> None:
+        MCPServerManager._session_overlays.pop(session_id, None)
+
+    @staticmethod
+    def get_session_overlay(session_id: str) -> SessionToolOverlay | None:
+        return MCPServerManager._session_overlays.get(session_id)
+
+    @staticmethod
+    def get_configured_tool_access(tool_name: str) -> ToolAccess | None:
+        return MCPServerManager._configured_tool_access.get(tool_name)
 
     @staticmethod
     async def initialize():
@@ -116,7 +138,7 @@ class MCPServerManager:
         }
 
     @staticmethod
-    def get_lazy_tool_names(all_tools: List) -> set[str]:
+    def get_lazy_tool_names(all_tools: List, session_id: str | None = None) -> set[str]:
         """从已有工具列表中，返回所有标记了 lazy 的工具名集合。
 
         接收 get_tools() 已返回的列表，避免重复 list_tools() IO。
@@ -152,16 +174,21 @@ class MCPServerManager:
                 if server_config.is_tool_lazy(bare_name):
                     lazy_names.add(tool.name)
 
+        if session_id is not None and (overlay := MCPServerManager.get_session_overlay(session_id)) is not None:
+            lazy_names.update(overlay.lazy_tool_names)
+
         return lazy_names
 
     @staticmethod
-    async def get_tools() -> List:
+    async def get_tools(session_id: str | None = None) -> List:
         """返回所有可用工具列表。
 
         - builtin：从子 mcp 直接 list_tools() 拿原始 FunctionTool，
           保证 set_context(ToolContext) 注入能穿透到工具函数。
         - 外部 MCP：从主 mcp list_tools() 里筛出非 builtin 的工具（FastMCPProviderTool）。
         """
+        MCPServerManager._configured_tool_access.clear()
+
         # builtin — 原始 FunctionTool（直接从子 mcp 收集）
         all_tools: List = []
         builtin_configs_by_module = MCPServerManager._get_enabled_builtin_configs_by_module()
@@ -179,6 +206,13 @@ class MCPServerManager:
                     for server_config in module_configs
                 )
             ])
+            for tool in tools:
+                for server_config in module_configs:
+                    if not MCPServerManager.should_include_tool(tool.name, server_config.tool_filters):
+                        continue
+                    access = server_config.access_for_tool(tool.name)
+                    if access is not None:
+                        MCPServerManager._configured_tool_access[tool.name] = access
 
         # 外部 MCP — 按已启用 external server 的挂载前缀精确收集，避免 builtin 从 main_mcp 回流
         mounted_tools = await MCPServerManager.get_main_mcp().list_tools()
@@ -194,6 +228,17 @@ class MCPServerManager:
                     continue
 
                 all_tools.append(tool)
+                access = server_config.access_for_tool(bare_name)
+                if access is not None:
+                    MCPServerManager._configured_tool_access[tool.name] = access
+
+        if session_id is not None and (overlay := MCPServerManager.get_session_overlay(session_id)) is not None:
+            if overlay.shadowed_tool_names:
+                all_tools = [
+                    tool for tool in all_tools
+                    if tool.name not in overlay.shadowed_tool_names
+                ]
+            all_tools.extend(overlay.tools)
 
         return all_tools
 
@@ -218,6 +263,17 @@ class MCPServerManager:
 
         MCPServerManager._builtin_cache[module_spec] = mcp_instance
         return mcp_instance
+
+    @staticmethod
+    async def list_builtin_tools_from_config(config: BuiltinMCPServer) -> List:
+        """List tools from a builtin MCP config regardless of global enabled state."""
+        mcp_instance = MCPServerManager._load_builtin_mcp(config.module)
+        tools = await mcp_instance.list_tools()
+        return [
+            tool
+            for tool in tools
+            if MCPServerManager.should_include_tool(tool.name, config.tool_filters)
+        ]
 
     @staticmethod
     async def _build_builtin_provider(config: BuiltinMCPServer):

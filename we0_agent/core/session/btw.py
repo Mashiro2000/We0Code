@@ -10,13 +10,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 from loguru import logger
 
 from we0_agent.core.provider.transform import message as transform_message
 from we0_agent.core.session.helper.loop_helper import messages_to_model
 from we0_agent.core.session.llm import EventTextDelta, StreamInput, full_stream
-from we0_agent.core.session.message import AssistantMessage
+from we0_agent.core.session.message import AssistantMessage, UserMessage
 from we0_agent.core.session.session import MessageWithParts
 
 # ── system-reminder（1:1 对齐二进制内容）─────────────────────────────────────
@@ -37,15 +38,76 @@ CRITICAL CONSTRAINTS:
 Simply answer the question with the information you have.</system-reminder>"""
 
 
+@dataclass(slots=True)
+class BtwResult:
+    answer: str | None = None
+    error: str | None = None
+
+
+def _stable_history_for_btw(history: list[MessageWithParts]) -> list[MessageWithParts]:
+    stable = list(history)
+    while stable:
+        last = stable[-1].info
+        if isinstance(last, AssistantMessage) and last.finish is None:
+            stable.pop()
+            continue
+        break
+    return stable
+
+
+def _provider_label(provider_id: str) -> str:
+    provider = (provider_id or "").lower()
+    if "anthropic" in provider or "claude" in provider:
+        return "Anthropic"
+    if "openai" in provider or provider == "openai-like":
+        return "OpenAI"
+    return provider_id or "Provider"
+
+
+def _format_btw_error(exc: Exception, *, provider_id: str) -> str:
+    message = str(exc).strip()
+    message_lower = message.lower()
+    exc_name = type(exc).__name__
+    provider = _provider_label(provider_id)
+
+    if "500" in message_lower or "provider_internal_server_error" in message_lower or "internalservererror" in exc_name.lower():
+        return f"{provider} temporary error (500). Try /btw again."
+    if "timeout" in message_lower:
+        return f"{provider} timed out. Try /btw again."
+    if message:
+        first_line = message.splitlines()[0].strip()
+        return f"{provider} error: {first_line}"
+    return f"{provider} error. Try /btw again."
+
+
+def _resolve_btw_model(
+        history: list[MessageWithParts],
+        stable_history: list[MessageWithParts],
+) -> tuple[str, str] | None:
+    for mwp in reversed(history):
+        if isinstance(mwp.info, AssistantMessage):
+            return mwp.info.provider_id, mwp.info.model_id
+
+    for mwp in reversed(stable_history):
+        if isinstance(mwp.info, UserMessage):
+            return mwp.info.model.provider_id, mwp.info.model.model_id
+
+    for mwp in reversed(history):
+        if isinstance(mwp.info, UserMessage):
+            return mwp.info.model.provider_id, mwp.info.model.model_id
+
+    return None
+
+
 # ── 核心函数 ─────────────────────────────────────────────────────────────────
 
 async def ask_btw(
-    question: str,
-    session_id: str,
-    history: list[MessageWithParts],
-    *,
-    abort: asyncio.Event | None = None,
-) -> str | None:
+        question: str,
+        session_id: str,
+        history: list[MessageWithParts],
+        *,
+        abort: asyncio.Event | None = None,
+) -> BtwResult:
     """
     发起一次 /btw 旁路提问，返回模型的文本回答。
 
@@ -55,29 +117,27 @@ async def ask_btw(
     - cache_strategy="off"：不新建缓存点，不污染主对话
     - 不写入 session history（调用方负责展示结果即可）
 
-    返回 None 表示没有可用的上下文（history 太短）或请求被 abort。
+    返回结构化结果，避免把上游错误和“无稳定上下文”混成同一个空值。
     """
     if abort is None:
         abort = asyncio.Event()
 
-    # 找最后一条 AssistantMessage，取其 provider/model（与主线程完全一致以命中 cache）
-    last_assistant: AssistantMessage | None = None
-    for mwp in reversed(history):
-        if isinstance(mwp.info, AssistantMessage):
-            last_assistant = mwp.info
-            break
+    stable_history = _stable_history_for_btw(history)
+    if len(stable_history) != len(history):
+        logger.debug(
+            "[btw] trimmed {} trailing unfinished history item(s) session_id={}",
+            len(history) - len(stable_history),
+            session_id,
+        )
 
-    if last_assistant is None:
-        logger.debug("[btw] no assistant message in history, skipping session_id={}", session_id)
-        return None
-
-    provider_id = last_assistant.provider_id
-    model_id = last_assistant.model_id
+    resolved_model = _resolve_btw_model(history, stable_history)
+    if resolved_model is None:
+        logger.debug("[btw] no model context in history, skipping session_id={}", session_id)
+        return BtwResult(error="No conversation context yet. Try /btw again in a moment.")
+    provider_id, model_id = resolved_model
 
     # 构建 cached_history（复用主线程 cache）
-    model_messages = messages_to_model(history)
-    if not model_messages:
-        return None
+    model_messages = messages_to_model(stable_history, include_tool_references=False)
 
     cached_history = transform_message(
         model_messages,
@@ -100,18 +160,21 @@ async def ask_btw(
         session_id=session_id,
         abort=abort,
         max_tokens=2048,
-        cache_strategy="off",   # 不新建缓存点
+        cache_strategy="off",  # 不新建缓存点
     )
 
     response_text = ""
     try:
         async for event in full_stream(stream_input):
             if abort.is_set():
-                return None
+                return BtwResult(error="Cancelled.")
             if isinstance(event, EventTextDelta):
                 response_text += event.text
     except Exception as exc:
         logger.debug("[btw] request failed session_id={} error={} {}", session_id, type(exc).__name__, exc)
-        return None
+        return BtwResult(error=_format_btw_error(exc, provider_id=provider_id))
 
-    return response_text.strip() or None
+    answer = response_text.strip()
+    if not answer:
+        return BtwResult(error="The side answer came back empty. Try /btw again.")
+    return BtwResult(answer=answer)

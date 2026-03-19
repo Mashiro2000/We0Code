@@ -1,6 +1,8 @@
+from pathlib import Path
 from textwrap import dedent
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.tools.tool import ToolResult
 from loguru import logger
 from mcp.types import TextContent
@@ -15,6 +17,10 @@ from we0_agent.core.session.message import (
 )
 from we0_agent.core.session.processor import ascending_id, _now
 from we0_agent.core.session.session import Session
+from we0_agent.core.storage.inbox_storage import InboxMessage, InboxStorage
+from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
+from we0_agent.core.team.mailbox import TeamMailbox
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
 
@@ -67,7 +73,6 @@ async def plan_enter(ctx: ToolContext) -> ToolResult:
         raise RuntimeError(f"Session not found: {ctx.tool_session_id}")
     plan = Instance.display_path(Session.plan(session))
 
-
     # 创建 synthetic UserMessage 切换到 plan agent
     model = await Session.get_last_model(ctx.tool_session_id)
     msg_id = ascending_id("message")
@@ -108,16 +113,70 @@ async def plan_enter(ctx: ToolContext) -> ToolResult:
 
 @mcp.tool(name=Constants.ToolNames.EXIT_PLAN_MODE, description=_EXIT_DESCRIPTION)
 async def plan_exit(ctx: ToolContext) -> ToolResult:
+    session = await Session.get(ctx.tool_session_id)
+    if session is None:
+        raise RuntimeError(f"Session not found: {ctx.tool_session_id}")
+    plan = Instance.display_path(Session.plan(session))
+    teammate = teammate_manager.get_teammate(ctx.tool_session_id)
+
+    if teammate and teammate.plan_mode_required:
+        lead = teammate_manager.get_lead(teammate.team_name)
+        if lead is None:
+            raise ToolError(f"Team lead not found for team '{teammate.team_name}'")
+
+        plan_path = Session.plan(session)
+        if not Path(plan_path).exists():
+            raise ToolError(f"Plan file not found: {plan_path}")
+
+        plan_content = await TeamMailbox.read_plan_file(plan_path)
+        payload, request_id = TeamMailbox.build_plan_approval_request(
+            from_agent=teammate.agent_name,
+            plan_file_path=plan_path,
+            plan_content=plan_content,
+        )
+        await InboxStorage.append(
+            lead.agent_name,
+            teammate.team_name,
+            InboxMessage(
+                from_agent=teammate.agent_name,
+                text=payload,
+                color=teammate.color,
+            ),
+        )
+        await team_message_dispatcher.push_or_resume(
+            lead.session_id,
+            TeamMessageNotification(
+                sender=teammate.agent_name,
+                team_name=teammate.team_name,
+            ),
+        )
+
+        await ctx.tool_metadata(title="Requested plan approval")
+        logger.info(
+            "[PlanExit] teammate={} requested plan approval team={} request_id={}",
+            teammate.agent_name,
+            teammate.team_name,
+            request_id,
+        )
+        return ToolResult(
+            content=[TextContent(type="text", text=(
+                "Plan approval requested from the team lead. Wait for a teammate response before proceeding."
+            ))],
+            structured_content={
+                "title": "Requested plan approval",
+                "metadata": {
+                    "requestId": request_id,
+                    "teamName": teammate.team_name,
+                    "planFilePath": Instance.display_path(plan_path),
+                },
+            },
+        )
+
     await ctx.tool_ask(
         permission=Constants.PermissionNames.PLAN_EXIT,
         patterns=[Constants.PermissionNames.ALL],
         always=[Constants.PermissionNames.ALL],
     )
-
-    session = await Session.get(ctx.tool_session_id)
-    if session is None:
-        raise RuntimeError(f"Session not found: {ctx.tool_session_id}")
-    plan = Instance.display_path(Session.plan(session))
 
     # 创建 synthetic UserMessage 切换到 build agent
     model = await Session.get_last_model(ctx.tool_session_id)

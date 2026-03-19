@@ -5,6 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
+from we0_agent.core.im.background_tasks import BackgroundTaskTracker
 from we0_agent.core.im.models import IMHandleResult, IMInboundMessage, IMOutboundMessage
 
 if TYPE_CHECKING:
@@ -50,10 +51,12 @@ class BaseIMChannel(ABC):
         return self._running
 
     def _spawn(self, coro: Awaitable[Any], *, name: str | None = None) -> asyncio.Task[Any]:
-        task = asyncio.create_task(coro, name=name)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return task
+        return BackgroundTaskTracker.spawn(
+            coro,
+            tasks=self._tasks,
+            scope=self.display_name,
+            name=name,
+        )
 
     async def _drain_tasks(self, *, cancel: bool) -> None:
         tasks = list(self._tasks)

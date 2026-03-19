@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, cast
 
 from fastmcp.server.context import set_context
 from fastmcp.tools.function_tool import FunctionTool
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants, ToolAccess
+from we0_agent.common.domain.entities.permission import PermissionName
 from we0_agent.core.mcp.builtins.agent import build_description
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.mcp.mcp_manager import MCPServerManager
@@ -55,6 +56,41 @@ class ResolvedTools(BaseModel):
 # ── ToolResolver ──────────────────────────────────────────────────────────────
 
 class ToolResolver:
+
+    @staticmethod
+    def filter_tools_for_context(
+            tools: List[Any],
+            *,
+            mode: AgentMode,
+            source: Optional[ChannelSource] = None,
+    ) -> List[Any]:
+        return [
+            tool for tool in tools
+            if ToolResolver._resolve_tool_access(tool).allows(mode=mode, source=source)
+        ]
+
+    @staticmethod
+    def filter_tools_for_mode(
+            tools: List[Any],
+            *,
+            mode: AgentMode,
+            source: Optional[ChannelSource] = None,
+    ) -> List[Any]:
+        return ToolResolver.filter_tools_for_context(
+            tools,
+            mode=mode,
+            source=source,
+        )
+
+    @staticmethod
+    def _resolve_tool_access(tool: Any) -> ToolAccess:
+        declared = getattr(tool, "tool_access", None)
+        if isinstance(declared, ToolAccess):
+            return declared
+        configured = MCPServerManager.get_configured_tool_access(getattr(tool, "name", ""))
+        if isinstance(configured, ToolAccess):
+            return configured
+        return Constants.ToolAccessRegistry.resolve(getattr(tool, "name", ""))
 
     @staticmethod
     def get_provider_family(provider_id: str) -> Optional[str]:
@@ -119,7 +155,10 @@ class ToolResolver:
             processor: Any,
             provider_id: str,
             model_id: str,
+            mode: AgentMode = AgentMode.TUI,
             parent_session_id: Optional[str] = None,
+            source: Optional[ChannelSource] = None,
+            user_id: Optional[str] = None,
             activation: Optional[ToolActivationManager] = None,
             is_first_step: bool = False,
     ) -> ResolvedTools:
@@ -129,11 +168,18 @@ class ToolResolver:
         Track 2 (External MCP):         context injection → ctx.tool_ask() → tool.run() → content parsing → truncate
         """
 
-        all_tools = await MCPServerManager.get_tools()
+        all_tools = ToolResolver.filter_tools_for_mode(
+            await MCPServerManager.get_tools(session_id=session_id),
+            mode=mode,
+            source=source,
+        )
         tool_map: Dict[str, Any] = {t.name: t for t in all_tools}
 
         supports_defer = ToolResolver.supports_feature(provider_id, model_id, "defer_loading")
-        lazy_names = MCPServerManager.get_lazy_tool_names(all_tools) if supports_defer else set()
+        lazy_names = (
+            MCPServerManager.get_lazy_tool_names(all_tools, session_id=session_id)
+            if supports_defer else set()
+        )
 
         # defer_loading 激活管理：fresh in-memory entry 的首次请求前恢复历史激活记录
         if supports_defer and activation is not None and is_first_step:
@@ -151,23 +197,23 @@ class ToolResolver:
         )
 
         litellm_tools: Optional[List[Dict[str, Any]]] = [
-            ToolResolver.build_tool_schema(
-                t, agent_tool_description,
-                supports_defer, lazy_names
-            )
-            for t in tool_map.values()
-            # supports_defer 时：deferred 工具只有已激活才进请求体；非 deferred 工具始终包含。
-            # ToolSearch 始终视为非 deferred，避免误配置 lazy 后被过滤掉。
-            # 非 supports_defer 时：TOOL_SEARCH 本身无意义，过滤掉
-            if (
-                supports_defer and (
+                                                            ToolResolver.build_tool_schema(
+                                                                t, agent_tool_description,
+                                                                supports_defer, lazy_names
+                                                            )
+                                                            for t in tool_map.values()
+                                                            # supports_defer 时：deferred 工具只有已激活才进请求体；非 deferred 工具始终包含。
+                                                            # ToolSearch 始终视为非 deferred，避免误配置 lazy 后被过滤掉。
+                                                            # 非 supports_defer 时：TOOL_SEARCH 本身无意义，过滤掉
+                                                            if (
+                    supports_defer and (
                     t.name == Constants.ToolNames.TOOL_SEARCH
                     or t.name not in lazy_names
                     or t.name in activated_names
-                )
-                or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
             )
-        ] or None
+                    or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
+            )
+                                                        ] or None
 
         def _make_metadata_cb(call_id: str, tool_input: dict):
             async def cb(title: Optional[str] = None, metadata: Optional[Any] = None):
@@ -192,6 +238,9 @@ class ToolResolver:
                 abort=abort,
                 agent=agent_name,
                 messages=messages,
+                mode=mode,
+                source=source,
+                user_id=user_id,
                 metadata_cb=_make_metadata_cb(call_id, tool_input),
                 parent_session_id=parent_session_id,
             )
@@ -293,7 +342,12 @@ class ToolResolver:
             else:
                 # Track 2: 外部 MCP — permission check + content 解析
                 permission_name = Constants.ToolPermissionMap.permission_for_tool_name(tool_name)
-                await ctx.tool_ask(permission=permission_name)
+                await ctx.tool_ask(
+                    permission=cast(
+                        PermissionName,
+                        Constants.ToolPermissionMap.canonical_permission_name(permission_name),
+                    )
+                )
                 tool_result = await race_abort(tool_info.run(tool_input), abort)
 
                 text_parts: List[str] = []

@@ -45,13 +45,14 @@ class ChatInput(Widget):
 import base64
 import io
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import TypedDict
+from typing import Callable, TypedDict
 from urllib.parse import unquote, urlparse
 
 from loguru import logger
@@ -83,6 +84,16 @@ _OUTPUT_MEDIA_TYPES = {
     "JPEG": "image/jpeg",
     "WEBP": "image/webp",
 }
+_COMMON_IMAGE_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".webp",
+        ".bmp",
+    }
+)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SIGNATURE = b"\xff\xd8\xff"
 _GIF87A_SIGNATURE = b"GIF87a"
@@ -102,6 +113,7 @@ class ImagePayload(TypedDict, total=False):
     media_type: str
     data: str
     dimensions: ImageDimensions
+    filename: str
 
 
 class ClipboardDependencyError(RuntimeError):
@@ -167,11 +179,10 @@ def split_pasted_paths(text: str) -> list[Path]:
             candidate = _coerce_path(token)
             if candidate is None:
                 return []
-            resolved = candidate.expanduser()
-            if resolved in seen:
+            if candidate in seen:
                 continue
-            seen.add(resolved)
-            paths.append(resolved)
+            seen.add(candidate)
+            paths.append(candidate)
     return paths
 
 
@@ -192,7 +203,7 @@ def _read_clipboard_image_windows(*, max_edge: int) -> ImagePayload | None:
 
 
 def _read_clipboard_image_linux(*, max_edge: int) -> ImagePayload | None:
-    candidates: list[tuple[str, str, object]] = []
+    candidates: list[tuple[str, str, Callable[..., ImagePayload | None]]] = []
     if os.environ.get("WAYLAND_DISPLAY"):
         candidates.append(
             (
@@ -392,17 +403,27 @@ def _pick_supported_linux_mime(command: list[str]) -> str | None:
 
 def _try_require_pillow():
     try:
-        from PIL import Image, ImageGrab, ImageOps, UnidentifiedImageError
+        import importlib
+
+        image_module = importlib.import_module("PIL.Image")
+        image_grab_module = importlib.import_module("PIL.ImageGrab")
+        image_ops_module = importlib.import_module("PIL.ImageOps")
+        pil_module = importlib.import_module("PIL")
     except ImportError:
         return None
-    return Image, ImageGrab, ImageOps, UnidentifiedImageError
+    return (
+        image_module,
+        image_grab_module,
+        image_ops_module,
+        getattr(pil_module, "UnidentifiedImageError"),
+    )
 
 
 def _build_payload_from_bytes(
-    data: bytes,
-    *,
-    max_edge: int,
-    source_mime: str | None = None,
+        data: bytes,
+        *,
+        max_edge: int,
+        source_mime: str | None = None,
 ) -> ImagePayload | None:
     media_type = _resolve_image_mime(data, source_mime=source_mime)
     if media_type is None:
@@ -428,6 +449,7 @@ def _build_payload_from_bytes(
         pillow=pillow,
     )
 
+
 def _payload_from_raw_bytes(data: bytes, *, media_type: str) -> ImagePayload:
     return {
         "type": "base64",
@@ -437,11 +459,11 @@ def _payload_from_raw_bytes(data: bytes, *, media_type: str) -> ImagePayload:
 
 
 def _build_payload_from_image(
-    image,
-    *,
-    max_edge: int,
-    source_format: str,
-    pillow=None,
+        image,
+        *,
+        max_edge: int,
+        source_format: str,
+        pillow=None,
 ) -> ImagePayload | None:
     normalized = _copy_image(image)
     resized = _resize_image(normalized, max_edge=max_edge, pillow=pillow)
@@ -559,11 +581,29 @@ def _coerce_path(raw: str) -> Path | None:
         return None
     if parsed.scheme == "file":
         token = unquote(parsed.path)
+    elif not _looks_like_path_token(token):
+        return None
 
     try:
         return Path(token).expanduser()
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RuntimeError):
         return None
+
+
+def _looks_like_path_token(token: str) -> bool:
+    if not token:
+        return False
+    if token.startswith(("/", "./", "../", "~/")):
+        return True
+    if re.match(r"^~[\w.-]+/", token):
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", token):
+        return True
+    if "/" in token or "\\" in token:
+        return True
+    if " " not in token and Path(token).suffix.lower() in _COMMON_IMAGE_EXTENSIONS:
+        return True
+    return False
 
 
 def _normalize_pasted_text(text: str) -> str:

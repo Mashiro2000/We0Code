@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "schema/models.json",
+  "title": "ProvidersConfig",
+  "description": "Model provider configuration (models.toml)",
+  "type": "object",
+  "required": ["providers"],
+  "additionalProperties": false,
+  "properties": {
+    "providers": {
+      "type": "object",
+      "description": "Map of provider id to provider configuration",
+      "additionalProperties": {
+        "$ref": "#/$defs/ProviderCard"
+      }
+    }
+  },
+
+  "$defs": {
+    "ModelCard": {
+      "title": "ModelCard",
+      "type": "object",
+      "required": ["id", "name", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Model id used in API calls (e.g. gpt-4o)"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable model name"
+        },
+        "max_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum number of output tokens"
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum context window size in tokens"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable model description"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether this model is enabled"
+        },
+        "features": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": null,
+          "description": "Supported features. null/omitted = inherit from family default. Explicit list (including []) overrides. Known values: 'defer_loading'"
+        }
+      }
+    },
+
+    "ProviderCard": {
+      "title": "ProviderCard",
+      "type": "object",
+      "required": ["id", "name", "family"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Provider id"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable provider name"
+        },
+        "family": {
+          "type": "string",
+          "description": "Provider family (e.g. openai, anthropic, gemini, deepseek)"
+        },
+        "base_url": {
+          "type": ["string", "null"],
+          "format": "uri",
+          "description": "Custom endpoint URL (for third-party or self-hosted providers)"
+        },
+        "api_key": {
+          "type": ["string", "null"],
+          "description": "API key"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "priority": {
+          "type": "integer",
+          "default": 100,
+          "description": "Fallback priority (lower = higher priority)"
+        },
+        "models": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ModelCard" },
+          "default": []
+        }
+      }
+    }
+  }
+}

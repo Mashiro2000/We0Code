@@ -16,6 +16,7 @@ from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root, path_exists
 
+
 class JDTLSServer:
     """
     JDTLS LSP 服务器
@@ -62,7 +63,7 @@ class JDTLSServer:
 
         # 1. 检查 Java 是否存在
         java_binary = await asyncio.to_thread(shutil.which, "java")
-        if not java_binary:
+        if not isinstance(java_binary, str) or not java_binary:
             logger.error("Java 21 or newer is required to run the JDTLS. Please install it first.")
             return None
 
@@ -159,19 +160,22 @@ class JDTLSServer:
 
         # 8. 启动 JDTLS 服务器
         args = [
-            "-jar",
-            launcher_jar,
-            "-configuration",
-            config_dir,
-            "-data",
-            data_dir,
-            "-Declipse.application=org.eclipse.jdt.ls.core.id1",
-            "-Dosgi.bundles.defaultStartLevel=4",
-            "-Declipse.product=org.eclipse.jdt.ls.core.product",
-            "-Dlog.level=ALL",
-            "--add-modules=ALL-SYSTEM",
-            "--add-opens", "java.base/java.util=ALL-UNNAMED",
-            "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+            os.fsdecode(value)
+            for value in [
+                "-jar",
+                launcher_jar,
+                "-configuration",
+                config_dir,
+                "-data",
+                data_dir,
+                "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+                "-Dosgi.bundles.defaultStartLevel=4",
+                "-Declipse.product=org.eclipse.jdt.ls.core.product",
+                "-Dlog.level=ALL",
+                "--add-modules=ALL-SYSTEM",
+                "--add-opens", "java.base/java.util=ALL-UNNAMED",
+                "--add-opens", "java.base/java.lang=ALL-UNNAMED",
+            ]
         ]
 
         logger.info(f"spawning JDTLS: {java_binary} {' '.join(args[:4])}...")

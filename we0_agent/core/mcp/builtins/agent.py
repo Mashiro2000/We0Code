@@ -1,8 +1,10 @@
 import asyncio
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.tools.tool import ToolResult
 from loguru import logger
 from mcp.types import TextContent
@@ -13,12 +15,18 @@ from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.agent_manager import agent_manager, BackgroundAgent
 from we0_agent.core.background.agent_output import AgentOutputWriter
 from we0_agent.core.background.notification import notification_manager, TaskNotification
+from we0_agent.core.mcp.builtins.utils.result_format import build_agent_result
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
 from we0_agent.core.session.message import MessageModel, TextPart
 from we0_agent.core.session.session import Session
+from we0_agent.core.team.mailbox import TeamMailbox
+from we0_agent.core.team.runtime import TeamRuntimeMember, TeamRuntimeStore
+from we0_agent.core.team.team_config import TeamConfigStore
+from we0_agent.core.team.teammate_loop import run_teammate_loop
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
 
@@ -29,6 +37,11 @@ Available agent types and the tools they have access to:
 {agents}
 
 When using the Agent tool, you must specify a subagent_type parameter to select which agent type to use.
+
+To launch a persistent teammate in a team, pass `name`. If `team_name` is omitted, the current team
+context is used. In teammate mode, `subagent_type` is not required and the session becomes a full
+team agent instead of a one-shot subagent. You can also set `mode="plan"` to start the teammate in
+plan mode before implementation.
 
 When to use the Agent tool:
 - When you are instructed to execute custom slash commands. Use the Agent tool with the slash command invocation as the entire prompt. The slash command can take arguments. For example: Agent(description="Check the file", prompt="/check-file path/to/file.py")
@@ -107,6 +120,42 @@ async def build_description(caller_agent: Optional[str] = None) -> str:
     return _DESCRIPTION_TEMPLATE.replace("{agents}", agents_text)
 
 
+async def _select_model(
+        *,
+        requested_model: Optional[Literal["fast", "pro", "max"]],
+        parent_session_id: str,
+        agent_info: Optional[Any] = None,
+) -> dict[str, str]:
+    if requested_model:
+        try:
+            provider_id, model_id = model_card_manager.get_tier_model_ids(requested_model)
+            return {
+                "model_id": model_id,
+                "provider_id": provider_id,
+            }
+        except KeyError as e:
+            raise ValueError(f"Unknown model selector: {requested_model!r}. {e}") from e
+
+    if agent_info and agent_info.model:
+        return {
+            "model_id": agent_info.model.model_id,
+            "provider_id": agent_info.model.provider_id,
+        }
+
+    try:
+        last_model = await Session.get_last_model(parent_session_id)
+        return {
+            "model_id": last_model.model_id,
+            "provider_id": last_model.provider_id,
+        }
+    except RuntimeError:
+        default_model = model_card_manager.default_model_card()
+        return {
+            "model_id": default_model.id,
+            "provider_id": default_model.provider_id or model_card_manager.default_provider,
+        }
+
+
 @mcp.tool(
     name=Constants.ToolNames.AGENT,
     description="Launch a new agent to handle complex, multistep tasks autonomously.",
@@ -114,14 +163,192 @@ async def build_description(caller_agent: Optional[str] = None) -> str:
 async def agent_tool(
         description: str,
         prompt: str,
-        subagent_type: str,
         ctx: ToolContext,
+        subagent_type: Optional[str] = None,
         model: Optional[Literal["fast", "pro", "max"]] = None,
         task_id: Optional[str] = None,
         run_in_background: bool = False,
+        name: Optional[str] = None,
+        team_name: Optional[str] = None,
+        mode: Optional[Literal["default", "plan"]] = None,
+        plan_mode_required: bool = False,
+        color: Optional[str] = None,
 ) -> ToolResult:
     from we0_agent.core.session.prompt import SessionPrompt
     from we0_agent.core.session.helper.loop_helper import PromptInput
+
+    current_team = teammate_manager.get_by_session(ctx.tool_session_id)
+    effective_team_name_input = team_name
+    if name and not effective_team_name_input and current_team is not None:
+        effective_team_name_input = current_team.team_name
+
+    is_teammate_mode = bool(name and effective_team_name_input)
+    if team_name is not None and not name:
+        raise ToolError("team_name requires name")
+    if mode is not None and not is_teammate_mode:
+        raise ToolError(
+            "mode is only supported when spawning a teammate with name "
+            "and an explicit or inherited team_name"
+        )
+
+    if is_teammate_mode:
+        effective_plan_mode_required = plan_mode_required
+        if mode == "plan":
+            effective_plan_mode_required = True
+        elif mode == "default" and plan_mode_required:
+            raise ToolError('mode="default" conflicts with plan_mode_required=True')
+
+        teammate_name = (name or "").strip()
+        normalized_team_name = TeamConfigStore.normalize_team_name(effective_team_name_input or "")
+        if not teammate_name:
+            raise ToolError("name must not be empty")
+        if teammate_name in {"*", "team-lead"}:
+            raise ToolError('name must be a unique teammate name, not "*" or "team-lead"')
+        if "@" in teammate_name:
+            raise ToolError('name must not contain "@"')
+        if not normalized_team_name:
+            raise ToolError("team_name must not be empty")
+        if task_id is not None:
+            raise ToolError("task_id resume is not supported for teammate sessions")
+        if run_in_background:
+            logger.debug(
+                "[Agent] ignoring run_in_background=True for teammate spawn {}@{}; "
+                "teammates are already persistent background sessions",
+                teammate_name,
+                normalized_team_name,
+            )
+
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.AGENT,
+            patterns=[teammate_name],
+            always=["*"],
+            metadata={
+                "description": description,
+                "name": teammate_name,
+                "team_name": normalized_team_name,
+                "mode": mode,
+                "plan_mode_required": effective_plan_mode_required,
+                "model": model,
+            },
+        )
+
+        if current_team is None:
+            raise ToolError("Current session is not registered in a team")
+        if current_team.team_name != normalized_team_name:
+            raise ToolError(
+                f"Current session belongs to team '{current_team.team_name}', not '{normalized_team_name}'"
+            )
+        if not current_team.is_lead:
+            raise ToolError(
+                "Teammates cannot spawn other teammates — the team roster is flat. "
+                'To spawn a subagent instead, omit the "name" parameter.'
+            )
+        if await TeamConfigStore.read(normalized_team_name) is None:
+            raise ToolError(f"Team config not found for '{normalized_team_name}'")
+        if teammate_manager.get_by_name(normalized_team_name, teammate_name) is not None:
+            raise ToolError(f"Teammate '{teammate_name}' already exists in team '{normalized_team_name}'")
+
+        selected_model = await _select_model(
+            requested_model=model,
+            parent_session_id=ctx.tool_session_id,
+        )
+
+        session = await Session.create(
+            parent_id=ctx.tool_session_id,
+            title=f"{description} ({teammate_name}@{normalized_team_name} teammate)",
+            permission=(
+                TeamMailbox.build_plan_mode_permission_rules()
+                if effective_plan_mode_required
+                else TeamMailbox.build_bypass_permission_rules()
+            ),
+        )
+
+        try:
+            teammate_manager.register(
+                session_id=session.id,
+                team_name=normalized_team_name,
+                agent_name=teammate_name,
+                color=color,
+                plan_mode_required=effective_plan_mode_required,
+            )
+            await TeamConfigStore.upsert_member(
+                team_name=normalized_team_name,
+                agent_name=teammate_name,
+                agent_type="teammate",
+                color=color,
+            )
+            await TeamRuntimeStore.upsert_teammate(
+                normalized_team_name,
+                TeamRuntimeMember(
+                    session_id=session.id,
+                    agent_name=teammate_name,
+                    color=color,
+                    plan_mode_required=effective_plan_mode_required,
+                    initial_prompt=prompt,
+                    initial_agent="plan" if effective_plan_mode_required else "build",
+                    model_id=selected_model["model_id"],
+                    provider_id=selected_model["provider_id"],
+                    mode=ctx.tool_mode,
+                    source=ctx.tool_source,
+                    user_id=ctx.tool_user_id,
+                ),
+            )
+
+            loop_task = asyncio.create_task(
+                run_teammate_loop(
+                    session_id=session.id,
+                    team_name=normalized_team_name,
+                    agent_name=teammate_name,
+                    initial_prompt=prompt,
+                    initial_agent="plan" if effective_plan_mode_required else "build",
+                    initial_model=MessageModel(
+                        model_id=selected_model["model_id"],
+                        provider_id=selected_model["provider_id"],
+                    ),
+                    mode=ctx.tool_mode,
+                    source=ctx.tool_source,
+                    user_id=ctx.tool_user_id,
+                ),
+                name=f"teammate:{normalized_team_name}:{teammate_name}",
+            )
+            teammate_manager.set_loop_task(session.id, loop_task)
+        except Exception:
+            with suppress(Exception):
+                await TeamRuntimeStore.remove_teammate(normalized_team_name, teammate_name)
+            with suppress(Exception):
+                await TeamConfigStore.remove_member(normalized_team_name, teammate_name)
+            teammate_manager.unregister(session.id)
+            raise
+
+        base_metadata = {
+            "sessionId": session.id,
+            "model": selected_model,
+            "team_name": normalized_team_name,
+            "teammate_name": teammate_name,
+            "persistent": True,
+            "mode": mode or ("plan" if effective_plan_mode_required else "default"),
+            "plan_mode_required": effective_plan_mode_required,
+        }
+        await ctx.tool_metadata(title=description, metadata=base_metadata)
+        return ToolResult(
+            content=[TextContent(
+                type="text",
+                text=(
+                    f"Started teammate '{teammate_name}' in team '{normalized_team_name}'. "
+                    f"Session ID: {session.id}"
+                ),
+            )],
+            structured_content=base_metadata,
+        )
+
+    if current_team is not None and run_in_background:
+        raise ToolError(
+            "In-process teammates cannot spawn background agents. "
+            "Use run_in_background=false for synchronous subagents."
+        )
+
+    if not subagent_type:
+        raise ToolError("subagent_type is required unless name and team_name are both provided")
 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.AGENT,
@@ -178,34 +405,11 @@ async def agent_tool(
             permission=permission_rules,
         )
 
-    selected_model: dict[str, str]
-    if model:
-        try:
-            provider_id, model_id = model_card_manager.get_tier_model_ids(model)
-            selected_model = {
-                "model_id": model_id,
-                "provider_id": provider_id,
-            }
-        except KeyError as e:
-            raise ValueError(f"Unknown model selector: {model!r}. {e}") from e
-    elif agent_info.model:
-        selected_model = {
-            "model_id": agent_info.model.model_id,
-            "provider_id": agent_info.model.provider_id,
-        }
-    else:
-        try:
-            last_model = await Session.get_last_model(ctx.tool_session_id)
-            selected_model = {
-                "model_id": last_model.model_id,
-                "provider_id": last_model.provider_id,
-            }
-        except RuntimeError:
-            default_model = model_card_manager.default_model_card()
-            selected_model = {
-                "model_id": default_model.id,
-                "provider_id": default_model.provider_id or model_card_manager.default_provider,
-            }
+    selected_model = await _select_model(
+        requested_model=model,
+        parent_session_id=ctx.tool_session_id,
+        agent_info=agent_info,
+    )
 
     base_metadata = {
         "sessionId": session.id,
@@ -232,6 +436,9 @@ async def agent_tool(
         agent=agent_info.name,
         tools=tools_map,
         parts=await resolve_prompt_parts(prompt),
+        mode=ctx.tool_mode,
+        source=ctx.tool_source,
+        user_id=ctx.tool_user_id,
     )
 
     if run_in_background:
@@ -241,8 +448,8 @@ async def agent_tool(
             """后台 agent 完成后 → 路由通知（busy→队列, idle→注入 UserMessage）"""
             duration_ms = int(bg_agent.get_duration() * 1000)
             await notification_manager.push_or_resume(
-                parent_session_id=bg_agent.parent_session_id,
-                notification=TaskNotification(
+                session_id=bg_agent.parent_session_id,
+                payload=TaskNotification(
                     task_id=bg_agent.id,
                     task_type="background_agent",
                     agent_type=bg_agent.agent_type,
@@ -270,26 +477,18 @@ async def agent_tool(
         if not start_result.success:
             raise RuntimeError(start_result.error or "Failed to start background agent")
 
-        output = "\n".join([
-            f"task_id: {session.id}",
-            f"status: running in background",
-            f"agent_type: {agent_info.name}",
-            f"description: {description}",
-            "",
-            "Use TaskOutput tool with this task_id to check status and retrieve results.",
-        ])
+        output, result_metadata = build_agent_result(
+            session_id=session.id,
+            agent_type=agent_info.name,
+            description=description,
+            model=selected_model,
+            background=True,
+        )
 
         logger.info(f"[Agent] background task launched session_id={session.id} agent={agent_info.name}")
         return ToolResult(
             content=[TextContent(type="text", text=output)],
-            structured_content={
-                "title": description,
-                "metadata": {
-                    "sessionId": session.id,
-                    "model": selected_model,
-                    "background": True,
-                },
-            },
+            structured_content=result_metadata,
         )
 
     # ---- 前台模式: 阻塞等待完成 (原有逻辑) ----
@@ -345,22 +544,18 @@ async def agent_tool(
                 text = p.text
                 break
 
-    output = "\n".join([
-        f"task_id: {session.id} (for resuming to continue this task if needed)",
-        "",
-        "<task_result>",
-        text,
-        "</task_result>",
-    ])
+    output, result_metadata = build_agent_result(
+        session_id=session.id,
+        agent_type=agent_info.name,
+        description=description,
+        model=selected_model,
+        background=False,
+        result_text=text,
+        output_file=fg_output_file,
+    )
 
     logger.info(f"[Agent] task completed session_id={session.id} agent={agent_info.name}")
     return ToolResult(
         content=[TextContent(type="text", text=output)],
-        structured_content={
-            "title": description,
-            "metadata": {
-                "sessionId": session.id,
-                "model": selected_model,
-            },
-        },
+        structured_content=result_metadata,
     )

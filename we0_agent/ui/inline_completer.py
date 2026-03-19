@@ -15,9 +15,9 @@ from rich.text import Text
 
 @dataclass(slots=True)
 class CompletionItem:
-    text: str          # 补全后插入的文本（e.g. "/btw " 或 "@src/main.py "）
-    display: str       # 显示名（e.g. "/btw" 或 "src/main.py"）
-    description: str   # 描述（e.g. "Ask a quick side question..."）
+    text: str  # 补全后插入的文本（e.g. "/btw " 或 "@src/main.py "）
+    display: str  # 显示名（e.g. "/btw" 或 "src/main.py"）
+    description: str  # 描述（e.g. "Ask a quick side question..."）
 
 
 class InlineCompleter:
@@ -33,18 +33,18 @@ class InlineCompleter:
     MAX_VISIBLE = 8
 
     def __init__(
-        self,
-        *,
-        slash_items: list[CompletionItem] | None = None,
-        file_root: Path | None = None,
+            self,
+            *,
+            slash_items: list[CompletionItem] | None = None,
+            file_root: Path | None = None,
     ) -> None:
         self._slash_items = slash_items or []
         self._file_root = file_root
         self._candidates: list[CompletionItem] = []
         self._focus: int = 0
         self._active: bool = False
-        self._trigger: str = ""      # "/" or "@"
-        self._prefix: str = ""       # 用户在 trigger 后输入的文字
+        self._trigger: str = ""  # "/" or "@"
+        self._prefix: str = ""  # 用户在 trigger 后输入的文字
 
     @property
     def is_active(self) -> bool:

@@ -39,13 +39,13 @@ class StderrRedirector:
                     self._original_fd = os.dup(2)
             if self._encoding is None:
                 self._encoding = (
-                    sys.stderr.encoding or locale.getpreferredencoding(False) or "utf-8"
+                        sys.stderr.encoding or locale.getpreferredencoding(False) or "utf-8"
                 )
             read_fd, write_fd = os.pipe()
             os.dup2(write_fd, 2)
             # 用 write_fd 构造 sys.stderr 替代对象，在关闭 write_fd 前
             self._original_stderr = sys.stderr
-            sys.stderr = os.fdopen(write_fd, "w", encoding=self._encoding, errors="replace", closefd=True)  # type: ignore[assignment]
+            sys.stderr = os.fdopen(write_fd, "w", encoding=self._encoding, errors="replace", closefd=True)
             self._read_fd = read_fd
             self._thread = threading.Thread(
                 target=self._drain, name="we0-stderr-redirect", daemon=True

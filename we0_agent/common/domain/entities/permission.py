@@ -8,43 +8,44 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
-from we0_agent.common.constants.constants import Constants
-
 # ---------------------------------------------------------------------------
 # 权限名称 — 所有合法的 permission 值
 # ---------------------------------------------------------------------------
 
 PermissionName = Literal[
     # --- 工具级权限 ---
-    Constants.PermissionNames.READ,               # 读取文件
-    Constants.PermissionNames.WRITE,              # 写入文件（Write）
-    Constants.PermissionNames.EDIT,               # 编辑文件（Edit）
-    Constants.PermissionNames.BASH,               # 执行 shell 命令
-    Constants.PermissionNames.GLOB,               # 文件模式匹配
-    Constants.PermissionNames.GREP,               # 搜索文件内容
-    Constants.PermissionNames.LSP,                # 语言服务协议
-    Constants.PermissionNames.SKILL,              # 技能工具
-    Constants.PermissionNames.AGENT,              # 子 agent 工具
-    Constants.PermissionNames.TASK,               # 任务管理工具 (TaskCreate/TaskGet/TaskUpdate/TaskList)
-    Constants.PermissionNames.TASK_OUTPUT,        # 查询后台任务输出 (TaskOutput)
-    Constants.PermissionNames.TASK_STOP,          # 停止后台任务 (TaskStop)
-    Constants.PermissionNames.TODO_WRITE,         # 写入 todo
-    Constants.PermissionNames.TODO_READ,          # 读取 todo
-    Constants.PermissionNames.QUESTION,           # 提问工具
-    Constants.PermissionNames.CRON,               # 定时任务工具
-    Constants.PermissionNames.WEB_FETCH,          # 网页获取
-    Constants.PermissionNames.WEB_SEARCH,         # 网页搜索
-    # --- 行为级权限 ---
-    Constants.PermissionNames.EXTERNAL_DIRECTORY,  # 访问工作目录外的文件
-    Constants.PermissionNames.DOOM_LOOP,           # 死循环检测
-    Constants.PermissionNames.PLAN_ENTER,          # 进入 plan 模式
-    Constants.PermissionNames.PLAN_EXIT,           # 退出 plan 模式
-    Constants.PermissionNames.WORKTREE,            # 进入 worktree
-    Constants.PermissionNames.TOOL_SEARCH,         # 工具搜索
-    # --- 通配符 ---
-    Constants.PermissionNames.ALL,                 # 匹配所有权限
+    "read",  # Constants.PermissionNames.READ
+    "write",  # Constants.PermissionNames.WRITE
+    "edit",  # Constants.PermissionNames.EDIT
+    "bash",  # Constants.PermissionNames.BASH
+    "glob",  # Constants.PermissionNames.GLOB
+    "grep",  # Constants.PermissionNames.GREP
+    "lsp",  # Constants.PermissionNames.LSP
+    "skill",  # Constants.PermissionNames.SKILL
+    "agent",  # Constants.PermissionNames.AGENT
+    "task",  # Constants.PermissionNames.TASK
+    "task_output",  # Constants.PermissionNames.TASK_OUTPUT
+    "task_stop",  # Constants.PermissionNames.TASK_STOP
+    "todowrite",  # Constants.PermissionNames.TODO_WRITE
+    "todoread",  # Constants.PermissionNames.TODO_READ
+    "question",  # Constants.PermissionNames.QUESTION
+    "cron",  # Constants.PermissionNames.CRON
+    "web_fetch",  # Constants.PermissionNames.WEB_FETCH
+    "web_search",  # Constants.PermissionNames.WEB_SEARCH
+    "team",  # Constants.PermissionNames.TEAM
+    "send_message",  # Constants.PermissionNames.SEND_MESSAGE
+        # --- 行为级权限 ---
+    "external_directory",  # Constants.PermissionNames.EXTERNAL_DIRECTORY
+    "doom_loop",  # Constants.PermissionNames.DOOM_LOOP
+    "plan_enter",  # Constants.PermissionNames.PLAN_ENTER
+    "plan_exit",  # Constants.PermissionNames.PLAN_EXIT
+    "worktree",  # Constants.PermissionNames.WORKTREE
+    "tool_search",  # Constants.PermissionNames.TOOL_SEARCH
+    "recall",  # Constants.PermissionNames.RECALL
+    "operate_memory",  # Constants.PermissionNames.OPERATE_MEMORY
+        # --- 通配符 ---
+    "*",  # Constants.PermissionNames.ALL
 ]
-
 
 # ---------------------------------------------------------------------------
 # 规则系统

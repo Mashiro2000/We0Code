@@ -11,19 +11,19 @@ from we0_agent.common.domain.entities.cron import CronTask
 
 RECURRING_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000  # 3 days
 
-JITTER_RECURRING_FRAC = 0.1        # up to 10% of interval
+JITTER_RECURRING_FRAC = 0.1  # up to 10% of interval
 JITTER_RECURRING_CAP_MS = 900_000  # max 15 min
-JITTER_ONESHOT_MAX_MS = 90_000     # max 90s early
+JITTER_ONESHOT_MAX_MS = 90_000  # max 90s early
 JITTER_ONESHOT_FLOOR_MS = 0
-JITTER_ONESHOT_MINUTE_MOD = 30     # only jitter on :00 or :30
+JITTER_ONESHOT_MINUTE_MOD = 30  # only jitter on :00 or :30
 
 # Cron field ranges
 _FIELD_RANGES = [
-    (0, 59),   # minute
-    (0, 23),   # hour
-    (1, 31),   # day of month
-    (1, 12),   # month
-    (0, 6),    # day of week
+    (0, 59),  # minute
+    (0, 23),  # hour
+    (1, 31),  # day of month
+    (1, 12),  # month
+    (0, 6),  # day of week
 ]
 
 _DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
@@ -234,7 +234,8 @@ class CronSession:
             return None
         if datetime.fromtimestamp(next_fire / 1000).minute % JITTER_ONESHOT_MINUTE_MOD != 0:
             return next_fire
-        early_shift = JITTER_ONESHOT_FLOOR_MS + CronSession.id_to_fraction(job_id) * (JITTER_ONESHOT_MAX_MS - JITTER_ONESHOT_FLOOR_MS)
+        early_shift = JITTER_ONESHOT_FLOOR_MS + CronSession.id_to_fraction(job_id) * (
+                    JITTER_ONESHOT_MAX_MS - JITTER_ONESHOT_FLOOR_MS)
         return max(next_fire - early_shift, created_at)
 
     @staticmethod

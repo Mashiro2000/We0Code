@@ -36,6 +36,55 @@ _engines: Dict[str, AsyncEngine] = {}
 _session_factories: Dict[str, async_sessionmaker] = {}
 
 
+class StorageSchemaMaintainer:
+    """Small, targeted schema self-healing for local development databases."""
+
+    _SESSION_COLUMN_DEFS: Dict[str, str] = {
+        "is_incognito": "INTEGER NOT NULL DEFAULT 0",
+    }
+
+    @classmethod
+    async def ensure(cls, conn) -> None:
+        await cls._ensure_columns(
+            conn,
+            table_name="session",
+            expected_columns=cls._SESSION_COLUMN_DEFS,
+        )
+
+    @classmethod
+    async def _ensure_columns(
+            cls,
+            conn,
+            *,
+            table_name: str,
+            expected_columns: Dict[str, str],
+    ) -> None:
+        existing_columns = await cls._column_names(conn, table_name)
+        if not existing_columns:
+            return
+
+        for column_name, column_ddl in expected_columns.items():
+            if column_name in existing_columns:
+                continue
+            await conn.exec_driver_sql(
+                f'ALTER TABLE "{table_name}" ADD COLUMN "{column_name}" {column_ddl}'
+            )
+            logger.info(
+                "database schema self-healed table={} added_column={}",
+                table_name,
+                column_name,
+            )
+
+    @staticmethod
+    async def _column_names(conn, table_name: str) -> set[str]:
+        result = await conn.exec_driver_sql(f'PRAGMA table_info("{table_name}")')
+        return {
+            str(row[1]).strip()
+            for row in result.fetchall()
+            if len(row) > 1 and str(row[1]).strip()
+        }
+
+
 def _get_engine(path: str) -> AsyncEngine:
     if path not in _engines:
         logger.info(f"opening database path={path!r}")
@@ -72,6 +121,7 @@ async def init() -> None:
         await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
         await conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
         await conn.run_sync(SQLModel.metadata.create_all)
+        await StorageSchemaMaintainer.ensure(conn)
     logger.info("database initialized")
 
 

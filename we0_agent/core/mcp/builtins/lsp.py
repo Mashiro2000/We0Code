@@ -3,6 +3,7 @@ from enum import Enum
 from pathlib import Path
 from textwrap import dedent
 from typing import Annotated
+from urllib.parse import unquote, urlparse
 
 import attrs
 from fastmcp import FastMCP
@@ -15,6 +16,7 @@ from pydantic import Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.lsp.client import path_to_uri
 from we0_agent.core.lsp.lsp import Lsp
+from we0_agent.core.mcp.builtins.utils.result_format import build_lsp_result
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
 
@@ -135,6 +137,73 @@ def convert_dict_coords(obj):
     return obj
 
 
+def _file_uri_to_path(uri: str) -> str | None:
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return None
+    parsed = urlparse(uri)
+    path = unquote(parsed.path or "")
+    if not path:
+        return None
+    if parsed.netloc:
+        return f"//{parsed.netloc}{path}"
+    return path
+
+
+def _lsp_location_from_dict(obj: dict) -> dict[str, int | str] | None:
+    uri = obj.get("uri") or obj.get("targetUri")
+    path = _file_uri_to_path(uri) if isinstance(uri, str) else None
+    if not path:
+        return None
+
+    range_obj = None
+    for key in ("range", "targetSelectionRange", "selectionRange"):
+        value = obj.get(key)
+        if isinstance(value, dict):
+            range_obj = value
+            break
+
+    line = None
+    if isinstance(range_obj, dict):
+        start = range_obj.get("start")
+        if isinstance(start, dict):
+            start_line = start.get("line")
+            if isinstance(start_line, int):
+                line = start_line
+
+    location: dict[str, int | str] = {"path": path}
+    if isinstance(line, int):
+        location["line"] = line
+    return location
+
+
+def extract_lsp_locations(value: object, *, limit: int = 5) -> list[dict[str, int | str]]:
+    locations: list[dict[str, int | str]] = []
+    seen: set[tuple[str, int | None]] = set()
+
+    def _visit(node: object) -> None:
+        if len(locations) >= limit:
+            return
+        if isinstance(node, dict):
+            if location := _lsp_location_from_dict(node):
+                key = (
+                    str(location["path"]),
+                    int(location["line"]) if isinstance(location.get("line"), int) else None,
+                )
+                if key not in seen:
+                    seen.add(key)
+                    locations.append(location)
+                    if len(locations) >= limit:
+                        return
+            for value in node.values():
+                _visit(value)
+        elif isinstance(node, list):
+            for item in node:
+                _visit(item)
+
+    _visit(value)
+    return locations
+
+
 @mcp.tool(name=Constants.ToolNames.LSP, description=description)
 async def lsp(
         ctx: ToolContext,
@@ -165,6 +234,9 @@ async def lsp(
     path_obj: Path | None = None
     file_path: str | None = None
     display: str | None = None
+    position: dict[str, int | str] | None = None
+    uri: str | None = None
+    query_text: str | None = None
     if path:
         if Path(path).is_absolute():
             path_obj = Path(path).resolve()
@@ -221,35 +293,36 @@ async def lsp(
     result = []
     match operation:
         case Operations.goToDefinition:
+            assert position is not None
             result = await Lsp.definition(position)
         case Operations.findReferences:
+            assert position is not None
             result = await Lsp.references(position)
         case Operations.hover:
+            assert position is not None
             result = await Lsp.hover(position)
         case Operations.documentSymbol:
+            assert uri is not None
             result = await Lsp.document_symbol(uri)
         case Operations.workspaceSymbol:
+            assert query_text is not None
             result = await Lsp.workspace_symbol(query_text)
         case Operations.goToImplementation:
+            assert position is not None
             result = await Lsp.implementation(position)
         case Operations.prepareCallHierarchy:
+            assert position is not None
             result = await Lsp.prepare_call_hierarchy(position)
         case Operations.incomingCalls:
+            assert position is not None
             result = await Lsp.incoming_calls(position)
         case Operations.outgoingCalls:
+            assert position is not None
             result = await Lsp.outgoing_calls(position)
         case _:
             raise ToolError(f"Unknown operation: {operation}")
 
-    # Convert LSP objects (0-based) to 1-based dict
     result_1based = convert_lsp_to_1based(result)
-
-    # Log the result after conversion for debugging
-    print(f"\n{'=' * 60}")
-    print(f"LSP Result for {operation.value} (1-based):")
-    print(f"{'=' * 60}")
-    print(json.dumps(result_1based, indent=2, ensure_ascii=False))
-    print(f"{'=' * 60}\n")
 
     if len(result) == 0:
         output = f"No results found for {operation.value}"
@@ -257,18 +330,27 @@ async def lsp(
         output = json.dumps(result_1based, indent=2, ensure_ascii=False)
 
     display_prefix = query_text if operation == Operations.workspaceSymbol else display
+    assert display_prefix is not None
     location_prefix = (
         f"{display_prefix}:{line}:{character}"
         if operation in POSITION_OPERATIONS
         else display_prefix
     )
+    final_output, result_metadata = build_lsp_result(
+        operation=operation.value,
+        target=location_prefix,
+        body=output,
+        metadata={
+            **({"filepath": file_path} if file_path is not None else {}),
+            **({"line": line, "character": character} if operation in POSITION_OPERATIONS else {}),
+            **({"query": query_text} if operation == Operations.workspaceSymbol else {}),
+            **({"locations": extract_lsp_locations(result_1based)} if result_1based is not None else {}),
+            "result_count": len(result),
+        },
+    )
     return ToolResult(
-        content=[
-            TextContent(
-                type="text",
-                text=f"<lsp-result>\n{location_prefix}\n\n{output}\n</lsp-result>"
-            )
-        ]
+        content=[TextContent(type="text", text=final_output)],
+        structured_content=result_metadata,
     )
 
 
@@ -298,14 +380,19 @@ async def lsp_diagnostics(
         output = "\n".join(errors)
     else:
         output = "No errors found"
+    final_output, result_metadata = build_lsp_result(
+        operation="diagnostics",
+        target=display,
+        body=output,
+        metadata={
+            "filepath": file_path,
+            "result_count": len(diagnostic_infos),
+        },
+    )
 
     return ToolResult(
-        content=[
-            TextContent(
-                type="text",
-                text=f"<lsp-diagnostics>\n{display}\n\n{output}\n</lsp-diagnostics>"
-            )
-        ]
+        content=[TextContent(type="text", text=final_output)],
+        structured_content=result_metadata,
     )
 
 
@@ -349,12 +436,19 @@ async def lsp_hover(
         output = json.dumps(result_1based, indent=2, ensure_ascii=False)
     else:
         output = "No hover information available"
+    final_output, result_metadata = build_lsp_result(
+        operation="hover",
+        target=f"{display}:{line}:{character}",
+        body=output,
+        metadata={
+            "filepath": file_path,
+            "line": line,
+            "character": character,
+            "result_count": len(result),
+        },
+    )
 
     return ToolResult(
-        content=[
-            TextContent(
-                type="text",
-                text=f"<lsp-hover>\n{display}:{line}:{character}\n\n{output}\n</lsp-hover>"
-            )
-        ]
+        content=[TextContent(type="text", text=final_output)],
+        structured_content=result_metadata,
     )

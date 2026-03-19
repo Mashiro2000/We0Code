@@ -14,7 +14,9 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlmodel import col
 
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import (
     MessagePartDeltaPayload,
@@ -90,10 +92,10 @@ class Session:
         """Construct SessionInfo from database row."""
         summary: Optional[SessionSummary] = None
         if (
-            row.summary_additions is not None
-            or row.summary_deletions is not None
-            or row.summary_files is not None
-            or row.summary_diffs is not None
+                row.summary_additions is not None
+                or row.summary_deletions is not None
+                or row.summary_files is not None
+                or row.summary_diffs is not None
         ):
             diffs = _parse_json_blob(row.summary_diffs)
             summary = SessionSummary(
@@ -216,14 +218,14 @@ class Session:
         ))
 
     @staticmethod
-    async def parts(message_id: str) -> list[Part]:
+    async def parts(message_id: str) -> List[Part]:
         """Query all parts for a message ordered by id."""
-        rows: list[Part] = []
+        rows: List[Part] = []
         async for db in get_session():
             result = await db.execute(
                 select(PartRow)
-                .where(PartRow.message_id == message_id)
-                .order_by(PartRow.id)
+                .where(col(PartRow.message_id) == message_id)
+                .order_by(col(PartRow.id))
             )
             for row in result.scalars().all():
                 if part := _parse_part(row):
@@ -237,8 +239,8 @@ class Session:
         async for db in get_session():
             msg_rows = (await db.execute(
                 select(MessageRow)
-                .where(MessageRow.session_id == session_id)
-                .order_by(MessageRow.time_created, MessageRow.id)
+                .where(col(MessageRow.session_id) == session_id)
+                .order_by(col(MessageRow.time_created), col(MessageRow.id))
             )).scalars().all()
 
             for msg_row in msg_rows:
@@ -255,8 +257,8 @@ class Session:
 
                 part_rows = (await db.execute(
                     select(PartRow)
-                    .where(PartRow.message_id == msg_row.id)
-                    .order_by(PartRow.id)
+                    .where(col(PartRow.message_id) == msg_row.id)
+                    .order_by(col(PartRow.id))
                 )).scalars().all()
 
                 parts: List[Part] = [
@@ -272,14 +274,14 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(time_updated=now)
         )
         row: Optional[SessionRow] = None
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if row:
             await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
@@ -289,10 +291,27 @@ class Session:
         """Get session from database."""
         async for db in get_session():
             result = await db.execute(
-                select(SessionRow).where(SessionRow.id == session_id)
+                select(SessionRow).where(col(SessionRow.id) == session_id)
             )
             return result.scalars().first()
         return None
+
+    @staticmethod
+    async def list(directory: str | None = None) -> List[SessionInfo]:
+        """List sessions ordered by most recently updated."""
+        async for db in get_session():
+            stmt = select(SessionRow)
+            if directory is not None:
+                stmt = stmt.where(col(SessionRow.directory) == directory)
+            result = await db.execute(
+                stmt.order_by(
+                    col(SessionRow.time_updated).desc(),
+                    col(SessionRow.time_created).desc(),
+                    col(SessionRow.id).desc(),
+                )
+            )
+            return [Session.from_row(row) for row in result.scalars().all()]
+        return []
 
     @staticmethod
     def is_default_title(title: str) -> bool:
@@ -309,14 +328,14 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(title=title, time_updated=now)
         )
         row: Optional[SessionRow] = None
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if row:
             await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
@@ -337,37 +356,79 @@ class Session:
             except (TypeError, ValueError):
                 return 0.0
 
-        input_tokens = safe(usage.get("inputTokens") or usage.get("prompt_tokens", 0))
-        output_tokens = safe(usage.get("outputTokens") or usage.get("completion_tokens", 0))
-        reasoning_tokens = safe(usage.get("reasoningTokens") or usage.get("reasoning_tokens", 0))
-        cache_read = safe(usage.get("cachedInputTokens") or usage.get("cache_read_input_tokens", 0))
+        def first_present(*values: Any) -> Any:
+            for value in values:
+                if value is not None:
+                    return value
+            return None
+
+        def nested_value(data: Any, *path: str) -> Any:
+            current = data
+            for key in path:
+                if not isinstance(current, dict):
+                    return None
+                current = current.get(key)
+            return current
+
+        prompt_tokens = safe(first_present(
+            usage.get("inputTokens"),
+            usage.get("prompt_tokens"),
+            0,
+        ))
+        completion_tokens = safe(first_present(
+            usage.get("outputTokens"),
+            usage.get("completion_tokens"),
+            0,
+        ))
+        reasoning_tokens = safe(first_present(
+            usage.get("reasoningTokens"),
+            usage.get("reasoning_tokens"),
+            nested_value(usage, "completion_tokens_details", "reasoning_tokens"),
+            0,
+        ))
+        cache_read = safe(first_present(
+            usage.get("cachedInputTokens"),
+            usage.get("cache_read_input_tokens"),
+            nested_value(usage, "prompt_tokens_details", "cached_tokens"),
+            0,
+        ))
 
         anthropic_meta = metadata.get("anthropic", {}) or {}
         bedrock_meta = (metadata.get("bedrock", {}) or {}).get("usage", {}) or {}
         venice_meta = (metadata.get("venice", {}) or {}).get("usage", {}) or {}
-        cache_write = safe(
-            anthropic_meta.get("cacheCreationInputTokens")
-            or bedrock_meta.get("cacheWriteInputTokens")
-            or venice_meta.get("cacheCreationInputTokens")
-            or 0
-        )
+        cache_write = safe(first_present(
+            usage.get("cacheCreationInputTokens"),
+            usage.get("cache_creation_input_tokens"),
+            nested_value(usage, "prompt_tokens_details", "cache_creation_tokens"),
+            anthropic_meta.get("cacheCreationInputTokens"),
+            bedrock_meta.get("cacheWriteInputTokens"),
+            venice_meta.get("cacheCreationInputTokens"),
+            0,
+        ))
+        output_text_tokens = safe(first_present(
+            nested_value(usage, "completion_tokens_details", "text_tokens"),
+            max(completion_tokens - reasoning_tokens, 0),
+        ))
 
-        excludes_cached = bool(anthropic_meta or bedrock_meta)
+        has_split_cache = cache_read > 0 or cache_write > 0
         adjusted_input = safe(
-            input_tokens if excludes_cached
-            else input_tokens - cache_read - cache_write
+            max(prompt_tokens - cache_read - cache_write, 0)
+            if has_split_cache
+            else prompt_tokens
         )
 
-        is_anthropic_provider = bool(anthropic_meta) or bool(bedrock_meta)
-        if is_anthropic_provider:
-            total = adjusted_input + output_tokens + cache_read + cache_write
-        else:
-            total = safe(usage.get("totalTokens", 0))
+        total = safe(first_present(
+            usage.get("totalTokens"),
+            usage.get("total_tokens"),
+            None,
+        ))
+        if total <= 0:
+            total = adjusted_input + output_text_tokens + reasoning_tokens + cache_read + cache_write
 
         tokens = Tokens(
             total=int(total),
             input=int(adjusted_input),
-            output=int(output_tokens),
+            output=int(output_text_tokens),
             reasoning=int(reasoning_tokens),
         )
         tokens.cache.read = int(cache_read)
@@ -410,6 +471,30 @@ class Session:
         for mwp in reversed(msgs):
             if isinstance(mwp.info, UserMessage) and mwp.info.agent:
                 return mwp.info.agent
+        return None
+
+    @staticmethod
+    async def get_last_user_mode(session_id: str) -> AgentMode:
+        msgs = await Session.stream_messages(session_id)
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, UserMessage):
+                return getattr(mwp.info, "mode", AgentMode.TUI) or AgentMode.TUI
+        return AgentMode.TUI
+
+    @staticmethod
+    async def get_last_user_source(session_id: str) -> Optional[ChannelSource]:
+        msgs = await Session.stream_messages(session_id)
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, UserMessage):
+                return getattr(mwp.info, "source", None)
+        return None
+
+    @staticmethod
+    async def get_last_user_user_id(session_id: str) -> Optional[str]:
+        msgs = await Session.stream_messages(session_id)
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, UserMessage):
+                return getattr(mwp.info, "user_id", None)
         return None
 
     @staticmethod
@@ -469,14 +554,14 @@ class Session:
         perm_json = json.dumps([r.model_dump() for r in permission], ensure_ascii=False)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(permission=perm_json, time_updated=now)
         )
         row: Optional[SessionRow] = None
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if row:
             await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
@@ -490,12 +575,13 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(
                 summary_additions=summary.additions if summary else None,
                 summary_deletions=summary.deletions if summary else None,
                 summary_files=summary.files if summary else None,
-                summary_diffs=json.dumps(summary.diffs, ensure_ascii=False) if summary and summary.diffs is not None else None,
+                summary_diffs=json.dumps(summary.diffs,
+                                         ensure_ascii=False) if summary and summary.diffs is not None else None,
                 time_updated=now,
             )
         )
@@ -503,7 +589,7 @@ class Session:
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if not row:
             return None
@@ -521,13 +607,14 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(
                 revert=json.dumps(revert.model_dump(mode="json"), ensure_ascii=False) if revert else None,
                 summary_additions=summary.additions if summary else None,
                 summary_deletions=summary.deletions if summary else None,
                 summary_files=summary.files if summary else None,
-                summary_diffs=json.dumps(summary.diffs, ensure_ascii=False) if summary and summary.diffs is not None else None,
+                summary_diffs=json.dumps(summary.diffs,
+                                         ensure_ascii=False) if summary and summary.diffs is not None else None,
                 time_updated=now,
             )
         )
@@ -535,7 +622,7 @@ class Session:
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if not row:
             return None
@@ -549,7 +636,7 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(
                 revert=None,
                 time_updated=now,
@@ -559,7 +646,7 @@ class Session:
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if not row:
             return None
@@ -570,8 +657,8 @@ class Session:
     @staticmethod
     async def remove_message(session_id: str, message_id: str) -> None:
         """Remove message and its parts from session."""
-        delete_parts = sa_delete(PartRow).where(PartRow.message_id == message_id)
-        stmt = sa_delete(MessageRow).where(MessageRow.id == message_id)
+        delete_parts = sa_delete(PartRow).where(col(PartRow.message_id) == message_id)
+        stmt = sa_delete(MessageRow).where(col(MessageRow.id) == message_id)
         async for db in get_session():
             await db.execute(delete_parts)
             await db.execute(stmt)
@@ -584,7 +671,7 @@ class Session:
     @staticmethod
     async def remove_part(session_id: str, message_id: str, part_id: str) -> None:
         """Remove part from message."""
-        stmt = sa_delete(PartRow).where(PartRow.id == part_id)
+        stmt = sa_delete(PartRow).where(col(PartRow.id) == part_id)
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
@@ -600,14 +687,14 @@ class Session:
         now = int(_time.time() * 1000)
         stmt = (
             sa_update(SessionRow)
-            .where(SessionRow.id == session_id)
+            .where(col(SessionRow.id) == session_id)
             .values(directory=directory, time_updated=now)
         )
         row: Optional[SessionRow] = None
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
-            result = await db.execute(select(SessionRow).where(SessionRow.id == session_id))
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if row:
             await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
@@ -619,7 +706,7 @@ class Session:
         if not row:
             return
         info = Session.from_row(row)
-        stmt = sa_delete(SessionRow).where(SessionRow.id == session_id)
+        stmt = sa_delete(SessionRow).where(col(SessionRow.id) == session_id)
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()

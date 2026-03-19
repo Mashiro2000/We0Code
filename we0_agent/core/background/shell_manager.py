@@ -211,8 +211,11 @@ class ShellManager:
                 # 流式读取输出并写入文件
                 total_size = 0
                 limit_reached = False
+                stdout = shell.process.stdout
+                if stdout is None:
+                    raise RuntimeError("Shell stdout pipe is not available")
 
-                async for line in shell.process.stdout:
+                async for line in stdout:
                     text = line.decode('utf-8', errors='replace')
                     total_size += len(text)
 

@@ -1,7 +1,8 @@
 import asyncio
 import copy
 import json
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
 
 import litellm
 from loguru import logger
@@ -25,7 +26,7 @@ def _patch_litellm_tool_result_passthrough():
 
         _orig = _factory.convert_to_anthropic_tool_result
 
-        def _patched(message, force_base64=False):  # type: ignore[override]
+        def _patched(message: Any, force_base64: bool = False) -> Any:
             if not isinstance(message.get("content"), list):
                 return _orig(message, force_base64=force_base64)
 
@@ -44,7 +45,8 @@ def _patch_litellm_tool_result_passthrough():
                         text_block["cache_control"] = content["cache_control"]
                     anthropic_content_list.append(text_block)
                 elif ctype == "image_url":
-                    img = create_anthropic_image_param(content["image_url"], format=None, is_bedrock_invoke=force_base64)
+                    img = create_anthropic_image_param(content["image_url"], format=None,
+                                                       is_bedrock_invoke=force_base64)
                     img = add_cache_control_to_content(anthropic_content_element=img, original_content_element=content)
                     anthropic_content_list.append(img)
                 else:
@@ -52,14 +54,15 @@ def _patch_litellm_tool_result_passthrough():
                     anthropic_content_list.append(content)
 
             shell_msg = {**message, "content": ""}
-            result = _orig(shell_msg, force_base64=force_base64)
-            result["content"] = anthropic_content_list  # type: ignore[index]
+            result = _orig(cast(Any, shell_msg), force_base64=force_base64)
+            result["content"] = anthropic_content_list
             return result
 
-        _factory.convert_to_anthropic_tool_result = _patched
+        cast(Any, _factory).convert_to_anthropic_tool_result = _patched
         logger.debug("litellm tool_result passthrough patch applied")
     except Exception as e:
         logger.warning(f"litellm tool_result passthrough patch failed: {e}")
+
 
 _patch_litellm_tool_result_passthrough()
 
@@ -85,7 +88,7 @@ if TYPE_CHECKING:
 
 class LLMParams(BaseModel):
     """litellm.acompletion 所需的最小参数集"""
-    model: str                  # e.g. "openai/gpt-4o" or "anthropic/claude-sonnet-4-5-20250929"
+    model: str  # e.g. "openai/gpt-4o" or "anthropic/claude-sonnet-4-5-20250929"
     api_key: Optional[str] = None
     base_url: Optional[str] = None
     max_tokens: Optional[int] = None
@@ -101,20 +104,30 @@ def resolve_llm_params(model_card: ModelCard) -> LLMParams:
         base_url=provider_card.base_url or None,
         max_tokens=model_card.max_tokens,
     )
-class StreamInput(BaseModel):
+
+
+class LLMInput(BaseModel):
+    """Base input shared by streaming and non-streaming LLM calls."""
+
     provider_id: str
     model_id: str
     messages: List[Dict[str, Any]]
-    session_id: str
-    abort: asyncio.Event
-    agent: Optional[str] = None
-    # system: list of system prompt strings, prepended as role="system" messages
     system: Optional[List[str]] = None
-    tools: Optional[List[Dict[str, Any]]] = None
-    tool_choice: Optional[str] = None
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+
+class StreamInput(LLMInput):
+    """Input for streaming LLM calls (main agent loop)."""
+
+    session_id: str
+    abort: asyncio.Event
+    agent: Optional[str] = None
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[str] = None
     reasoning_effort: Optional[
         Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
     ] = None
@@ -124,7 +137,25 @@ class StreamInput(BaseModel):
     extra_body: Optional[Dict[str, Any]] = None
     cache_strategy: Literal["default", "off", "last_user_only"] = "default"
 
-    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+class CompletionInput(LLMInput):
+    """Input for non-streaming LLM calls (memory extraction, title gen, etc.)."""
+    session_id: str = "completion"
+    agent: Optional[str] = None
+    reasoning_effort: Optional[
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
+    ] = None
+    verbosity: Optional[Literal["low", "medium", "high"]] = None
+    thinking: Optional[Dict[str, Any]] = None
+    extra_headers: Optional[Dict[str, str]] = None
+    extra_body: Optional[Dict[str, Any]] = None
+    cache_strategy: Literal["default", "off", "last_user_only"] = "off"
+
+
+class CompletionOutput(BaseModel):
+    text: str = ""
+    usage: Optional[Dict[str, Any]] = None
+    provider_metadata: Optional[Any] = None
 
 
 # ---------------------------------------------------------------------------
@@ -135,13 +166,16 @@ class StreamInput(BaseModel):
 class EventStart(BaseModel):
     type: Literal["start"] = "start"
 
+
 class EventStartStep(BaseModel):
     type: Literal["start-step"] = "start-step"
+
 
 class EventReasoningStart(BaseModel):
     type: Literal["reasoning-start"] = "reasoning-start"
     id: str
     provider_metadata: Optional[Any] = None
+
 
 class EventReasoningDelta(BaseModel):
     type: Literal["reasoning-delta"] = "reasoning-delta"
@@ -149,15 +183,18 @@ class EventReasoningDelta(BaseModel):
     text: str
     provider_metadata: Optional[Any] = None
 
+
 class EventReasoningEnd(BaseModel):
     type: Literal["reasoning-end"] = "reasoning-end"
     id: str
     provider_metadata: Optional[Any] = None
 
+
 class EventTextStart(BaseModel):
     type: Literal["text-start"] = "text-start"
     id: str
     provider_metadata: Optional[Any] = None
+
 
 class EventTextDelta(BaseModel):
     type: Literal["text-delta"] = "text-delta"
@@ -165,10 +202,12 @@ class EventTextDelta(BaseModel):
     text: str
     provider_metadata: Optional[Any] = None
 
+
 class EventTextEnd(BaseModel):
     type: Literal["text-end"] = "text-end"
     id: str
     provider_metadata: Optional[Any] = None
+
 
 class EventToolInputStart(BaseModel):
     type: Literal["tool-input-start"] = "tool-input-start"
@@ -176,16 +215,19 @@ class EventToolInputStart(BaseModel):
     tool_name: str
     provider_metadata: Optional[Any] = None
 
+
 class EventToolInputDelta(BaseModel):
     type: Literal["tool-input-delta"] = "tool-input-delta"
     id: str
     delta: str
     provider_metadata: Optional[Any] = None
 
+
 class EventToolInputEnd(BaseModel):
     type: Literal["tool-input-end"] = "tool-input-end"
     id: str
     provider_metadata: Optional[Any] = None
+
 
 class EventToolCall(BaseModel):
     type: Literal["tool-call"] = "tool-call"
@@ -193,6 +235,7 @@ class EventToolCall(BaseModel):
     tool_name: str
     input: Dict[str, Any]
     provider_metadata: Optional[Any] = None
+
 
 class ToolOutput(BaseModel):
     """Tool execution output structure"""
@@ -209,6 +252,7 @@ class EventToolResult(BaseModel):
     input: Optional[Dict[str, Any]] = None
     output: ToolOutput
 
+
 class EventToolError(BaseModel):
     type: Literal["tool-error"] = "tool-error"
     tool_call_id: str
@@ -218,16 +262,19 @@ class EventToolError(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
+
 class EventFinishStep(BaseModel):
     type: Literal["finish-step"] = "finish-step"
     finish_reason: str
     usage: Optional[Dict[str, Any]] = None
     provider_metadata: Optional[Any] = None
 
+
 class EventFinish(BaseModel):
     type: Literal["finish"] = "finish"
     finish_reason: str
     total_usage: Optional[Dict[str, Any]] = None
+
 
 class EventError(BaseModel):
     type: Literal["error"] = "error"
@@ -265,103 +312,30 @@ async def stream(stream_input: StreamInput):
     """Yield raw litellm ModelResponseStream chunks."""
     logger.info(f"stream, session_id={stream_input.session_id}")
 
-    # System prompts as role="system" messages
-    system_msgs: List[Dict[str, Any]] = [
-        {"role": "system", "content": s}
-        for s in (stream_input.system or [])
-    ]
-    all_messages = system_msgs + stream_input.messages
-
-    # Message transformation: normalize content/tool ids and optionally inject prompt-cache markers.
-    all_messages = transform_message(
-        all_messages,
-        stream_input.provider_id,
-        stream_input.model_id,
-        stream_input.cache_strategy,
-    )
-
-    model_card = model_card_manager.find_model(stream_input.model_id, stream_input.provider_id)
-    llm_params = resolve_llm_params(model_card)
-
-    provider_family: Optional[str] = None
-    extra_headers: Dict[str, str] = dict(stream_input.extra_headers or {})
-    try:
-        provider = model_card_manager.get_active_provider(stream_input.provider_id)
-        provider_family = provider.family
-        if provider.family == "anthropic":
-            extra_headers.setdefault(
-                "anthropic-beta",
-                ",".join([
-                    "claude-code-20250219",
-                    "interleaved-thinking-2025-05-14",
-                    "prompt-caching-scope-2026-01-05",
-                    "advanced-tool-use-2025-11-20",
-                    "effort-2025-11-24",
-                ]),
-            )
-    except Exception as e:
-        logger.error(f"{type(e).__name__}: {e}")
-
-    llm_request = await PluginManager.trigger(
-        "llm.params",
-        LLMParamsHookInput(
-            session_id=stream_input.session_id,
-            provider_id=stream_input.provider_id,
-            provider_family=provider_family,
-            model_id=stream_input.model_id,
-            agent=stream_input.agent,
-            stream=stream_input,
-            messages=all_messages,
-        ),
-        LLMParamsHookOutput(
-            temperature=stream_input.temperature,
-            top_p=stream_input.top_p,
-            max_tokens=stream_input.max_tokens,
-            tools=copy.deepcopy(stream_input.tools),
-            tool_choice=stream_input.tool_choice,
-            reasoning_effort=stream_input.reasoning_effort,
-            verbosity=stream_input.verbosity,
-            thinking=copy.deepcopy(stream_input.thinking),
-            extra_body=copy.deepcopy(stream_input.extra_body or {}),
-        ),
-    )
-
-    llm_headers = await PluginManager.trigger(
-        "llm.headers",
-        LLMHeadersHookInput(
-            session_id=stream_input.session_id,
-            provider_id=stream_input.provider_id,
-            provider_family=provider_family,
-            model_id=stream_input.model_id,
-            agent=stream_input.agent,
-            stream=stream_input,
-            messages=all_messages,
-        ),
-        LLMHeadersHookOutput(headers=extra_headers),
-    )
+    prepared = await _prepare_call(stream_input)
 
     response = await litellm.acompletion(
-        model=llm_params.model,
-        api_key=llm_params.api_key,
-        base_url=llm_params.base_url,
-        messages=all_messages,
-        tools=llm_request.tools,
-        tool_choice=llm_request.tool_choice,
-        temperature=llm_request.temperature,
-        top_p=llm_request.top_p,
-        max_tokens=llm_request.max_tokens,
-        reasoning_effort=llm_request.reasoning_effort,
-        verbosity=llm_request.verbosity,
-        thinking=llm_request.thinking,
-        extra_headers=llm_headers.headers,
-        extra_body=llm_request.extra_body,
+        model=prepared.model,
+        api_key=prepared.api_key,
+        base_url=prepared.base_url,
+        messages=prepared.messages,
+        tools=prepared.tools,
+        tool_choice=prepared.tool_choice,
+        temperature=prepared.temperature,
+        top_p=prepared.top_p,
+        max_tokens=prepared.max_tokens,
+        reasoning_effort=prepared.reasoning_effort,
+        verbosity=prepared.verbosity,
+        thinking=cast(Any, prepared.thinking),
+        extra_headers=prepared.extra_headers,
+        extra_body=prepared.extra_body,
         stream=True,
         stream_options={"include_usage": True},
     )
 
     # Race with abort: abort_task created once (permanently ready after Event set),
     # each chunk creates new next_task to avoid duplicate abort coroutines
-    llm_aiter = response.__aiter__()  # type: ignore[union-attr]
+    llm_aiter = cast(AsyncIterator[Any], response).__aiter__()
     abort_task = asyncio.ensure_future(stream_input.abort.wait())
     try:
         while True:
@@ -420,6 +394,179 @@ def _extract_reasoning_signal(delta: Any) -> tuple[bool, str]:
     return saw_block, "".join(texts)
 
 
+class PreparedLLMCall(BaseModel):
+    model: str
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    messages: List[Dict[str, Any]]
+    temperature: Optional[float] = None
+    top_p: Optional[float] = None
+    max_tokens: Optional[int] = None
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[str] = None
+    reasoning_effort: Optional[
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
+    ] = None
+    verbosity: Optional[Literal["low", "medium", "high"]] = None
+    thinking: Optional[Dict[str, Any]] = None
+    extra_headers: Dict[str, str] = Field(default_factory=dict)
+    extra_body: Dict[str, Any] = Field(default_factory=dict)
+
+
+async def _prepare_call(
+        llm_input: Union[StreamInput, CompletionInput],
+) -> PreparedLLMCall:
+    system_msgs: List[Dict[str, Any]] = [
+        {"role": "system", "content": s}
+        for s in (llm_input.system or [])
+    ]
+    all_messages = system_msgs + llm_input.messages
+    all_messages = transform_message(
+        all_messages,
+        llm_input.provider_id,
+        llm_input.model_id,
+        getattr(llm_input, "cache_strategy", "default"),
+    )
+
+    model_card = model_card_manager.find_model(llm_input.model_id, llm_input.provider_id)
+    llm_params = resolve_llm_params(model_card)
+
+    provider_family: Optional[str] = None
+    extra_headers: Dict[str, str] = dict(getattr(llm_input, "extra_headers", None) or {})
+    try:
+        provider = model_card_manager.get_active_provider(llm_input.provider_id)
+        provider_family = provider.family
+        if provider.family == "anthropic":
+            extra_headers.setdefault(
+                "anthropic-beta",
+                ",".join([
+                    "claude-code-20250219",
+                    "interleaved-thinking-2025-05-14",
+                    "prompt-caching-scope-2026-01-05",
+                    "advanced-tool-use-2025-11-20",
+                    "effort-2025-11-24",
+                ]),
+            )
+    except Exception as e:
+        logger.error(f"{type(e).__name__}: {e}")
+
+    session_id = getattr(llm_input, "session_id", "completion")
+    agent = getattr(llm_input, "agent", None)
+
+    llm_request = await PluginManager.trigger(
+        "llm.params",
+        LLMParamsHookInput(
+            session_id=session_id,
+            provider_id=llm_input.provider_id,
+            provider_family=provider_family,
+            model_id=llm_input.model_id,
+            agent=agent,
+            stream=llm_input,
+            messages=all_messages,
+        ),
+        LLMParamsHookOutput(
+            temperature=llm_input.temperature,
+            top_p=llm_input.top_p,
+            max_tokens=llm_input.max_tokens,
+            tools=copy.deepcopy(getattr(llm_input, "tools", None)),
+            tool_choice=getattr(llm_input, "tool_choice", None),
+            reasoning_effort=getattr(llm_input, "reasoning_effort", None),
+            verbosity=getattr(llm_input, "verbosity", None),
+            thinking=copy.deepcopy(getattr(llm_input, "thinking", None)),
+            extra_body=copy.deepcopy(getattr(llm_input, "extra_body", None) or {}),
+        ),
+    )
+
+    llm_headers = await PluginManager.trigger(
+        "llm.headers",
+        LLMHeadersHookInput(
+            session_id=session_id,
+            provider_id=llm_input.provider_id,
+            provider_family=provider_family,
+            model_id=llm_input.model_id,
+            agent=agent,
+            stream=llm_input,
+            messages=all_messages,
+        ),
+        LLMHeadersHookOutput(headers=extra_headers),
+    )
+
+    return PreparedLLMCall(
+        model=llm_params.model,
+        api_key=llm_params.api_key,
+        base_url=llm_params.base_url,
+        messages=all_messages,
+        temperature=llm_request.temperature,
+        top_p=llm_request.top_p,
+        max_tokens=llm_request.max_tokens,
+        tools=llm_request.tools,
+        tool_choice=llm_request.tool_choice,
+        reasoning_effort=llm_request.reasoning_effort,
+        verbosity=llm_request.verbosity,
+        thinking=llm_request.thinking,
+        extra_headers=llm_headers.headers,
+        extra_body=llm_request.extra_body,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Non-streaming completion (for tool-model tasks: memory extraction, etc.)
+# ---------------------------------------------------------------------------
+
+async def completion_full(completion_input: CompletionInput) -> CompletionOutput:
+    """Non-streaming completion with usage/metadata preserved."""
+    prepared = await _prepare_call(completion_input)
+
+    response = await litellm.acompletion(
+        model=prepared.model,
+        api_key=prepared.api_key,
+        base_url=prepared.base_url,
+        messages=prepared.messages,
+        temperature=prepared.temperature,
+        top_p=prepared.top_p,
+        max_tokens=prepared.max_tokens,
+        reasoning_effort=prepared.reasoning_effort,
+        verbosity=prepared.verbosity,
+        thinking=cast(Any, prepared.thinking),
+        extra_headers=prepared.extra_headers,
+        extra_body=prepared.extra_body,
+        stream=False,
+    )
+
+    response_obj = cast(Any, response)
+    choice_message = response_obj.choices[0].message
+    content = choice_message.content or ""
+    if isinstance(content, list):
+        text_parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text")
+                if isinstance(text, str):
+                    text_parts.append(text)
+        content = "".join(text_parts)
+
+    response_usage = getattr(response, "usage", None)
+    usage = response_usage.model_dump() if response_usage is not None else None
+    provider_metadata = (
+            getattr(choice_message, "provider_specific_fields", None)
+            or getattr(response, "provider_specific_fields", None)
+    )
+    return CompletionOutput(
+        text=content,
+        usage=usage,
+        provider_metadata=provider_metadata,
+    )
+
+
+async def completion(completion_input: CompletionInput) -> str:
+    """Non-streaming completion — same provider routing as ``stream()``.
+
+    Returns the assistant's text content.
+    """
+    result = await completion_full(completion_input)
+    return result.text
+
+
 # ---------------------------------------------------------------------------
 # Semantic event stream
 # Translates raw litellm chunks → typed StreamEvent objects
@@ -457,16 +604,22 @@ async def full_stream(stream_input: StreamInput) -> AsyncGenerator[StreamEvent, 
     try:
         async for chunk in stream(stream_input):
             chunk: ModelResponseStream
-            choice: StreamingChoices = chunk.choices[0]
-            delta: Delta = choice.delta
-            chunk_finish_reason: Optional[str] = choice.finish_reason
-            provider_meta: Optional[Dict[str, Any]] = chunk.provider_specific_fields
-            chunk_id: str = chunk.id or ""
-
-            # usage: dynamically attached in ModelResponseStream.__init__, need getattr for safety
             chunk_usage = getattr(chunk, "usage", None)
             if chunk_usage is not None:
                 usage = chunk_usage.model_dump()
+
+            chunk_choices = getattr(chunk, "choices", None) or []
+            if not chunk_choices:
+                continue
+
+            choice: StreamingChoices = chunk_choices[0]
+            delta: Delta = choice.delta
+            chunk_finish_reason: Optional[str] = choice.finish_reason
+            provider_meta: Optional[Dict[str, Any]] = (
+                    getattr(delta, "provider_specific_fields", None)
+                    or getattr(chunk, "provider_specific_fields", None)
+            )
+            chunk_id: str = chunk.id or ""
 
             # --- reasoning ---
             # Delta uses SafeAttributeModel.__delattr__ to remove this field on providers without reasoning support
@@ -517,9 +670,15 @@ async def full_stream(stream_input: StreamInput) -> AsyncGenerator[StreamEvent, 
                             )
 
                     resolved_id = tc_id or index_to_id.get(tc_index)
+                    if resolved_id and tc_name:
+                        tool_names[resolved_id] = tc_name
                     if resolved_id and tc_args:
                         tool_raw[resolved_id] = tool_raw.get(resolved_id, "") + tc_args
-                        yield EventToolInputDelta(id=resolved_id, delta=tc_args)
+                        yield EventToolInputDelta(
+                            id=resolved_id,
+                            delta=tc_args,
+                            provider_metadata=provider_meta,
+                        )
 
             # --- finish ---
             if chunk_finish_reason:
@@ -538,10 +697,15 @@ async def full_stream(stream_input: StreamInput) -> AsyncGenerator[StreamEvent, 
                 # tool-input-end + tool-call (for each accumulated tool call)
                 if chunk_finish_reason == "tool_calls":
                     for call_id, raw_args in tool_raw.items():
-                        yield EventToolInputEnd(id=call_id)
-                        try:
-                            parsed = json.loads(raw_args) if raw_args else {}
-                        except json.JSONDecodeError:
+                        yield EventToolInputEnd(id=call_id, provider_metadata=provider_meta)
+                        if raw_args:
+                            try:
+                                parsed = json.loads(raw_args)
+                            except json.JSONDecodeError as e:
+                                raise ValueError(
+                                    f"Invalid streamed tool input for {tool_names.get(call_id) or call_id}: {raw_args}"
+                                ) from e
+                        else:
                             parsed = {}
                         yield EventToolCall(
                             tool_call_id=call_id,

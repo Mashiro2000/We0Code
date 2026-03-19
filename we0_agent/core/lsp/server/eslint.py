@@ -18,6 +18,7 @@ from we0_agent.core.lsp.utils.helper import nearest_root, bun_resolve
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.archive import Archive
 
+
 class ESLintServer:
     """
     ESLint LSP 服务器
@@ -127,7 +128,7 @@ class ESLintServer:
             # 如果目标目录已存在，先删除
             if await asyncio.to_thread(os.path.exists, final_path):
                 logger.info(f"removing old eslint installation: {final_path}")
-                await asyncio.to_thread(shutil.rmtree, final_path,False, None)  # type: ignore
+                await asyncio.to_thread(shutil.rmtree, final_path, False, None)
 
             await asyncio.to_thread(os.rename, extracted_path, final_path)
 

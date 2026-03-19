@@ -1,12 +1,16 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import inspect
+from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, cast
 
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
+from we0_agent.common.domain.entities.permission import Reply
 from we0_agent.core.agent.agent import Agent
+from we0_agent.core.heartbeat.service import HeartbeatService
 from we0_agent.core.im.config import IMRoutingConfig
+from we0_agent.core.im.current_chat_delivery import CurrentChatToolDelivery, collect_current_chat_tool_delivery
 from we0_agent.core.im.models import IMConversationRef, IMInboundMessage, IMRoute, IMRouteOverride
 from we0_agent.core.im.render import build_im_context_text, render_assistant_text
 from we0_agent.core.im.router import IMRouter
@@ -15,7 +19,7 @@ from we0_agent.core.project.bootstrap import instance_bootstrap
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.question.question import Question
-from we0_agent.core.session.helper.loop_helper import PromptInput
+from we0_agent.core.session.helper.loop_helper import PromptInput, PromptPartInput
 from we0_agent.core.session.message import FilePart, MessageModel, TextPart
 from we0_agent.core.session.prompt import SessionPrompt
 from we0_agent.core.session.session import Session
@@ -29,108 +33,124 @@ class BaseIMRuntime(ABC):
 
     @abstractmethod
     async def bind_conversation(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         """Bind one IM conversation to a project/session."""
 
     @abstractmethod
     async def start_new_session(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         """Create and bind a new session for an existing IM conversation."""
 
     @abstractmethod
     async def resolve_route(
-        self,
-        inbound: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            inbound: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         """Resolve one inbound IM message into a project/session route."""
 
     @abstractmethod
     async def run_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> str | None:
         """Run one prompt through the agent loop and return the final assistant text."""
 
     @abstractmethod
     async def enqueue_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> None:
         """Append one prompt to a running session without waiting for a direct reply."""
 
     @abstractmethod
     async def is_session_active(
-        self,
-        *,
-        project_dir: str,
-        session_id: str,
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
     ) -> bool:
         """Return whether one session is already running inside the target project."""
 
     @abstractmethod
+    async def cancel_session(
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
+    ) -> bool:
+        """Cancel one active session if it is currently running."""
+
+    @abstractmethod
     async def reply_question(
-        self,
-        request_id: str,
-        answers: list[list[str]],
-        project_dir: str,
+            self,
+            request_id: str,
+            answers: list[list[str]],
+            project_dir: str,
     ) -> None:
         """Continue one blocked question interaction."""
 
     @abstractmethod
     async def reply_permission(
-        self,
-        request_id: str,
-        reply: str,
-        note: str | None,
-        project_dir: str,
+            self,
+            request_id: str,
+            reply: Reply,
+            note: str | None,
+            project_dir: str,
     ) -> None:
         """Continue one blocked permission interaction."""
 
     @abstractmethod
     async def reject_question(
-        self,
-        request_id: str,
-        project_dir: str,
+            self,
+            request_id: str,
+            project_dir: str,
     ) -> None:
         """Reject one blocked question interaction."""
+
+    async def detect_current_chat_tool_delivery(
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
+    ) -> CurrentChatToolDelivery:
+        return CurrentChatToolDelivery()
 
 
 class We0AgentIMRuntime(BaseIMRuntime):
     """Default IM runtime bridge for we0_agent sessions."""
 
     def __init__(
-        self,
-        *,
-        router: IMRouter | None = None,
-        project_resolver=None,
-        routing: IMRoutingConfig | None = None,
+            self,
+            *,
+            router: IMRouter | None = None,
+            project_resolver=None,
+            routing: IMRoutingConfig | None = None,
     ) -> None:
         self._router = router or IMRouter(project_resolver=project_resolver, routing=routing)
 
     async def bind_conversation(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._router.bind(
             conversation=conversation,
@@ -140,11 +160,11 @@ class We0AgentIMRuntime(BaseIMRuntime):
         )
 
     async def start_new_session(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._router.start_new_session(
             conversation=conversation,
@@ -153,12 +173,12 @@ class We0AgentIMRuntime(BaseIMRuntime):
         )
 
     async def resolve_route(
-        self,
-        inbound: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            inbound: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._router.resolve(
             inbound,
@@ -168,12 +188,13 @@ class We0AgentIMRuntime(BaseIMRuntime):
         )
 
     async def run_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> str | None:
         async def _run() -> str | None:
             await storage_db.init()
+            HeartbeatService.get_or_create(project_dir=route.project_dir, session_id=route.session_id).start()
             prompt_input = await self._build_prompt_input(route, inbound)
             response = await SessionPrompt.prompt(prompt_input)
             if response is None:
@@ -183,34 +204,60 @@ class We0AgentIMRuntime(BaseIMRuntime):
 
         return await Instance.provide(route.project_dir, _run, init=instance_bootstrap)
 
+    async def detect_current_chat_tool_delivery(
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
+    ) -> CurrentChatToolDelivery:
+        async def _run() -> CurrentChatToolDelivery:
+            messages = await Session.stream_messages(route.session_id)
+            return collect_current_chat_tool_delivery(messages, inbound)
+
+        return await Instance.provide(route.project_dir, _run, init=instance_bootstrap)
+
     async def enqueue_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> None:
         async def _run() -> None:
             await storage_db.init()
+            HeartbeatService.get_or_create(project_dir=route.project_dir, session_id=route.session_id).start()
             prompt_input = await self._build_prompt_input(route, inbound)
             await SessionPrompt.prompt(prompt_input.model_copy(update={"no_reply": True}))
 
         await Instance.provide(route.project_dir, _run, init=instance_bootstrap)
 
     async def is_session_active(
-        self,
-        *,
-        project_dir: str,
-        session_id: str,
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
     ) -> bool:
         async def _run() -> bool:
             return SessionPrompt.is_active(session_id)
 
         return await Instance.provide(project_dir, _run, init=instance_bootstrap)
 
+    async def cancel_session(
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
+    ) -> bool:
+        async def _run() -> bool:
+            active = SessionPrompt.is_active(session_id)
+            if active:
+                SessionPrompt.cancel(session_id)
+            return active
+
+        return await Instance.provide(project_dir, _run, init=instance_bootstrap)
+
     async def reply_question(
-        self,
-        request_id: str,
-        answers: list[list[str]],
-        project_dir: str,
+            self,
+            request_id: str,
+            answers: list[list[str]],
+            project_dir: str,
     ) -> None:
         async def _run() -> None:
             await Question.reply(request_id, answers)
@@ -218,11 +265,11 @@ class We0AgentIMRuntime(BaseIMRuntime):
         await Instance.provide(project_dir, _run, init=instance_bootstrap)
 
     async def reply_permission(
-        self,
-        request_id: str,
-        reply: str,
-        note: str | None,
-        project_dir: str,
+            self,
+            request_id: str,
+            reply: Reply,
+            note: str | None,
+            project_dir: str,
     ) -> None:
         async def _run() -> None:
             await PermissionNext.reply(request_id, reply, note)
@@ -230,9 +277,9 @@ class We0AgentIMRuntime(BaseIMRuntime):
         await Instance.provide(project_dir, _run, init=instance_bootstrap)
 
     async def reject_question(
-        self,
-        request_id: str,
-        project_dir: str,
+            self,
+            request_id: str,
+            project_dir: str,
     ) -> None:
         async def _run() -> None:
             await Question.reject(request_id)
@@ -240,13 +287,13 @@ class We0AgentIMRuntime(BaseIMRuntime):
         await Instance.provide(project_dir, _run, init=instance_bootstrap)
 
     async def _build_prompt_input(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> PromptInput:
         model = await self._resolve_model(route.session_id)
         agent = await self._resolve_agent(route.session_id)
-        parts = [
+        parts: list[PromptPartInput] = [
             TextPart(
                 id="",
                 message_id="",
@@ -257,7 +304,14 @@ class We0AgentIMRuntime(BaseIMRuntime):
                     thread_id=inbound.conversation.thread_id,
                     sender_id=inbound.sender_id,
                     sender_name=inbound.sender_name,
+                    sender_username=str(inbound.metadata.get("telegram_sender_username") or "").strip() or None,
                     message_id=inbound.message_id,
+                    chat_type=str(inbound.metadata.get("telegram_chat_type") or "").strip() or None,
+                    mentions_bot=bool(inbound.metadata.get("telegram_mentions_bot")),
+                    reply_to_bot=bool(inbound.metadata.get("telegram_reply_to_bot")),
+                    command_name=str(inbound.metadata.get("telegram_command_name") or "").strip() or None,
+                    sticker_emoji=str(inbound.metadata.get("telegram_sticker_emoji") or "").strip() or None,
+                    attachment_count=len(inbound.attachments),
                 ),
                 synthetic=True,
             )
@@ -282,11 +336,20 @@ class We0AgentIMRuntime(BaseIMRuntime):
                 url=attachment.path if attachment.path.startswith("data:") else _to_file_url(attachment.path),
             ))
 
+        # Build userId for memory isolation: "telegram:123456"
+        user_id = None
+        if inbound.sender_id:
+            platform = inbound.conversation.platform or "telegram"
+            user_id = f"{platform}:{inbound.sender_id}"
+
         return PromptInput(
             session_id=route.session_id,
             model=model,
             agent=agent,
             parts=parts,
+            mode=AgentMode.IM,
+            source=self._resolve_channel_source(inbound),
+            user_id=user_id,
         )
 
     async def _resolve_model(self, session_id: str) -> MessageModel:
@@ -304,6 +367,23 @@ class We0AgentIMRuntime(BaseIMRuntime):
             return last_agent
         return await Agent.default_agent()
 
+    @staticmethod
+    def _resolve_channel_source(inbound: IMInboundMessage) -> ChannelSource:
+        platform = inbound.conversation.platform.lower()
+        chat_type = str(inbound.metadata.get("telegram_chat_type") or "").strip().lower()
+        is_group = chat_type in {"group", "supergroup"} or inbound.conversation.chat_id.startswith("-")
+        match platform:
+            case "telegram" if is_group:
+                return ChannelSource.TELEGRAM_GROUP
+            case "telegram":
+                return ChannelSource.TELEGRAM
+            case "discord":
+                return ChannelSource.DISCORD
+            case "feishu":
+                return ChannelSource.FEISHU
+            case _:
+                return ChannelSource.TELEGRAM
+
 
 def _to_file_url(path: str) -> str:
     return Path(path).resolve().as_uri()
@@ -313,13 +393,13 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
     """Runtime wrapper that applies fixed default route values."""
 
     def __init__(
-        self,
-        runtime: BaseIMRuntime,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
-        title: str | None = None,
-        resolver: RouteOverrideResolver | None = None,
+            self,
+            runtime: BaseIMRuntime,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
+            title: str | None = None,
+            resolver: RouteOverrideResolver | None = None,
     ) -> None:
         self._runtime = runtime
         self._project_dir = project_dir
@@ -328,12 +408,12 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
         self._resolver = resolver
 
     async def bind_conversation(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._runtime.bind_conversation(
             conversation,
@@ -343,11 +423,11 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
         )
 
     async def start_new_session(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._runtime.start_new_session(
             conversation,
@@ -356,12 +436,12 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
         )
 
     async def resolve_route(
-        self,
-        inbound: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            inbound: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         override = await self._resolve_override(inbound)
         return await self._runtime.resolve_route(
@@ -372,48 +452,56 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
         )
 
     async def run_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> str | None:
         return await self._runtime.run_prompt(route, inbound)
 
     async def enqueue_prompt(
-        self,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> None:
         await self._runtime.enqueue_prompt(route, inbound)
 
     async def is_session_active(
-        self,
-        *,
-        project_dir: str,
-        session_id: str,
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
     ) -> bool:
         return await self._runtime.is_session_active(project_dir=project_dir, session_id=session_id)
 
+    async def cancel_session(
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
+    ) -> bool:
+        return await self._runtime.cancel_session(project_dir=project_dir, session_id=session_id)
+
     async def reply_question(
-        self,
-        request_id: str,
-        answers: list[list[str]],
-        project_dir: str,
+            self,
+            request_id: str,
+            answers: list[list[str]],
+            project_dir: str,
     ) -> None:
         await self._runtime.reply_question(request_id, answers, project_dir)
 
     async def reply_permission(
-        self,
-        request_id: str,
-        reply: str,
-        note: str | None,
-        project_dir: str,
+            self,
+            request_id: str,
+            reply: Reply,
+            note: str | None,
+            project_dir: str,
     ) -> None:
         await self._runtime.reply_permission(request_id, reply, note, project_dir)
 
     async def reject_question(
-        self,
-        request_id: str,
-        project_dir: str,
+            self,
+            request_id: str,
+            project_dir: str,
     ) -> None:
         await self._runtime.reject_question(request_id, project_dir)
 
@@ -423,4 +511,4 @@ class DefaultRouteIMRuntime(BaseIMRuntime):
         result = self._resolver(inbound)
         if inspect.isawaitable(result):
             result = await result
-        return result
+        return cast(IMRouteOverride | None, result)

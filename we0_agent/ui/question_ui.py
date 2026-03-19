@@ -24,12 +24,13 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from rich.console import Group, RenderableType
-from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from we0_agent.common.domain.entities.question import QuestionAskedPayload
+from we0_agent.ui.console import render_markdown
 from we0_agent.ui.keyboard import KeyEvent, KeyInput
 
 TYPE_SOMETHING_PLACEHOLDER = "Type something."
@@ -266,9 +267,9 @@ class SelectionUI(ABC):
             self._review_error = None
 
         if (
-            not is_review
-            and self._is_type_something_option(focused_opt)
-            and isinstance(key, str)
+                not is_review
+                and self._is_type_something_option(focused_opt)
+                and isinstance(key, str)
         ):
             self._append_type_char(state, key)
             return True
@@ -280,7 +281,13 @@ class SelectionUI(ABC):
             if key == KeyEvent.SPACE:
                 self._append_type_char(state, " ")
                 return True
-            if key in (KeyEvent.NUM_1, KeyEvent.NUM_2, KeyEvent.NUM_3, KeyEvent.NUM_4, KeyEvent.NUM_5):
+            if isinstance(key, KeyEvent) and key in (
+                    KeyEvent.NUM_1,
+                    KeyEvent.NUM_2,
+                    KeyEvent.NUM_3,
+                    KeyEvent.NUM_4,
+                    KeyEvent.NUM_5,
+            ):
                 num_chars = {
                     KeyEvent.NUM_1: "1",
                     KeyEvent.NUM_2: "2",
@@ -356,7 +363,13 @@ class SelectionUI(ABC):
                     state.selected = [state.focused]
                     self._page += 1
 
-        elif key in (KeyEvent.NUM_1, KeyEvent.NUM_2, KeyEvent.NUM_3, KeyEvent.NUM_4, KeyEvent.NUM_5):
+        elif isinstance(key, KeyEvent) and key in (
+                KeyEvent.NUM_1,
+                KeyEvent.NUM_2,
+                KeyEvent.NUM_3,
+                KeyEvent.NUM_4,
+                KeyEvent.NUM_5,
+        ):
             _num_map = {
                 KeyEvent.NUM_1: 0,
                 KeyEvent.NUM_2: 1,
@@ -483,7 +496,7 @@ class SelectionUI(ABC):
         opt = state.options[state.focused]
         preview = opt.preview if isinstance(opt, TextOption) else None
         if preview:
-            body: RenderableType = Padding(Markdown(preview), (0, 0, 0, 0))
+            body = Padding(render_markdown(preview), (0, 0, 0, 0))
         else:
             body = Text("No preview for this option.", style="grey50")
         return Panel(
@@ -515,12 +528,12 @@ class SelectionUI(ABC):
         return t
 
     def _render_option(
-        self,
-        idx: int,
-        opt: Option,
-        focused: bool,
-        selected: bool,
-        multi_select: bool,
+            self,
+            idx: int,
+            opt: Option,
+            focused: bool,
+            selected: bool,
+            multi_select: bool,
     ) -> Text:
         cursor = "❯" if focused else " "
 
@@ -596,7 +609,7 @@ class SelectionUI(ABC):
 class QuestionSelectionUI(SelectionUI):
     """对接 Question.ask() / Question.reply() 的具体实现"""
 
-    def __init__(self, payload: "QuestionAskedPayload") -> None:  # noqa: F821
+    def __init__(self, payload: QuestionAskedPayload) -> None:
         super().__init__()
         self._payload = payload
 

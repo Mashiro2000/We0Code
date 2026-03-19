@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
-from typing import Dict, Callable
+from typing import Dict
 
 from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.core.plugins.types import Plugin
 
 
 class PluginConfigEntry(BaseModel):
@@ -21,7 +22,7 @@ class PluginConfigEntry(BaseModel):
             raise ValueError("module must use 'package.module:attribute' format")
         return value
 
-    def load(self) -> type[Callable]:
+    def load(self) -> Plugin:
         module_name, attr_name = self.module.split(":", 1)
         module = import_module(module_name)
         plugin = getattr(module, attr_name)

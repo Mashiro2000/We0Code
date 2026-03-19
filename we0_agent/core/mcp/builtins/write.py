@@ -12,6 +12,7 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.lsp.lsp import Lsp
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
+from we0_agent.core.mcp.builtins.utils.user_profile_guard import ensure_user_profile_write_allowed
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.filesystem import Filesystem
@@ -31,6 +32,7 @@ Usage:
 MAX_DIAGNOSTICS_PER_FILE = 20
 MAX_PROJECT_DIAGNOSTICS_FILES = 5
 
+
 class WriteInputSchema(BaseModel):
     filepath: str = Field(..., description="The absolute path to the file to write (must be absolute, not relative)")
     content: str = Field(..., description="The content to write to the file")
@@ -46,6 +48,8 @@ async def write(filepath: str, content: str, ctx: ToolContext):
     # 目标路径是目录的处理逻辑
     if file_path_obj.is_dir():
         raise ToolError(f"Path is a directory, not a file: {file_path_obj}")
+
+    await ensure_user_profile_write_allowed(ctx, file_path_obj)
 
     # 自动创建父目录
     parent_dir = file_path_obj.parent
@@ -68,7 +72,12 @@ async def write(filepath: str, content: str, ctx: ToolContext):
         permission=Constants.PermissionNames.WRITE,
         patterns=[display],
         always=["*"],
-        metadata={"filepath": file_path_obj.as_posix(), "diff": diff_text},
+        metadata={
+            "filepath": file_path_obj.as_posix(),
+            "diff": diff_text,
+            "old_text": old_content or None,
+            "new_text": content,
+        },
     )
     await ctx.tool_metadata(title=display)
 
@@ -95,7 +104,8 @@ async def write(filepath: str, content: str, ctx: ToolContext):
             continue
 
         limited = errors[:MAX_DIAGNOSTICS_PER_FILE]
-        suffix = f"\n... and {len(errors) - MAX_DIAGNOSTICS_PER_FILE} more" if len(errors) > MAX_DIAGNOSTICS_PER_FILE else ""
+        suffix = f"\n... and {len(errors) - MAX_DIAGNOSTICS_PER_FILE} more" if len(
+            errors) > MAX_DIAGNOSTICS_PER_FILE else ""
 
         if file == normalized_filepath:
             # 当前文件的错误
@@ -123,5 +133,11 @@ async def write(filepath: str, content: str, ctx: ToolContext):
                 text=diff_text,
                 annotations=Annotations(audience=["user"])
             )
-        ]
+        ],
+        structured_content={
+            "diff": diff_text,
+            "filepath": file_path_obj.as_posix(),
+            "old_text": old_content or None,
+            "new_text": content,
+        },
     )

@@ -193,6 +193,8 @@ class Filesystem:
                 )
                 # 转换为绝对路径
                 for match in matches:
+                    if not isinstance(match, str):
+                        continue
                     abs_path = os.path.join(current, match)
                     if os.path.isfile(abs_path):
                         result.append(abs_path)

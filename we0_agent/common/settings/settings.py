@@ -84,20 +84,20 @@ class SettingsStore:
         return settings_path
 
     @classmethod
-    def set_default_model_selection(
+    def set_default_chat_model_selection(
             cls,
             provider_id: str,
             model_id: str,
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
         settings = cls.current(project_root)
-        settings.model.default.provider_id = provider_id
-        settings.model.default.model_id = model_id
+        settings.chat.default.provider_id = provider_id
+        settings.chat.default.model_id = model_id
         cls.save(settings, project_root)
         return cls.current(project_root, refresh=True)
 
     @classmethod
-    def set_model_tier_selection(
+    def set_chat_model_tier_selection(
             cls,
             tier: str,
             provider_id: str,
@@ -109,20 +109,20 @@ class SettingsStore:
             raise ValueError(f"unsupported model tier: {tier!r}")
 
         settings = cls.current(project_root)
-        ref = getattr(settings.model.tiers, key)
+        ref = getattr(settings.chat.tiers, key)
         ref.provider_id = provider_id
         ref.model_id = model_id
         cls.save(settings, project_root)
         return cls.current(project_root, refresh=True)
 
     @classmethod
-    def set_model_reasoning_enabled(
+    def set_chat_reasoning_enabled(
             cls,
             enabled: bool,
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
         settings = cls.current(project_root)
-        settings.model.reasoning.enabled = bool(enabled)
+        settings.chat.reasoning.enabled = bool(enabled)
         cls.save(settings, project_root)
         return cls.current(project_root, refresh=True)
 
@@ -153,7 +153,7 @@ class SettingsStore:
         if isinstance(value, BaseModel):
             return {
                 key: cls._to_plain_data(getattr(value, key))
-                for key in cast(dict[str, Any], value.model_fields)
+                for key in cast(dict[str, Any], value.__class__.model_fields)
                 if getattr(value, key) is not None
             }
         if isinstance(value, dict):

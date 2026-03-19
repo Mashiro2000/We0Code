@@ -7,7 +7,7 @@ from fastmcp.mcp_config import MCPConfig, StdioMCPServer, RemoteMCPServer
 from fastmcp.utilities.types import FastMCPBaseModel
 from pydantic import BaseModel, Field, field_validator
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import Constants, ToolAccess, ToolAccessSource
 from we0_agent.common.settings.settings import SettingsStore
 
 
@@ -20,6 +20,18 @@ class ToolFilterConfig(BaseModel):
         default=None,
         description="Blocklist: exclude these tools (supports regex, prefix with 'regex:')",
     )
+
+
+class ToolAccessConfig(BaseModel):
+    sources: Optional[List[ToolAccessSource]] = Field(
+        default=None,
+        description="Allowlist of access sources (im/tui/acp). Omit to inherit default visibility; empty list denies all sources.",
+    )
+
+    def to_tool_access(self) -> ToolAccess:
+        return ToolAccess(
+            sources=None if self.sources is None else tuple(self.sources),
+        )
 
 
 class _EnhancedMCPServerMixin(FastMCPBaseModel):
@@ -36,6 +48,11 @@ class _EnhancedMCPServerMixin(FastMCPBaseModel):
     tool_filters: Optional[ToolFilterConfig] = Field(
         default=None,
         description="Tool filter configuration",
+    )
+
+    tool_access: Optional[Dict[str, ToolAccessConfig]] = Field(
+        default=None,
+        description="Per-tool access overrides keyed by tool name.",
     )
 
     lazy: bool | List[str] = Field(
@@ -67,7 +84,7 @@ class _EnhancedMCPServerMixin(FastMCPBaseModel):
     def to_standard_mcp_server(self):
         """转换为标准 MCP 服务器配置对象（移除增强字段）"""
         config = self.model_dump(
-            exclude={"enabled", "prefix", "tool_filters", "lazy"},
+            exclude={"enabled", "prefix", "tool_filters", "tool_access", "lazy"},
             exclude_none=True
         )
 
@@ -77,6 +94,14 @@ class _EnhancedMCPServerMixin(FastMCPBaseModel):
             return RemoteMCPServer.model_validate(config)
         else:
             raise TypeError(f"Unknown config type: {type(self).__name__}")
+
+    def access_for_tool(self, tool_name: str) -> ToolAccess | None:
+        if not self.tool_access:
+            return None
+        access = self.tool_access.get(tool_name)
+        if access is None:
+            return None
+        return access.to_tool_access()
 
 
 class EnhancedStdioMCPServer(_EnhancedMCPServerMixin, StdioMCPServer):
@@ -99,7 +124,8 @@ EnhancedMCPServerTypes = EnhancedStdioMCPServer | EnhancedRemoteMCPServer | Buil
 
 
 class EnhancedMCPConfig(MCPConfig):
-    mcpServers: Dict[str, EnhancedMCPServerTypes] = Field(default_factory=dict)
+    mcpServers: Dict[str, EnhancedMCPServerTypes] = Field(
+        default_factory=dict)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     def get_server(self, name: str) -> Optional[EnhancedMCPServerTypes]:
         return self.mcpServers.get(name)

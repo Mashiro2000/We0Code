@@ -1,21 +1,20 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, cast
 
-try:
-    from loguru import logger
-except ModuleNotFoundError:
-    logger = logging.getLogger(__name__)
+from loguru import logger
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import MessageUpdatedPayload
-from we0_agent.common.domain.entities.permission import PermissionAskedPayload
-from we0_agent.common.domain.entities.question import QuestionAskedPayload
+from we0_agent.common.domain.entities.permission import PermissionAskedPayload, PermissionName
+from we0_agent.common.domain.entities.question import QuestionAskedPayload, QuestionInfo
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.heartbeat.service import HeartbeatService
+from we0_agent.core.im.background_tasks import BackgroundTaskTracker
 from we0_agent.core.im.base import BaseIMChannel
 from we0_agent.core.im.config import IMRoutingConfig
 from we0_agent.core.im.models import (
@@ -30,6 +29,7 @@ from we0_agent.core.im.models import (
 from we0_agent.core.im.render import (
     build_permission_actions,
     build_question_actions,
+    extract_outbound_attachments,
     format_permission_prompt,
     format_question_prompt,
     parse_permission_reply,
@@ -39,9 +39,11 @@ from we0_agent.core.im.render import (
 )
 from we0_agent.core.im.runtime import BaseIMRuntime, We0AgentIMRuntime
 from we0_agent.core.im.telegram_commands import TelegramCommandProcessor
+from we0_agent.core.im.telegram_native import TelegramNativeExperience
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import AssistantMessage, TextPart
 from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.core.storage.group_log_storage import GroupLogStorage
 
 
 @dataclass(slots=True)
@@ -56,6 +58,54 @@ class _IMSessionTarget:
     restrict_to_requester: bool
 
 
+@dataclass(slots=True)
+class _IMGroupState:
+    project_dir: str
+    session_id: str
+    platform: str
+    chat_id: str
+    recent_messages: list[dict[str, Any]]
+    skipped_count: int = 0
+    last_message_at: float = 0.0
+    last_bot_reply_at: float = 0.0
+
+    def record_inbound(self, *, sender: str | None, text: str, now: float) -> None:
+        self.last_message_at = now
+        self.skipped_count += 1
+        self._append_message({
+            "from": sender or "?",
+            "text": text,
+            "isBot": False,
+        })
+
+    def record_bot_reply(self, *, text: str, now: float) -> None:
+        self.last_bot_reply_at = now
+        self.skipped_count = 0
+        self._append_message({
+            "from": "Alma",
+            "text": text,
+            "isBot": True,
+        })
+
+    def clear_skipped(self) -> None:
+        self.skipped_count = 0
+
+    def snapshot(self, *, now: float) -> dict[str, Any]:
+        return {
+            "chatId": self.chat_id,
+            "platform": self.platform,
+            "recentMessages": list(self.recent_messages),
+            "skippedCount": self.skipped_count,
+            "minutesSinceLastMessage": _minutes_since(now, self.last_message_at),
+            "minutesSinceLastBotReply": _minutes_since(now, self.last_bot_reply_at),
+        }
+
+    def _append_message(self, message: dict[str, Any]) -> None:
+        self.recent_messages.append(message)
+        if len(self.recent_messages) > 20:
+            del self.recent_messages[:-20]
+
+
 class IMService:
     """IM integration entrypoint for we0_agent.
 
@@ -64,20 +114,22 @@ class IMService:
     """
 
     def __init__(
-        self,
-        *,
-        runtime: BaseIMRuntime | None = None,
-        project_resolver=None,
-        routing: IMRoutingConfig | None = None,
-        telegram_commands: TelegramCommandProcessor | None = None,
+            self,
+            *,
+            runtime: BaseIMRuntime | None = None,
+            project_resolver=None,
+            routing: IMRoutingConfig | None = None,
+            telegram_commands: TelegramCommandProcessor | None = None,
     ) -> None:
         self._runtime = runtime or We0AgentIMRuntime(project_resolver=project_resolver)
         self._routing = routing or IMRoutingConfig()
         self._telegram_commands = telegram_commands or TelegramCommandProcessor()
+        self._telegram_native = TelegramNativeExperience()
         self._channels: Dict[str, BaseIMChannel] = {}
         self._pending: Dict[str, IMPendingQuestion | IMPendingPermission] = {}
         self._pending_timeouts: Dict[str, asyncio.Task[Any]] = {}
         self._session_targets: Dict[tuple[str, str], _IMSessionTarget] = {}
+        self._group_states: Dict[tuple[str, str], _IMGroupState] = {}
         self._active_runs: set[tuple[str, str]] = set()
         self._forwarded_assistant_messages: set[tuple[str, str]] = set()
         self._bus_unsubscribers: list[Callable[[], None]] = []
@@ -90,7 +142,7 @@ class IMService:
         channel.attach_service(self)
         set_commands = getattr(channel, "set_commands", None)
         if callable(set_commands):
-            set_commands(self._telegram_commands.specs())
+            set_commands(self._telegram_commands.menu_specs())
 
     def unregister(self, name: str) -> BaseIMChannel | None:
         channel = self._channels.pop(name, None)
@@ -126,16 +178,17 @@ class IMService:
         self._tasks.clear()
         self._pending.clear()
         self._session_targets.clear()
+        self._group_states.clear()
         self._active_runs.clear()
         self._forwarded_assistant_messages.clear()
 
     async def bind_conversation(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str,
-        session_id: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str,
+            session_id: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._runtime.bind_conversation(
             conversation=conversation,
@@ -145,11 +198,11 @@ class IMService:
         )
 
     async def resolve_route(
-        self,
-        message: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
+            self,
+            message: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
     ) -> IMRoute:
         return await self._runtime.resolve_route(
             message,
@@ -158,19 +211,19 @@ class IMService:
         )
 
     def remember_route_target(
-        self,
-        channel: BaseIMChannel,
-        route: IMRoute,
-        message: IMInboundMessage,
+            self,
+            channel: BaseIMChannel,
+            route: IMRoute,
+            message: IMInboundMessage,
     ) -> None:
         self._remember_session_target(channel, route, message)
 
     async def start_new_session(
-        self,
-        conversation: IMConversationRef,
-        *,
-        project_dir: str | None = None,
-        title: str | None = None,
+            self,
+            conversation: IMConversationRef,
+            *,
+            project_dir: str | None = None,
+            title: str | None = None,
     ) -> IMRoute:
         return await self._runtime.start_new_session(
             conversation=conversation,
@@ -178,15 +231,42 @@ class IMService:
             title=title,
         )
 
+    async def cancel_session(
+            self,
+            *,
+            project_dir: str,
+            session_id: str,
+    ) -> bool:
+        return await self._runtime.cancel_session(
+            project_dir=project_dir,
+            session_id=session_id,
+        )
+
+    def can_control_route(
+            self,
+            route: IMRoute,
+            message: IMInboundMessage,
+            *,
+            is_admin: bool,
+    ) -> bool:
+        if is_admin or not _is_group_message(message):
+            return True
+        target = self._session_targets.get(_session_key(route.project_dir, route.session_id))
+        if target is None:
+            return True
+        return target.requester_id == message.sender_id
+
     async def handle_inbound(
-        self,
-        channel: BaseIMChannel,
-        message: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
+            self,
+            channel: BaseIMChannel,
+            message: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
     ) -> IMHandleResult:
         self._ensure_bus_subscriptions()
+        if channel.name == "telegram":
+            await self._telegram_native.observe_inbound(message)
         command_result = await self._handle_telegram_command(
             channel,
             message,
@@ -213,10 +293,12 @@ class IMService:
             session_id=session_id,
         )
         self._remember_session_target(channel, route, message)
+        self._configure_heartbeat(channel, route)
+        await self._record_group_inbound(route, message)
         session_key = _session_key(route.project_dir, route.session_id)
         if session_key in self._active_runs or await self._runtime.is_session_active(
-            project_dir=route.project_dir,
-            session_id=route.session_id,
+                project_dir=route.project_dir,
+                session_id=route.session_id,
         ):
             await self._runtime.enqueue_prompt(route, message)
             return IMHandleResult(route=route, mode="message")
@@ -229,31 +311,51 @@ class IMService:
             self._active_runs.discard(session_key)
 
     async def _run_prompt(
-        self,
-        channel: BaseIMChannel,
-        route: IMRoute,
-        inbound: IMInboundMessage,
+            self,
+            channel: BaseIMChannel,
+            route: IMRoute,
+            inbound: IMInboundMessage,
     ) -> str | None:
         response_text = await self._runtime.run_prompt(route, inbound)
+        if channel.name == "telegram":
+            tool_delivery = await self._runtime.detect_current_chat_tool_delivery(route, inbound)
+            if tool_delivery.suppress_direct_reply:
+                if tool_delivery.group_log_text:
+                    await self._record_group_reply(route, inbound, tool_delivery.group_log_text)
+                return None
         if response_text:
+            response_text, attachments = extract_outbound_attachments(response_text)
+            visible_reply = response_text or (
+                f"[{len(attachments)} attachment(s)]" if attachments else ""
+            )
+            if visible_reply:
+                await self._record_group_reply(route, inbound, visible_reply)
+            metadata = {
+                "session_id": route.session_id,
+                "project_dir": route.project_dir,
+            }
+            if channel.name == "telegram":
+                metadata.update((await self._telegram_native.plan_reply(
+                    inbound=inbound,
+                    response_text=response_text,
+                )).metadata())
             await channel.send(IMOutboundMessage(
                 conversation=inbound.conversation,
                 text=response_text,
+                attachments=attachments,
                 reply_to_message_id=inbound.message_id,
-                metadata={
-                    "session_id": route.session_id,
-                    "project_dir": route.project_dir,
-                },
+                metadata=metadata,
             ))
+            return visible_reply or None
         return response_text
 
     async def _handle_telegram_command(
-        self,
-        channel: BaseIMChannel,
-        message: IMInboundMessage,
-        *,
-        project_dir: str | None,
-        session_id: str | None,
+            self,
+            channel: BaseIMChannel,
+            message: IMInboundMessage,
+            *,
+            project_dir: str | None,
+            session_id: str | None,
     ) -> IMHandleResult | None:
         result = await self._telegram_commands.handle(
             self,
@@ -279,10 +381,10 @@ class IMService:
         return IMHandleResult(route=result.route, mode="message", response_text=result.text)
 
     async def _handle_pending_reply(
-        self,
-        channel: BaseIMChannel,
-        message: IMInboundMessage,
-        pending: IMPendingQuestion | IMPendingPermission,
+            self,
+            channel: BaseIMChannel,
+            message: IMInboundMessage,
+            pending: IMPendingQuestion | IMPendingPermission,
     ) -> IMHandleResult:
         conversation_key = message.conversation.key()
         try:
@@ -321,21 +423,14 @@ class IMService:
             )
             return IMHandleResult(mode="permission_reply")
         except ValueError as exc:
-            prompt_payload = (
-                _pending_question_payload(pending)
-                if isinstance(pending, IMPendingQuestion)
-                else _pending_permission_payload(pending)
-            )
-            prompt = (
-                format_question_prompt(prompt_payload)
-                if isinstance(pending, IMPendingQuestion)
-                else format_permission_prompt(prompt_payload)
-            )
-            actions = (
-                build_question_actions(prompt_payload)
-                if isinstance(pending, IMPendingQuestion)
-                else build_permission_actions(prompt_payload)
-            )
+            if isinstance(pending, IMPendingQuestion):
+                prompt_payload = _pending_question_payload(pending)
+                prompt = format_question_prompt(prompt_payload)
+                actions = build_question_actions(prompt_payload)
+            else:
+                prompt_payload = _pending_permission_payload(pending)
+                prompt = format_permission_prompt(prompt_payload)
+                actions = build_permission_actions(prompt_payload)
             text = f"{exc}\n\n{prompt}"
             await channel.send(IMOutboundMessage(
                 conversation=message.conversation,
@@ -372,11 +467,14 @@ class IMService:
             return
         target = self._session_targets.get((project_dir, session_id))
         if target is None:
-            logger.debug("Skip IM bus dispatch without target project_dir={} session_id={}", project_dir, session_id)
+            logger.debug(
+                f"Skip IM bus dispatch without target project_dir={project_dir} "
+                f"session_id={session_id}"
+            )
             return
         channel = self.get_channel(target.channel_name)
         if channel is None:
-            logger.debug("Skip IM bus dispatch without channel {}", target.channel_name)
+            logger.debug(f"Skip IM bus dispatch without channel {target.channel_name}")
             return
         if msg.type == BusEvents.QuestionAsked.type:
             await self._on_question_asked(channel, target, msg.payload)
@@ -387,10 +485,10 @@ class IMService:
         await self._on_permission_asked(channel, target, msg.payload)
 
     async def _on_question_asked(
-        self,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
-        payload: QuestionAskedPayload,
+            self,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
+            payload: QuestionAskedPayload,
     ) -> None:
         if payload.session_id != target.session_id:
             return
@@ -413,10 +511,10 @@ class IMService:
         ))
 
     async def _on_permission_asked(
-        self,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
-        payload: PermissionAskedPayload,
+            self,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
+            payload: PermissionAskedPayload,
     ) -> None:
         if payload.session_id != target.session_id:
             return
@@ -443,10 +541,10 @@ class IMService:
         ))
 
     async def _on_message_updated(
-        self,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
-        payload: MessageUpdatedPayload,
+            self,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
+            payload: MessageUpdatedPayload,
     ) -> None:
         info = payload.info
         if not isinstance(info, AssistantMessage):
@@ -476,10 +574,10 @@ class IMService:
         ))
 
     def _remember_session_target(
-        self,
-        channel: BaseIMChannel,
-        route: IMRoute,
-        message: IMInboundMessage,
+            self,
+            channel: BaseIMChannel,
+            route: IMRoute,
+            message: IMInboundMessage,
     ) -> None:
         self._session_targets[_session_key(route.project_dir, route.session_id)] = _IMSessionTarget(
             project_dir=_normalize_project_dir(route.project_dir),
@@ -491,22 +589,109 @@ class IMService:
             requester_name=message.sender_name,
             restrict_to_requester=self._routing.restrict_group_interactions_to_requester and _is_group_message(message),
         )
+        if _is_group_message(message):
+            self._group_states.setdefault(
+                _session_key(route.project_dir, route.session_id),
+                _IMGroupState(
+                    project_dir=_normalize_project_dir(route.project_dir),
+                    session_id=route.session_id,
+                    platform=message.conversation.platform,
+                    chat_id=message.conversation.chat_id,
+                    recent_messages=[],
+                ),
+            )
+
+    def _configure_heartbeat(self, channel: BaseIMChannel, route: IMRoute) -> None:
+        heartbeat = HeartbeatService.get_or_create(project_dir=route.project_dir, session_id=route.session_id)
+        session_key = _session_key(route.project_dir, route.session_id)
+
+        heartbeat.set_get_group_status(lambda: self._heartbeat_group_status(session_key))
+        heartbeat.set_clear_group_skipped(
+            lambda chat_id: self._clear_group_skipped(session_key, chat_id)
+        )
+
+        if channel.name == "telegram":
+            heartbeat.set_send_to_telegram(
+                lambda chat_id, text: self._send_heartbeat_alert(channel, chat_id, text)
+            )
+
+    def _heartbeat_group_status(self, session_key: tuple[str, str]) -> list[dict[str, Any]]:
+        state = self._group_states.get(session_key)
+        if state is None:
+            return []
+        return [state.snapshot(now=time.time())]
+
+    def _clear_group_skipped(self, session_key: tuple[str, str], chat_id: str) -> None:
+        state = self._group_states.get(session_key)
+        if state is None or state.chat_id != str(chat_id):
+            return
+        state.clear_skipped()
+
+    async def _send_heartbeat_alert(
+            self,
+            channel: BaseIMChannel,
+            chat_id: str,
+            text: str,
+    ) -> None:
+        await channel.send(IMOutboundMessage(
+            conversation=IMConversationRef(platform="telegram", chat_id=str(chat_id)),
+            text=text,
+            metadata={"source": "heartbeat"},
+        ))
+
+    async def _record_group_inbound(self, route: IMRoute, message: IMInboundMessage) -> None:
+        if not self._should_track_group_message(message):
+            return
+        state = self._group_states.get(_session_key(route.project_dir, route.session_id))
+        if state is None:
+            return
+        state.record_inbound(
+            sender=message.sender_name or message.sender_id,
+            text=message.text.strip() or "[attachment]",
+            now=time.time(),
+        )
+        try:
+            await GroupLogStorage.record_inbound(message)
+        except Exception:
+            logger.opt(exception=True).warning(
+                "Failed to persist inbound Telegram group log for chat {}",
+                message.conversation.chat_id,
+            )
+
+    async def _record_group_reply(
+            self,
+            route: IMRoute,
+            message: IMInboundMessage,
+            response_text: str,
+    ) -> None:
+        if not _is_group_message(message):
+            return
+        state = self._group_states.get(_session_key(route.project_dir, route.session_id))
+        if state is None:
+            return
+        state.record_bot_reply(text=response_text.strip(), now=time.time())
+        try:
+            await GroupLogStorage.record_outbound(message.conversation, response_text)
+        except Exception:
+            logger.opt(exception=True).warning(
+                "Failed to persist outbound Telegram group log for chat {}",
+                message.conversation.chat_id,
+            )
+
+    @staticmethod
+    def _should_track_group_message(message: IMInboundMessage) -> bool:
+        if not _is_group_message(message):
+            return False
+        if _is_callback_query(message):
+            return False
+        return not bool(message.metadata.get("telegram_command_name"))
 
     def _spawn(self, coro) -> asyncio.Task[Any]:
-        task = asyncio.create_task(coro)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-        def _log_failure(done: asyncio.Task[Any]) -> None:
-            try:
-                error = done.exception()
-            except asyncio.CancelledError:
-                return
-            if error is not None:
-                logger.error("IM service background task failed: {}", error)
-
-        task.add_done_callback(_log_failure)
-        return task
+        return BackgroundTaskTracker.spawn(
+            coro,
+            tasks=self._tasks,
+            scope="IM service",
+        )
 
     async def _is_cron_reply(self, parent_message_id: str) -> bool:
         for part in await Session.parts(parent_message_id):
@@ -515,29 +700,29 @@ class IMService:
         return False
 
     def _set_pending(
-        self,
-        conversation_key: str,
-        pending: IMPendingQuestion | IMPendingPermission,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
+            self,
+            conversation_key: str,
+            pending: IMPendingQuestion | IMPendingPermission,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
     ) -> None:
         self._pending[conversation_key] = pending
         self._arm_pending_timeout(conversation_key, pending, channel, target)
 
     def _resolve_pending(
-        self,
-        conversation_key: str,
+            self,
+            conversation_key: str,
     ) -> IMPendingQuestion | IMPendingPermission | None:
         pending = self._pending.pop(conversation_key, None)
         self._cancel_pending_timeout(conversation_key)
         return pending
 
     def _arm_pending_timeout(
-        self,
-        conversation_key: str,
-        pending: IMPendingQuestion | IMPendingPermission,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
+            self,
+            conversation_key: str,
+            pending: IMPendingQuestion | IMPendingPermission,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
     ) -> None:
         self._cancel_pending_timeout(conversation_key)
         seconds = self._routing.pending_timeout_seconds
@@ -558,12 +743,12 @@ class IMService:
             task.cancel()
 
     async def _expire_pending_after_delay(
-        self,
-        conversation_key: str,
-        pending: IMPendingQuestion | IMPendingPermission,
-        channel: BaseIMChannel,
-        target: _IMSessionTarget,
-        seconds: float,
+            self,
+            conversation_key: str,
+            pending: IMPendingQuestion | IMPendingPermission,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
+            seconds: float,
     ) -> None:
         try:
             await asyncio.sleep(seconds)
@@ -598,15 +783,18 @@ def _pending_question_payload(pending: IMPendingQuestion) -> QuestionAskedPayloa
     return QuestionAskedPayload(
         id=pending.request_id,
         session_id=pending.session_id,
-        questions=pending.questions,
+        questions=[QuestionInfo.model_validate(question) for question in pending.questions],
     )
 
 
 def _pending_permission_payload(pending: IMPendingPermission) -> PermissionAskedPayload:
+    permission = Constants.ToolPermissionMap.canonical_permission_name(pending.permission)
+    if permission not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+        raise ValueError(f"invalid permission name: {pending.permission}")
     return PermissionAskedPayload(
         id=pending.request_id,
         session_id=pending.session_id,
-        permission=pending.permission,
+        permission=cast(PermissionName, permission),
         patterns=pending.patterns,
         metadata=pending.metadata,
         message=pending.message,
@@ -633,6 +821,12 @@ def _is_callback_query(message: IMInboundMessage) -> bool:
 
 def _expires_at(timeout_seconds: float) -> float:
     return time.time() + max(timeout_seconds, 0.0)
+
+
+def _minutes_since(now: float, timestamp: float) -> int | None:
+    if timestamp <= 0:
+        return None
+    return max(0, int((now - timestamp) / 60))
 
 
 def _display_requester_label(pending: IMPendingQuestion | IMPendingPermission) -> str:

@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
 from mcp.types import TextContent
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.mcp.mcp_manager import MCPServerManager
 
@@ -32,9 +32,18 @@ IMPORTANT rules — minimize context usage:
 - max_results is capped at 3. Never request more than you immediately need.""").strip()
 
 
-async def get_deferred_tools() -> Dict[str, str]:
-    all_tools = await MCPServerManager.get_tools()
-    lazy_names = MCPServerManager.get_lazy_tool_names(all_tools)
+async def get_deferred_tools(ctx: ToolContext | None = None) -> Dict[str, str]:
+    from we0_agent.core.session.tool_resolver import ToolResolver
+
+    session_id = ctx.tool_session_id if ctx is not None else None
+    mode = ctx.tool_mode if ctx is not None else AgentMode.TUI
+    source = ctx.tool_source if ctx is not None else None
+    all_tools = ToolResolver.filter_tools_for_mode(
+        await MCPServerManager.get_tools(session_id=session_id),
+        mode=mode,
+        source=source,
+    )
+    lazy_names = MCPServerManager.get_lazy_tool_names(all_tools, session_id=session_id)
     return {t.name: (t.description or "") for t in all_tools if t.name in lazy_names}
 
 
@@ -91,9 +100,11 @@ async def tool_search(
         always=["*"],
         metadata={"query": query},
     )
-    await ctx.tool_metadata(title=f"Tool search: {query}")
+    await ctx.tool_metadata(
+        title="ToolSearch" if ctx.tool_source == ChannelSource.ACP else f"Tool search: {query}"
+    )
 
-    deferred = await get_deferred_tools()
+    deferred = await get_deferred_tools(ctx)
     effective_max = min(max_results or DEFAULT_MAX_RESULTS, DEFAULT_MAX_RESULTS)
 
     select_match = re.match(r'^select:(.+)$', query, re.IGNORECASE)

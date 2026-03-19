@@ -174,7 +174,11 @@ class TaskSession:
                 success=True,
                 task_id=input_data.task_id,
                 updated_fields=updated_fields,
-                status_change=status_change
+                status_change=(
+                    {key: value for key, value in status_change.items()}
+                    if status_change is not None
+                    else None
+                ),
             )
 
         except Exception as e:

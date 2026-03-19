@@ -14,6 +14,7 @@ from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import path_exists, bun_resolve
 from we0_agent.core.project.instance import Instance
 
+
 class BashServer:
     """
     Bash LSP 服务器
@@ -41,6 +42,7 @@ class BashServer:
 
         Bash 服务器总是使用实例目录作为根目录
         """
+
         async def get_root(_file: str) -> str:
             """file 参数用于符合 RootFunction 签名，但 Bash 服务器不需要使用它"""
             return Instance.directory()

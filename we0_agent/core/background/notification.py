@@ -95,11 +95,11 @@ class NotificationManager(BaseSessionDispatcher[TaskNotification]):
 
     async def push_or_resume(
             self,
-            parent_session_id: str,
-            notification: TaskNotification,
+            session_id: str,
+            payload: TaskNotification,
     ) -> None:
         """Backward-compatible facade for existing call sites."""
-        await super().push_or_resume(parent_session_id, notification)
+        await super().push_or_resume(session_id, payload)
 
     @staticmethod
     async def inject_as_user_message(

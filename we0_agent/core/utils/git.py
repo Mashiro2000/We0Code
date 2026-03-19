@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict
 
 
 class GitResult(BaseModel):
-
     exit_code: int
     stdout: bytes
     stderr: bytes
@@ -18,9 +17,9 @@ class GitResult(BaseModel):
 
 
 async def git(
-    args: List[str],
-    cwd: str,
-    env: Dict[str, str] | None = None,
+        args: List[str],
+        cwd: str,
+        env: Dict[str, str] | None = None,
 ) -> GitResult:
     merged_env = {**os.environ, **env} if env else None
 

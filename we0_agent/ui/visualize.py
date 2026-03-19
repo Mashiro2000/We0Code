@@ -8,15 +8,13 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Coroutine, cast
 
 from loguru import logger
-from prompt_toolkit import PromptSession
-from prompt_toolkit.document import Document
-from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.formatted_text import FormattedText
 from rich.console import Group, RenderableType
 from rich.live import Live
-from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.panel import Panel
 from rich.segment import Segment, Segments
@@ -24,7 +22,6 @@ from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import Reply
-from we0_agent.ui.tool_labels import fallback_tool_label
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.session.message import (
@@ -33,25 +30,40 @@ from we0_agent.core.session.message import (
     ToolPart, ToolStateCompleted, ToolStateError, ToolStateRunning,
 )
 from we0_agent.core.session.prompt import SessionPrompt
+from we0_agent.core.session.session import Session
+from we0_agent.core.team.teammate_manager import teammate_manager
+from we0_agent.ui.activity_animation import scan_activity_rich_text
 from we0_agent.ui.activity_status import (
+    ACTIVITY_STATUS_INTERRUPT_HINT,
     ActivityStatus,
     activity_status_label,
+    activity_status_frame,
+    format_activity_status_head,
+    format_activity_status_suffix,
+    format_activity_status_text,
     resolve_activity_status,
+    task_aware_activity_status,
 )
-from we0_agent.ui.console import console
+from we0_agent.ui.btw_panel import BtwPanel
+from we0_agent.ui.console import console, render_markdown
+from we0_agent.ui.inline_completer import CompletionItem, InlineCompleter
 from we0_agent.ui.keyboard import KeyboardListener, KeyEvent, KeyInput
+from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.prompt import (
     PROMPT_SYMBOL,
+    _render_footer_box_row,
+    _right_align_status_line,
+    format_input_footer_status,
+    get_processing_snapshot,
     format_thinking_token_status,
     get_current_prompt_badge,
     get_current_prompt_hint_rich,
-    get_current_model_label,
     get_thinking_stream_enabled,
+    set_processing_paused,
+    set_processing_response_tokens,
     set_context_tokens,
     set_thinking_stream_enabled,
 )
-from we0_agent.ui.btw_panel import BtwPanel
-from we0_agent.ui.inline_completer import CompletionItem, InlineCompleter
 from we0_agent.ui.question_ui import (
     QuestionSelectionUI,
     TERMINAL_BLOCK_CURSOR,
@@ -59,6 +71,10 @@ from we0_agent.ui.question_ui import (
 from we0_agent.ui.tasks.live_preview import has_live_tool_preview, render_live_tool_preview
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
 from we0_agent.ui.tasks.session_summary_render import render_session_task_summary_rich
+from we0_agent.ui.team_panel import TeamPanel, TeamPanelSnapshot, TeamPanelStore
+from we0_agent.ui.tool_labels import fallback_tool_label
+
+_REASONING_LABEL = "Reasoning…"
 
 
 # ---------------------------------------------------------------------------
@@ -69,17 +85,32 @@ from we0_agent.ui.tasks.session_summary_render import render_session_task_summar
 def _extract_toolbar_tokens(tokens: Any) -> int:
     if tokens is None:
         return 0
-    total = getattr(tokens, "total", None)
-    if isinstance(total, (int, float)) and total > 0:
-        return int(total)
 
-    input_tokens = int(getattr(tokens, "input", 0) or 0)
-    output_tokens = int(getattr(tokens, "output", 0) or 0)
-    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
     cache = getattr(tokens, "cache", None)
     cache_read = int(getattr(cache, "read", 0) or 0) if cache is not None else 0
     cache_write = int(getattr(cache, "write", 0) or 0) if cache is not None else 0
-    return input_tokens + output_tokens + reasoning_tokens + cache_read + cache_write
+    input_tokens = int(getattr(tokens, "input", 0) or 0)
+    output_tokens = int(getattr(tokens, "output", 0) or 0)
+    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
+
+    total = getattr(tokens, "total", None)
+    if isinstance(total, (int, float)) and total > 0:
+        reduced = int(total) - cache_read
+        if reduced > 0:
+            return reduced
+        return int(total)
+    reduced = input_tokens + output_tokens + reasoning_tokens + cache_write
+    if reduced > 0:
+        return reduced
+    return 0
+
+
+def _extract_response_tokens(tokens: Any) -> int:
+    if tokens is None:
+        return 0
+    output_tokens = int(getattr(tokens, "output", 0) or 0)
+    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
+    return output_tokens + reasoning_tokens
 
 
 def _render_with_sticky_footer(
@@ -116,11 +147,15 @@ class _ContentBlock:
     def __init__(
             self,
             *,
+            message_id: str = "",
+            turn_key: str = "",
             is_think: bool = False,
             is_summary: bool = False,
             status_kind: ActivityStatus = "responding",
             started_at: float | None = None,
     ) -> None:
+        self.message_id = message_id
+        self.turn_key = turn_key or message_id
         self.is_think = is_think
         self.is_summary = is_summary
         self.status_kind = status_kind
@@ -128,89 +163,114 @@ class _ContentBlock:
         self.raw_text = ""
         self._started_at = time.monotonic() if started_at is None else started_at
         self._token_count = 0  # 近似值，step-finish 会用真实值覆盖
+        self._display_token_count = 0
 
     def set_token_count(self, count: int) -> None:
         """step-finish 事件触发，用真实 output token 数替换估算值"""
         if count > 0:
             self._token_count = count
+            self._display_token_count = max(self._display_token_count, count)
+
+    def set_display_token_count(self, count: int) -> None:
+        if count > 0:
+            self._display_token_count = count
 
     @staticmethod
-    def _scan_text_with_yellow(
-            text: str,
+    def _compose_scanned_status(
+            label: str,
+            elapsed: float,
             *,
-            speed: float = 18.0,
-            band: int = 2,
-            slope: int = 0,
+            token_direction: str | None = None,
+            token_count: int | None = None,
+            interrupt_hint: str | None = None,
+            frame: str | None = None,
     ) -> Text:
-        """Red base with a yellow moving scan band."""
-        lines = text.splitlines(keepends=True)
-        max_width = max((len(line.rstrip("\n")) for line in lines), default=0)
-        if max_width <= 0:
-            return Text(text, style="bold red")
-
-        phase = int(time.monotonic() * speed) % (max_width + band * 2 + 1)
-        center_base = phase - band
-
-        rendered = Text()
-        for line_idx, line in enumerate(lines):
-            has_newline = line.endswith("\n")
-            core = line[:-1] if has_newline else line
-            center = center_base + line_idx * slope
-            for col_idx, ch in enumerate(core):
-                dist = abs(col_idx - center)
-                if dist <= 0.5:
-                    style = "bold bright_yellow"
-                elif dist <= 1.5:
-                    style = "bold yellow"
-                elif dist <= band:
-                    style = "bold bright_red"
-                else:
-                    style = "bold red"
-                rendered.append(ch, style=style)
-            if has_newline:
-                rendered.append("\n")
-        return rendered
-
-    @staticmethod
-    def _compose_scanned_label_status(frame: str, label: str, elapsed: int) -> Text:
-        status = Text()
-        status.append(f"{frame} ", style="grey60")
-        status.append_text(_ContentBlock._scan_text_with_yellow(label, speed=20.0, band=2, slope=0))
-        status.append(f" ({elapsed}s)", style="grey60")
+        head = format_activity_status_head(
+            label,
+            frame=frame or activity_status_frame(),
+        )
+        suffix = format_activity_status_suffix(
+            elapsed,
+            token_direction=cast(Any, token_direction),
+            token_count=token_count,
+            interrupt_hint=interrupt_hint,
+        )
+        status = scan_activity_rich_text(
+            head,
+            speed=20.0,
+            band=2,
+            slope=0,
+        )
+        if suffix:
+            status.append(suffix)
         return status
 
-    def compose(self) -> RenderableType:
+    def _status_tokens(self) -> tuple[str | None, int | None]:
+        snapshot = get_processing_snapshot()
+        if snapshot.active and snapshot.response_tokens > 0:
+            return "output", snapshot.response_tokens
+        if snapshot.active and snapshot.request_tokens > 0:
+            return "input", snapshot.request_tokens
+        if self._display_token_count > 0:
+            return "output", self._display_token_count
+        return None, None
+
+    def compose(self, *, show_status: bool = True) -> RenderableType:
         """Live 运行中：优先显示已生成文本；无文本时显示 spinner。"""
         if self.done:
             return self.compose_final()
 
-        elapsed = int(time.monotonic() - self._started_at)
-        activity = resolve_activity_status(
-            "compacting" if self.is_summary else None,
-            "thinking" if self.is_think else None,
-            self.status_kind,
+        elapsed = max(time.monotonic() - self._started_at, 0)
+        label = _REASONING_LABEL if self.is_think else activity_status_label(
+            resolve_activity_status(
+                "compacting" if self.is_summary else None,
+                self.status_kind,
+            )
         )
-        label = activity_status_label(activity)
         frames = ("·", "✢", "✶", "✽", "✶", "✢", "·")
         frame = frames[int(time.monotonic() * 8) % len(frames)]
-        status_text = f"{frame} {label} ({elapsed}s)"
+        token_direction, token_count = self._status_tokens()
+        status_text = format_activity_status_text(
+            label,
+            elapsed,
+            token_direction=cast(Any, token_direction),
+            token_count=token_count,
+            frame=frame,
+        )
         status = Text(status_text, style="grey60")
         if label:
-            status = self._compose_scanned_label_status(frame, label, elapsed)
+            status = self._compose_scanned_status(
+                label,
+                elapsed,
+                token_direction=token_direction,
+                token_count=token_count,
+            )
 
         # Streaming: show partial text immediately instead of waiting for final render.
         if self.raw_text.strip():
             if self.is_think:
+                if not show_status:
+                    return Text("")
                 prefix = Text(f"∴ {label}", style="bold grey70")
                 body = Text(self.raw_text, style="grey58 italic")
-                return Group(prefix, body)
-            content = Markdown("⏺ " + self.raw_text)
+                return Group(prefix, body, status)
+            content = render_markdown(self.raw_text, prefix="⏺ ")
+            if not show_status:
+                return content
             return Group(content, status)
 
         if self.is_think:
+            if not show_status:
+                return Text("")
             prefix = Text(f"∴ {label}", style="bold grey70")
             return Group(prefix, status)
-        return self._scan_text_with_yellow(f" {status_text}", speed=16.0, band=2, slope=0)
+        if not show_status:
+            return Text("")
+        head, sep, suffix = f" {status_text}".partition(" (")
+        status = scan_activity_rich_text(head, speed=16.0, band=2, slope=0)
+        if sep:
+            status.append(f"{sep}{suffix}")
+        return status
 
     def compose_final(self) -> RenderableType:
         """完成后渲染 Markdown；think 块用淡色斜体。"""
@@ -219,20 +279,11 @@ class _ContentBlock:
 
         if self.is_think:
             # Plain Text styling is more reliable than Markdown style across terminals.
-            activity = resolve_activity_status(
-                "compacting" if self.is_summary else None,
-                "thinking" if self.is_think else None,
-                self.status_kind,
-            )
-            prefix = Text(f"∴ {activity_status_label(activity)}", style="bold grey70")
+            prefix = Text(f"∴ {_REASONING_LABEL}", style="bold grey70")
             content = Text(self.raw_text, style="grey58 italic")
             return Group(prefix, Padding(content, pad=(0, 0, 0, 0)))
         else:
-            # Add ⏺ symbol before markdown text
-            # 直接修改 markdown 文本,让 ⏺ 和内容在同一行
-            prefixed_text = "⏺ " + self.raw_text
-            md = Markdown(prefixed_text)
-            content = md
+            content = render_markdown(self.raw_text, prefix="⏺ ")
 
         return content
 
@@ -346,6 +397,7 @@ class _PermissionPanel:
             self.message = message
         self.selected = 0
         self._inputs: dict[int, str] = {0: "", 2: ""}
+        self._editing_input_idx: int | None = None
 
     def _target_label(self) -> str:
         filepath = self.metadata.get("filepath")
@@ -385,8 +437,8 @@ class _PermissionPanel:
 
     def _question_line(self) -> str:
         if self.permission in (
-            Constants.PermissionNames.EDIT,
-            Constants.PermissionNames.WRITE,
+                Constants.PermissionNames.EDIT,
+                Constants.PermissionNames.WRITE,
         ):
             return f"Do you want to make this edit to {self._target_label()}?"
         if self.permission == Constants.PermissionNames.READ:
@@ -395,6 +447,17 @@ class _PermissionPanel:
             return "Do you want to run this command?"
         joined_patterns = ", ".join(self.patterns) if self.patterns else "*"
         return f"Allow {self.permission} for {joined_patterns}?"
+
+    def _requester_line(self) -> str | None:
+        requesting_agent_name = self.metadata.get("requesting_agent_name")
+        if not isinstance(requesting_agent_name, str) or not requesting_agent_name.strip():
+            return None
+
+        requesting_agent_name = requesting_agent_name.strip()
+        team_name = self.metadata.get("team_name")
+        if isinstance(team_name, str) and team_name.strip():
+            return f'Teammate "{requesting_agent_name}" in team "{team_name.strip()}" is requesting permission.'
+        return f'Teammate "{requesting_agent_name}" is requesting permission.'
 
     def _option_labels(self) -> list[str]:
         scope = self._scope_label()
@@ -417,6 +480,8 @@ class _PermissionPanel:
 
     def _render_inline_input(self, idx: int, *, focused: bool) -> str:
         typed = self._option_input(idx)
+        if focused and self._editing_input_idx == idx:
+            return f"{typed}{TERMINAL_BLOCK_CURSOR}" if typed else TERMINAL_BLOCK_CURSOR
         if typed:
             return typed
         if focused:
@@ -425,6 +490,11 @@ class _PermissionPanel:
 
     def render(self) -> RenderableType:
         lines: list[RenderableType] = []
+
+        requester_line = self._requester_line()
+        if requester_line:
+            lines.append(Text(requester_line, style="bold medium_purple1"))
+            lines.append(Text(""))
 
         if self.message:
             lines.append(Text(self.message, style="bold deep_sky_blue1"))
@@ -450,12 +520,20 @@ class _PermissionPanel:
         lines.append(Text(""))
         lines.append(Text("Tab edit note for Yes/No · Enter confirm · ↑/↓ navigate · Esc cancel", style="dim"))
 
-        return Group(*lines)
+        return Panel(
+            Group(*lines),
+            border_style="grey35",
+            title="[cyan]Permission[/cyan]",
+            title_align="left",
+            padding=(0, 1),
+        )
 
     def move_up(self) -> None:
+        self._editing_input_idx = None
         self.selected = (self.selected - 1) % len(self.OPTIONS)
 
     def move_down(self) -> None:
+        self._editing_input_idx = None
         self.selected = (self.selected + 1) % len(self.OPTIONS)
 
     def selected_input(self) -> str:
@@ -465,6 +543,29 @@ class _PermissionPanel:
         if not self._supports_inline_input(self.selected):
             return
         self._inputs[self.selected] = value.rstrip("\r\n")
+
+    def begin_selected_input_edit(self) -> None:
+        if not self._supports_inline_input(self.selected):
+            self._editing_input_idx = None
+            return
+        self._editing_input_idx = self.selected
+
+    def end_selected_input_edit(self) -> None:
+        self._editing_input_idx = None
+
+    def is_editing_selected_input(self) -> bool:
+        return self._editing_input_idx == self.selected and self._supports_inline_input(self.selected)
+
+    def append_selected_input_text(self, text: str) -> None:
+        if not self.is_editing_selected_input():
+            return
+        self._inputs[self.selected] = self._inputs.get(self.selected, "") + text
+
+    def pop_selected_input_char(self) -> None:
+        if not self.is_editing_selected_input():
+            return
+        current = self._inputs.get(self.selected, "")
+        self._inputs[self.selected] = current[:-1]
 
     def _selected_message(self, idx: int) -> str | None:
         if not self._supports_inline_input(idx):
@@ -580,6 +681,12 @@ class LiveView:
             btw_handler: Callable[[str, "BtwPanel"], Coroutine[Any, Any, None]] | None = None,
             draft_provider: Callable[[], str] = lambda: "",
             draft_setter: Callable[[str], None] = lambda _text: None,
+            session_queue_user_message_cb: Callable[[str, str], Awaitable[None]] | None = None,
+            session_command_handler: Callable[[str, str], Awaitable[str | None]] | None = None,
+            session_btw_handler: Callable[[str, str, "BtwPanel"], Coroutine[Any, Any, None]] | None = None,
+            session_draft_provider: Callable[[str], str] | None = None,
+            session_draft_setter: Callable[[str, str], None] | None = None,
+            session_switch_cb: Callable[[str], Awaitable[None]] | None = None,
             task_summary_store: SessionTaskSummaryStore | None = None,
             idle_status: ActivityStatus | None = None,
             default_content_status: ActivityStatus = "responding",
@@ -594,10 +701,21 @@ class LiveView:
         self._queue_user_message_cb = queue_user_message_cb
         self._command_handler = command_handler
         self._btw_handler = btw_handler
+        self._session_queue_user_message_cb = session_queue_user_message_cb
+        self._session_command_handler = session_command_handler
+        self._session_btw_handler = session_btw_handler
+        self._session_draft_provider = session_draft_provider
+        self._session_draft_setter = session_draft_setter
+        self._session_switch_cb = session_switch_cb
+        self._draft_provider = draft_provider
         self._draft_setter = draft_setter
-        self._input_buffer: str = draft_provider() if interactive_keyboard else ""
+        self._input_buffer: str = self._load_draft_for_session(session_id) if interactive_keyboard else ""
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
         self._task_summary_snapshot = SessionTaskSummarySnapshot()
+        self._team_panel_store = TeamPanelStore()
+        self._team_panel_snapshot = TeamPanelSnapshot()
+        self._team_panel_selection_active = False
+        self._team_panel_selected_name: str | None = None
         self._queued_blocks: dict[str, str] = {}
         self._system_blocks: dict[str, str] = {}
 
@@ -613,6 +731,8 @@ class LiveView:
         self._summary_message_ids: set[str] = set()
         self._assistant_parent_ids: dict[str, str | None] = {}
         self._assistant_turn_started_at: dict[str, float] = {}
+        self._assistant_message_total_tokens: dict[str, int] = {}
+        self._assistant_message_response_tokens: dict[str, int] = {}
 
         self._permission_panel: _PermissionPanel | None = None
         self._permission_queue: deque[_PermissionPanel] = deque()
@@ -627,15 +747,18 @@ class LiveView:
         self._default_content_status = default_content_status
         self._show_thinking_footer = show_thinking_footer
         self._idle_started_at = time.monotonic()
+        self._input_frame = InputFrameRenderer()
 
         self._need_recompose = False
         self._pending_idle_exit = False
         self._text_prompt_open = False
         self._un_subs: list[Callable[[], None]] = []
         self._thinking_enabled = get_thinking_stream_enabled()
+        self._hydrating_history = False
         self._last_thinking_toggle = 0.0
         self._last_tool_preview_refresh_at = 0.0
         self._last_task_summary_refresh_at = 0.0
+        self._last_team_panel_refresh_at = 0.0
 
     def show_btw(self, question: str) -> BtwPanel:
         """
@@ -660,61 +783,108 @@ class LiveView:
     def _assistant_turn_start_for_message(self, message_id: str) -> float:
         return self._assistant_turn_start(self._assistant_parent_ids.get(message_id))
 
-    async def _prompt_text_input(
-            self,
-            live: Live,
-            listener: KeyboardListener,
-            *,
-            message: str,
-            default: str = "",
-            placeholder: str = "",
-    ) -> str | None:
-        session = PromptSession()
+    @staticmethod
+    def _assistant_turn_key(parent_id: str | None, message_id: str | None = None) -> str:
+        parent_key = (parent_id or "").strip()
+        if parent_key:
+            return parent_key
+        return (message_id or "").strip()
 
-        self._text_prompt_open = True
-        await listener.pause()
-        live.stop()
-        try:
-            with patch_stdout(raw=True):
-                return await session.prompt_async(
-                    message=message,
-                    default=Document(text=default, cursor_position=len(default)),
-                    placeholder=placeholder or None,
-                )
-        except (EOFError, KeyboardInterrupt):
-            return None
-        finally:
-            console.clear(home=True)
-            live.start(refresh=False)
-            live.update(self.compose(), refresh=True)
-            await listener.resume()
-            self._text_prompt_open = False
+    def _assistant_turn_key_for_message(self, message_id: str) -> str:
+        return self._assistant_turn_key(self._assistant_parent_ids.get(message_id), message_id)
 
-    async def _edit_permission_note(self, live: Live, listener: KeyboardListener) -> None:
-        panel = self._permission_panel
-        if panel is None or not panel.supports_selected_input():
-            return
-        text = await self._prompt_text_input(
-            live,
-            listener,
-            message="Note: ",
-            default=panel.selected_input(),
-            placeholder="Optional note",
+    def _sync_context_tokens(self) -> None:
+        set_context_tokens(sum(self._assistant_message_total_tokens.values()))
+
+    def _estimate_message_response_tokens(self, message_id: str) -> int:
+        return sum(
+            block._token_count
+            for block in self._content_blocks.values()
+            if block.message_id == message_id
         )
-        if text is None:
+
+    def _refresh_turn_response_tokens(self, message_id: str, *, publish: bool = True) -> None:
+        turn_key = self._assistant_turn_key_for_message(message_id)
+        if not turn_key:
             return
-        panel.set_selected_input(text)
-        self._need_recompose = True
+
+        message_ids = [
+            candidate_id
+            for candidate_id in self._assistant_message_ids
+            if self._assistant_turn_key_for_message(candidate_id) == turn_key
+        ]
+        total = 0
+        for candidate_id in message_ids:
+            total += self._assistant_message_response_tokens.get(
+                candidate_id,
+                self._estimate_message_response_tokens(candidate_id),
+            )
+
+        for block in self._content_blocks.values():
+            if block.turn_key == turn_key:
+                block.set_display_token_count(total)
+
+        if publish:
+            set_processing_response_tokens(total)
 
     def _sync_input_draft(self) -> None:
         if self._interactive_keyboard:
-            self._draft_setter(self._input_buffer)
+            self._store_draft_for_session(self._session_id, self._input_buffer)
 
     def _sync_question_input_from_panel(self) -> None:
         if self._question_panel is None or not self._question_panel.is_type_option_focused():
             self._question_input_buffer = ""
             return
         self._question_input_buffer = self._question_panel.focused_type_text()
+
+    def _sync_processing_pause_state(self) -> None:
+        set_processing_paused(self._question_panel is not None or self._permission_panel is not None)
+
+    @staticmethod
+    def _rich_style(style: str) -> str:
+        tokens: list[str] = []
+        for token in (style or "").split():
+            if token.startswith("fg:#"):
+                tokens.append(token.replace("fg:#", "#", 1))
+            elif token.startswith("bg:#"):
+                tokens.append(token.replace("bg:#", "on #", 1))
+            elif token == "noreverse":
+                continue
+            else:
+                tokens.append(token)
+        return " ".join(tokens)
+
+    @classmethod
+    def _formatted_text_to_rich_lines(cls, value: FormattedText) -> list[Text]:
+        lines: list[Text] = [Text()]
+        for style, fragment, *_ in value:
+            parts = str(fragment).split("\n")
+            for index, part in enumerate(parts):
+                if part:
+                    lines[-1].append(part, style=cls._rich_style(style))
+                if index != len(parts) - 1:
+                    lines.append(Text())
+        return lines
+
+    @classmethod
+    def _formatted_text_to_renderable(cls, value: FormattedText) -> RenderableType:
+        lines = cls._formatted_text_to_rich_lines(value)
+        if not lines:
+            return Text("")
+        if len(lines) == 1:
+            return lines[0]
+        return Group(*lines)
+
+    def _load_draft_for_session(self, session_id: str) -> str:
+        if self._session_draft_provider is not None:
+            return self._session_draft_provider(session_id)
+        return self._draft_provider()
+
+    def _store_draft_for_session(self, session_id: str, text: str) -> None:
+        if self._session_draft_setter is not None:
+            self._session_draft_setter(session_id, text)
+            return
+        self._draft_setter(text)
 
     def _set_input_buffer(self, text: str) -> None:
         self._input_buffer = text
@@ -756,6 +926,24 @@ class LiveView:
         if self._content_blocks:
             return next(reversed(self._content_blocks.values()))
         return None
+
+    def _build_content_block(
+            self,
+            *,
+            message_id: str,
+            is_think: bool,
+            is_summary: bool,
+            status_kind: ActivityStatus,
+            started_at: float | None = None,
+    ) -> _ContentBlock:
+        return _ContentBlock(
+            message_id=message_id,
+            turn_key=self._assistant_turn_key_for_message(message_id),
+            is_think=is_think,
+            is_summary=is_summary,
+            status_kind=status_kind,
+            started_at=started_at,
+        )
 
     # ── Bus 订阅 ──
 
@@ -836,11 +1024,20 @@ class LiveView:
             if info.tokens:
                 preview_tokens = _extract_toolbar_tokens(info.tokens)
                 if preview_tokens > 0:
-                    set_context_tokens(preview_tokens)
+                    self._assistant_message_total_tokens[info.id] = preview_tokens
+                    self._sync_context_tokens()
+                response_tokens = _extract_response_tokens(info.tokens)
+                if response_tokens > 0:
+                    self._assistant_message_response_tokens[info.id] = response_tokens
+                    self._refresh_turn_response_tokens(
+                        info.id,
+                        publish=info.finish is None and not self._hydrating_history,
+                    )
             if info.finish is None:
                 placeholder_id = f"__pending__{info.id}"
                 if placeholder_id not in self._content_blocks:
-                    self._content_blocks[placeholder_id] = _ContentBlock(
+                    self._content_blocks[placeholder_id] = self._build_content_block(
+                        message_id=info.id,
                         is_think=False,
                         is_summary=info.id in self._summary_message_ids,
                         status_kind=self._default_content_status,
@@ -868,18 +1065,21 @@ class LiveView:
                 placeholder_id = f"__pending__{message_id}"
                 if placeholder_id in self._content_blocks:
                     placeholder = self._content_blocks.pop(placeholder_id)
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=False,
                         is_summary=placeholder.is_summary,
                         status_kind=placeholder.status_kind,
                     )
                     cb._started_at = placeholder._started_at
+                    cb._display_token_count = placeholder._display_token_count
                     for i, (k, v) in enumerate(self._render_order):
                         if k == "content" and v == placeholder_id:
                             self._render_order[i] = ("content", part_id)
                             break
                 else:
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=False,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind=self._default_content_status,
@@ -893,8 +1093,13 @@ class LiveView:
                 if part.text:
                     cb2.raw_text = part.text
                     cb2._token_count = max(1, len(part.text) // 4)
+                    cb2.set_display_token_count(cb2._token_count)
                     cb2.done = True
                     self._active_content_id = None
+                    self._refresh_turn_response_tokens(
+                        message_id,
+                        publish=not self._hydrating_history,
+                    )
             self._need_recompose = True
 
         elif isinstance(part, ReasoningPart):
@@ -902,21 +1107,24 @@ class LiveView:
                 placeholder_id = f"__pending__{message_id}"
                 if placeholder_id in self._content_blocks:
                     placeholder = self._content_blocks.pop(placeholder_id)
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=True,
                         is_summary=placeholder.is_summary,
                         status_kind=placeholder.status_kind,
                     )
                     cb._started_at = placeholder._started_at
+                    cb._display_token_count = placeholder._display_token_count
                     for i, (k, v) in enumerate(self._render_order):
                         if k == "content" and v == placeholder_id:
                             self._render_order[i] = ("content", part_id)
                             break
                 else:
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=True,
                         is_summary=message_id in self._summary_message_ids,
-                        status_kind="thinking",
+                        status_kind="responding",
                         started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
@@ -927,8 +1135,13 @@ class LiveView:
                 if part.text:
                     cb2.raw_text = part.text
                     cb2._token_count = max(1, len(part.text) // 4)
+                    cb2.set_display_token_count(cb2._token_count)
                     cb2.done = True
                     self._active_content_id = None
+                    self._refresh_turn_response_tokens(
+                        message_id,
+                        publish=not self._hydrating_history,
+                    )
             self._need_recompose = True
 
         elif isinstance(part, ToolPart):
@@ -970,17 +1183,24 @@ class LiveView:
             self._need_recompose = True
 
         elif isinstance(part, StepFinishPart):
-            output_tokens = part.tokens.output if part.tokens else 0
+            response_tokens = _extract_response_tokens(part.tokens)
             block = self._active_block()
             if block is not None:
-                if output_tokens:
-                    block.set_token_count(output_tokens)
+                if response_tokens:
+                    block.set_token_count(response_tokens)
                 block.done = True
             self._active_content_id = None
             if part.tokens:
                 final_tokens = _extract_toolbar_tokens(part.tokens)
                 if final_tokens > 0:
-                    set_context_tokens(final_tokens)
+                    self._assistant_message_total_tokens[message_id] = final_tokens
+                    self._sync_context_tokens()
+                if response_tokens > 0:
+                    self._assistant_message_response_tokens[message_id] = response_tokens
+            self._refresh_turn_response_tokens(
+                message_id,
+                publish=not self._hydrating_history,
+            )
             self._need_recompose = True
 
     def _on_part_delta(self, msg: Any) -> None:
@@ -1004,18 +1224,21 @@ class LiveView:
                 placeholder_id = f"__pending__{message_id}"
                 if placeholder_id in self._content_blocks:
                     placeholder = self._content_blocks.pop(placeholder_id)
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=False,
                         is_summary=placeholder.is_summary,
                         status_kind=placeholder.status_kind,
                     )
                     cb._started_at = placeholder._started_at
+                    cb._display_token_count = placeholder._display_token_count
                     for i, (k, v) in enumerate(self._render_order):
                         if k == "content" and v == placeholder_id:
                             self._render_order[i] = ("content", part_id)
                             break
                 else:
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=False,
                         is_summary=message_id in self._summary_message_ids,
                         status_kind=self._default_content_status,
@@ -1028,6 +1251,11 @@ class LiveView:
             if block is not None:
                 block.raw_text += delta
                 block._token_count = max(block._token_count, len(block.raw_text) // 4)
+                block.set_display_token_count(block._token_count)
+            self._refresh_turn_response_tokens(
+                message_id,
+                publish=not self._hydrating_history,
+            )
             self._need_recompose = True
 
         elif field == "reasoning" and delta:
@@ -1035,21 +1263,24 @@ class LiveView:
                 placeholder_id = f"__pending__{message_id}"
                 if placeholder_id in self._content_blocks:
                     placeholder = self._content_blocks.pop(placeholder_id)
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=True,
                         is_summary=placeholder.is_summary,
                         status_kind=placeholder.status_kind,
                     )
                     cb._started_at = placeholder._started_at
+                    cb._display_token_count = placeholder._display_token_count
                     for i, (k, v) in enumerate(self._render_order):
                         if k == "content" and v == placeholder_id:
                             self._render_order[i] = ("content", part_id)
                             break
                 else:
-                    cb = _ContentBlock(
+                    cb = self._build_content_block(
+                        message_id=message_id,
                         is_think=True,
                         is_summary=message_id in self._summary_message_ids,
-                        status_kind="thinking",
+                        status_kind="responding",
                         started_at=self._assistant_turn_start_for_message(message_id),
                     )
                     self._render_order.append(("content", part_id))
@@ -1059,6 +1290,11 @@ class LiveView:
             if block is not None:
                 block.raw_text += delta
                 block._token_count = max(block._token_count, len(block.raw_text) // 4)
+                block.set_display_token_count(block._token_count)
+            self._refresh_turn_response_tokens(
+                message_id,
+                publish=not self._hydrating_history,
+            )
             self._need_recompose = True
 
     def _on_permission_asked(self, msg: Any) -> None:
@@ -1076,6 +1312,7 @@ class LiveView:
         self._permission_queue.append(panel)
         if self._permission_panel is None:
             self._show_next_permission()
+        self._sync_processing_pause_state()
 
     def _on_question_asked(self, msg: Any) -> None:
         # payload: QuestionAskedPayload
@@ -1089,6 +1326,7 @@ class LiveView:
         ui.setup()
         self._question_panel = ui
         self._sync_question_input_from_panel()
+        self._sync_processing_pause_state()
         self._need_recompose = True
 
     def _on_session_status(self, msg: Any) -> None:
@@ -1132,14 +1370,21 @@ class LiveView:
                 _append_block(self._tool_blocks[key].compose(), is_tool=True)
             elif kind == "content" and key in self._content_blocks and key not in seen_content:
                 block = self._content_blocks[key]
+                if self._interactive_keyboard and (not block.is_think or not block.done):
+                    seen_content.add(key)
+                    continue
                 if block.is_think and not self._thinking_enabled:
+                    seen_content.add(key)
                     continue
                 # btw 存在时跳过已完成的 content blocks
                 if suppress_done_content and block.done:
                     seen_content.add(key)
                     continue
                 seen_content.add(key)
-                _append_block(self._content_blocks[key].compose(), is_tool=False)
+                renderable = self._content_blocks[key].compose(show_status=True)
+                if isinstance(renderable, Text) and not renderable.plain:
+                    continue
+                _append_block(renderable, is_tool=False)
             elif kind == "queued" and key in self._queued_blocks and key not in seen_queued:
                 seen_queued.add(key)
                 _append_block(self._compose_queued_message(self._queued_blocks[key]), is_tool=False)
@@ -1149,9 +1394,16 @@ class LiveView:
 
         for part_id, block in self._content_blocks.items():
             if part_id not in seen_content:
+                if self._interactive_keyboard and (not block.is_think or not block.done):
+                    continue
+                if block.is_think and not self._thinking_enabled:
+                    continue
                 if suppress_done_content and block.done:
                     continue
-                _append_block(block.compose(), is_tool=False)
+                renderable = block.compose(show_status=True)
+                if isinstance(renderable, Text) and not renderable.plain:
+                    continue
+                _append_block(renderable, is_tool=False)
 
         for call_id, block in self._tool_blocks.items():
             if call_id not in seen_tools:
@@ -1216,35 +1468,130 @@ class LiveView:
 
         return result
 
-    def _compose_input_frame(self, *, active: bool = True) -> RenderableType:
-        """Render a fixed input frame placeholder while generation is running."""
-        width = max(console.width - 1, 1)
-        token_text = format_thinking_token_status()
-        badge_style, badge_text = get_current_prompt_badge()
-        border = "─"
-        gap = 2
-        bottom_border_width = max(width - gap - len(token_text), 1)
-        prompt_text = self._input_buffer
-        model_text = f"model: {get_current_model_label()}" if get_current_model_label() else ""
-        model_gap = 2 if model_text else 0
+    def _current_team_session_badge(self) -> tuple[str, str] | None:
+        if self._team_panel_snapshot.available:
+            badge = TeamPanel.active_session_badge(
+                self._team_panel_snapshot,
+                active_session_id=self._session_id,
+            )
+            if badge is not None:
+                return badge
 
-        top = Text(border * max(width - len(model_text) - model_gap, 1), style="grey35")
-        if model_text:
-            top.append(" " * model_gap)
-            top.append(model_text, style="bold #7dd3fc")
-        prompt = Text(f"{PROMPT_SYMBOL} ", style="bold white")
+        info = teammate_manager.get_by_session(self._session_id)
+        if info is None:
+            return None
+        return (
+            f"@{'main' if info.is_lead else info.agent_name}",
+            TeamPanel.identity_style(
+                info.agent_name,
+                color=info.color,
+                is_lead=info.is_lead,
+                bold=True,
+            ),
+        )
+
+    def _current_prompt_symbol_style(self) -> str:
+        badge = self._current_team_session_badge()
+        if badge is not None:
+            return self._rich_style(badge[1])
+        return "bold #ffffff"
+
+    def _input_frame_renderer(self) -> InputFrameRenderer:
+        badge = self._current_team_session_badge()
+        if badge is None:
+            return self._input_frame
+        accent_style = badge[1].replace("bold ", "")
+        return InputFrameRenderer(
+            border_style=accent_style,
+            left_style=self._input_frame._left_style,
+            right_style=accent_style,
+        )
+
+    def _should_render_team_panel(self) -> bool:
+        return (
+                self._interactive_keyboard
+                and self._question_panel is None
+                and self._permission_panel is None
+                and self._team_panel_snapshot.available
+                and self._team_panel_selection_active
+        )
+
+    def _render_team_panel(self) -> RenderableType:
+        if not self._should_render_team_panel():
+            return Text("")
+        return self._formatted_text_to_renderable(TeamPanel.render(
+            self._team_panel_snapshot,
+            width=max(console.width - 1, 1),
+            selection_active=self._team_panel_selection_active,
+            selected_agent_name=self._team_panel_selected_name,
+            active_session_id=self._session_id,
+        ))
+
+    def _render_team_compact_toolbar(self) -> FormattedText:
+        if (
+                not self._interactive_keyboard
+                or self._question_panel is not None
+                or self._permission_panel is not None
+                or not self._team_panel_snapshot.available
+                or self._team_panel_selection_active
+        ):
+            return FormattedText([])
+        return TeamPanel.render_compact_content(
+            self._team_panel_snapshot,
+            active_session_id=self._session_id,
+        )
+
+    def _compose_input_top_block(self, width: int) -> RenderableType:
+        team_panel = self._render_team_panel()
+        input_top = self._compose_default_input_top_line(width)
+        if isinstance(team_panel, Text) and not team_panel.plain:
+            return input_top
+        return Group(team_panel, input_top)
+
+    def _compose_default_input_top_line(self, width: int) -> RenderableType:
+        input_frame = self._input_frame_renderer()
+        badge = self._current_team_session_badge()
+        if badge is not None:
+            return self._formatted_text_to_renderable(input_frame.render_header_line(
+                width=width,
+                right_text=badge[0],
+                right_style=badge[1],
+            ))
+        return self._formatted_text_to_renderable(input_frame.render_top_border_formatted(width))
+
+    def _compose_input_bottom_toolbar(self, width: int) -> RenderableType:
+        input_frame = self._input_frame_renderer()
+        badge_style, badge_text = get_current_prompt_badge()
+        compact_team_toolbar = self._render_team_compact_toolbar()
+        parts: list[RenderableType] = [
+            self._formatted_text_to_renderable(input_frame.render_top_border_formatted(width))
+        ]
+        if compact_team_toolbar:
+            parts.append(self._formatted_text_to_renderable(_render_footer_box_row(
+                width=width,
+                right_text=format_input_footer_status(),
+                left_fragments=compact_team_toolbar,
+            )))
+        else:
+            footer_text = _right_align_status_line(format_input_footer_status(), width)
+            parts.append(Text(footer_text, style="grey50"))
+        if badge_text:
+            parts.append(Text(badge_text, style=self._rich_style(badge_style)))
+        return Group(*parts)
+
+    def _compose_input_frame(self, *, active: bool = True) -> RenderableType:
+        width = max(console.width - 1, 1)
+        prompt = Text(f"{PROMPT_SYMBOL} ", style=self._current_prompt_symbol_style())
         if self._interactive_keyboard:
-            if prompt_text:
-                prompt.append(prompt_text, style="white")
+            if self._input_buffer:
+                prompt.append(self._input_buffer, style="white")
             if active:
                 prompt.append(TERMINAL_BLOCK_CURSOR, style="grey50")
-        bottom = Text(border * bottom_border_width, style="grey35")
-        bottom.append(" " * gap)
-        bottom.append(token_text, style="grey50")
-        parts: list[RenderableType] = [top, prompt, bottom]
-        if badge_text:
-            parts.append(Text(badge_text, style=badge_style or ""))
-        return Group(*parts)
+        return Group(
+            self._compose_input_top_block(width),
+            prompt,
+            self._compose_input_bottom_toolbar(width),
+        )
 
     def _compose_waiting_hint(self) -> RenderableType:
         if self._question_panel is not None or self._permission_panel is not None:
@@ -1253,6 +1600,45 @@ class LiveView:
         if not text:
             return Text("")
         return Text(f"⎿  {text}", style=style or "grey50")
+
+    def _compose_processing_banner(self) -> RenderableType:
+        snapshot = get_processing_snapshot()
+        has_task_summary = self._interactive_keyboard and self._task_summary_snapshot.total_count > 0
+        has_incomplete_tasks = self._task_summary_snapshot.total_count > self._task_summary_snapshot.completed_count
+        if not snapshot.active:
+            if has_task_summary and has_incomplete_tasks:
+                status = scan_activity_rich_text(
+                    format_activity_status_head(
+                        "Working…",
+                        frame=activity_status_frame(),
+                    ),
+                )
+                status.append(" (tasks pending)")
+                return status
+            return Text("")
+        label = activity_status_label(
+            task_aware_activity_status(snapshot.status, has_task_summary=has_task_summary)
+        )
+        if not label:
+            return Text("")
+
+        elapsed = snapshot.elapsed
+        token_direction = None
+        token_count = None
+        if snapshot.response_tokens > 0:
+            token_direction = "output"
+            token_count = snapshot.response_tokens
+        elif snapshot.request_tokens > 0:
+            token_direction = "input"
+            token_count = snapshot.request_tokens
+
+        return _ContentBlock._compose_scanned_status(
+            label,
+            elapsed,
+            token_direction=token_direction,
+            token_count=token_count,
+            interrupt_hint=ACTIVITY_STATUS_INTERRUPT_HINT if self._interactive_keyboard else None,
+        )
 
     def _compose_task_summary(self) -> RenderableType:
         if not self._interactive_keyboard or self._task_summary_snapshot.total_count <= 0:
@@ -1266,24 +1652,48 @@ class LiveView:
         parts: list[RenderableType] = []
         summary = self._compose_task_summary()
         has_summary = not (isinstance(summary, Text) and not summary.plain)
+        status = self._compose_processing_banner()
+        has_status = not (isinstance(status, Text) and not status.plain)
+        hint = (
+            self._compose_waiting_hint()
+            if self._should_render_input_frame() and not has_summary
+            else Text("")
+        )
+        has_hint = not (isinstance(hint, Text) and not hint.plain)
+        if has_status or has_summary or has_hint:
+            parts.append(Text(""))
+        if has_status:
+            parts.append(status)
         if has_summary:
             parts.append(summary)
             parts.append(Text(""))
-
-        if self._should_render_input_frame():
-            hint = self._compose_waiting_hint() if not has_summary else Text("")
+        elif has_hint:
             parts.append(hint)
             parts.append(Text(""))
-            # btw 面板：在 tips 和输入框之间
+
+        if self._should_render_input_frame():
+            if not parts or not (isinstance(parts[-1], Text) and not parts[-1].plain):
+                parts.append(Text(""))
             if self._btw_panel is not None and self._btw_panel.is_visible:
-                parts.append(self._btw_panel.render())
-            # 输入框
-            parts.append(self._compose_input_frame(active=self._question_panel is None))
-            # inline 补全候选列表：输入框下方
-            if self._completer is not None:
-                completions = self._completer.render()
-                if completions is not None:
-                    parts.append(completions)
+                options = console.options.update(width=max(console.width - 1, 1), height=None)
+                reserved = Group(*parts) if parts else Text("")
+                reserved_height = len(
+                    console.render_lines(reserved, options=options, pad=False, new_lines=False)
+                )
+                panel_height = max(console.height - reserved_height, 4)
+                parts.append(self._btw_panel.render(max_height=panel_height))
+            else:
+                # 输入框
+                parts.append(
+                    self._compose_input_frame(
+                        active=self._question_panel is None and self._permission_panel is None
+                    )
+                )
+                # inline 补全候选列表：输入框下方
+                if self._completer is not None:
+                    completions = self._completer.render()
+                    if completions is not None:
+                        parts.append(completions)
         else:
             parts.append(self._thinking_footer())
         return Group(*parts)
@@ -1294,9 +1704,111 @@ class LiveView:
             return
         self._task_summary_snapshot = await self._task_summary_store.refresh(self._session_id)
 
-    def _should_render_input_frame(self) -> bool:
-        if self._permission_panel is not None:
+    async def _refresh_team_panel(self) -> None:
+        if not self._interactive_keyboard:
+            self._clear_team_panel()
+            return
+        self._team_panel_snapshot = await self._team_panel_store.refresh(self._session_id)
+        if not self._team_panel_snapshot.available:
+            self._clear_team_panel()
+            return
+        self._ensure_team_panel_selection()
+
+    def _clear_team_panel(self) -> None:
+        self._team_panel_snapshot = TeamPanelSnapshot()
+        self._team_panel_selection_active = False
+        self._team_panel_selected_name = None
+
+    def _ensure_team_panel_selection(self) -> None:
+        if not self._team_panel_snapshot.available:
+            self._team_panel_selected_name = None
+            return
+        selection_keys = TeamPanel.selection_keys(
+            self._team_panel_snapshot,
+            active_session_id=self._session_id,
+        )
+        if self._team_panel_selected_name not in selection_keys:
+            self._team_panel_selected_name = TeamPanel.default_selection_key(
+                self._team_panel_snapshot,
+                active_session_id=self._session_id,
+            )
+
+    def _move_team_panel_selection(self, delta: int) -> None:
+        selection_keys = TeamPanel.selection_keys(
+            self._team_panel_snapshot,
+            active_session_id=self._session_id,
+        )
+        if not selection_keys:
+            return
+        current = self._team_panel_selected_name or selection_keys[0]
+        try:
+            current_index = selection_keys.index(current)
+        except ValueError:
+            current_index = 0
+        next_index = max(0, min(len(selection_keys) - 1, current_index + delta))
+        self._team_panel_selected_name = selection_keys[next_index]
+
+    def _selected_team_panel_member(self):
+        return TeamPanel.selected_member(self._team_panel_snapshot, self._team_panel_selected_name)
+
+    def _reset_session_view_state(self) -> None:
+        self._flush_content()
+        self._flush_finished_tools()
+        self._queued_blocks.clear()
+        self._system_blocks.clear()
+        self._render_order.clear()
+        self._assistant_message_ids.clear()
+        self._summary_message_ids.clear()
+        self._assistant_message_total_tokens.clear()
+        self._team_panel_selection_active = False
+        self._team_panel_selected_name = None
+        self._permission_queue.clear()
+        self._permission_panel = None
+        self._question_panel = None
+        self._question_input_buffer = ""
+        self._pending_idle_exit = False
+        self._idle_started_at = time.monotonic()
+        self._sync_context_tokens()
+        self._sync_processing_pause_state()
+
+    async def _switch_live_session(self, session_id: str) -> bool:
+        target_session_id = (session_id or "").strip()
+        if not target_session_id:
             return False
+
+        if target_session_id == self._session_id:
+            self._team_panel_selection_active = False
+            self._team_panel_selected_name = None
+            self._need_recompose = True
+            return True
+
+        self._sync_input_draft()
+        if self._session_switch_cb is not None:
+            await self._session_switch_cb(target_session_id)
+        self._session_id = target_session_id
+        self._set_input_buffer(self._load_draft_for_session(target_session_id))
+        self._reset_session_view_state()
+        await self._hydrate_history()
+        await self._refresh_task_summary()
+        await self._refresh_team_panel()
+        self._need_recompose = True
+        return True
+
+    async def _activate_team_panel_selection(self) -> bool:
+        if self._team_panel_selected_name == TeamPanel.HIDE_SELECTION:
+            self._team_panel_selection_active = False
+            self._team_panel_selected_name = None
+            self._need_recompose = True
+            return True
+
+        member = self._selected_team_panel_member()
+        if member is None or not member.session_id:
+            return False
+
+        await self._switch_live_session(member.session_id)
+        return True
+
+    def _should_render_input_frame(self) -> bool:
         return self._interactive_keyboard
 
     @staticmethod
@@ -1335,12 +1847,22 @@ class LiveView:
         label = activity_status_label(self._idle_status)
         if not label:
             return Text("")
-        elapsed = int(max(time.monotonic() - self._idle_started_at, 0))
-        frames = ("·", "✢", "✶", "✽", "✶", "✢", "·")
-        frame = frames[int(time.monotonic() * 8) % len(frames)]
-        if self._idle_status in {"thinking", "compacting"}:
-            return _ContentBlock._compose_scanned_label_status(frame, label, elapsed)
-        return Text(f"{frame} {label} ({elapsed}s)", style="grey60")
+        elapsed = max(time.monotonic() - self._idle_started_at, 0)
+        snapshot = get_processing_snapshot()
+        token_direction = None
+        token_count = None
+        if snapshot.active and snapshot.response_tokens > 0:
+            token_direction = "output"
+            token_count = snapshot.response_tokens
+        elif snapshot.active and snapshot.request_tokens > 0:
+            token_direction = "input"
+            token_count = snapshot.request_tokens
+        return _ContentBlock._compose_scanned_status(
+            label,
+            elapsed,
+            token_direction=token_direction,
+            token_count=token_count,
+        )
 
     def compose(self) -> RenderableType:
         blocks = self._iter_render_blocks()
@@ -1397,6 +1919,7 @@ class LiveView:
         self._active_content_id = None
         self._assistant_parent_ids.clear()
         self._assistant_turn_started_at.clear()
+        self._assistant_message_response_tokens.clear()
 
     def _flush_finished_tools(self) -> None:
         self._tool_blocks.clear()
@@ -1407,15 +1930,20 @@ class LiveView:
         self._queued_blocks.clear()
         self._system_blocks.clear()
         self._render_order.clear()
+        self._assistant_message_ids.clear()
+        self._summary_message_ids.clear()
+        self._assistant_message_total_tokens.clear()
 
     # ── 权限面板管理 ──
 
     def _show_next_permission(self) -> None:
         if not self._permission_queue:
             self._permission_panel = None
+            self._sync_processing_pause_state()
             self._need_recompose = True
             return
         self._permission_panel = self._permission_queue.popleft()
+        self._sync_processing_pause_state()
         self._need_recompose = True
 
     async def submit_permission(self, idx: int | None = None, *, message: str | None = None) -> None:
@@ -1431,6 +1959,7 @@ class LiveView:
         if reply == "reject":
             self._permission_queue.clear()
             self._permission_panel = None
+            self._sync_processing_pause_state()
             self._need_recompose = True
             return
         self._show_next_permission()
@@ -1445,6 +1974,7 @@ class LiveView:
             self._question_input_buffer = ""
         else:
             self._sync_question_input_from_panel()
+        self._sync_processing_pause_state()
         self._need_recompose = True
 
     # ── 主循环 ──
@@ -1454,6 +1984,7 @@ class LiveView:
             await asyncio.sleep(0.05)
             if self._text_prompt_open:
                 continue
+            self._sync_processing_pause_state()
             if self._interactive_keyboard:
                 now = time.monotonic()
                 if now - self._last_task_summary_refresh_at >= 0.25:
@@ -1462,14 +1993,26 @@ class LiveView:
                     await self._refresh_task_summary()
                     if self._task_summary_snapshot != previous:
                         self._need_recompose = True
+                if now - self._last_team_panel_refresh_at >= 0.25:
+                    self._last_team_panel_refresh_at = now
+                    previous_team = self._team_panel_snapshot
+                    previous_selected = self._team_panel_selected_name
+                    previous_active = self._team_panel_selection_active
+                    await self._refresh_team_panel()
+                    if (
+                            self._team_panel_snapshot != previous_team
+                            or self._team_panel_selected_name != previous_selected
+                            or self._team_panel_selection_active != previous_active
+                    ):
+                        self._need_recompose = True
             should_refresh = self._need_recompose
             # Interactive mode keeps animated spinner smooth.
             if self._interactive_keyboard and (self._active_content_id is not None or self._content_blocks):
                 should_refresh = True
             if not self._interactive_keyboard and (
-                self._idle_status is not None
-                or self._active_content_id is not None
-                or self._content_blocks
+                    self._idle_status is not None
+                    or self._active_content_id is not None
+                    or self._content_blocks
             ):
                 should_refresh = True
             # question / permission / btw panel 需要持续刷新（等待用户交互或 spinner 动画）
@@ -1489,10 +2032,31 @@ class LiveView:
     def _has_live_tool_preview(self) -> bool:
         return any(block.needs_polling for block in self._tool_blocks.values())
 
+    async def _hydrate_history(self) -> None:
+        history = await Session.stream_messages(self._session_id)
+        unfinished_message_ids: list[str] = []
+        self._hydrating_history = True
+        try:
+            for item in history:
+                self._on_message_updated(SimpleNamespace(payload=SimpleNamespace(info=item.info)))
+                if not isinstance(item.info, AssistantMessage) or item.info.finish is not None:
+                    continue
+                unfinished_message_ids.append(item.info.id)
+                for part in item.parts:
+                    self._on_part_updated(SimpleNamespace(payload=SimpleNamespace(part=part)))
+        finally:
+            self._hydrating_history = False
+        if unfinished_message_ids:
+            self._refresh_turn_response_tokens(unfinished_message_ids[-1], publish=True)
+        if history:
+            self._need_recompose = True
+
     async def run(self) -> None:
         self.subscribe()
         try:
+            await self._hydrate_history()
             await self._refresh_task_summary()
+            await self._refresh_team_panel()
             if not self._streaming_updates:
                 while self._cancel_event is None or not self._cancel_event.is_set():
                     await asyncio.sleep(0.05)
@@ -1514,6 +2078,16 @@ class LiveView:
                     # /btw panel：ESC 优先 dismiss btw，不影响主流程
                     if self._btw_panel is not None and self._btw_panel.is_visible:
                         if self._btw_panel.is_answered:
+                            if event == KeyEvent.UP:
+                                if self._btw_panel.scroll_up():
+                                    live.update(self.compose(), refresh=True)
+                                return
+                            if event == KeyEvent.DOWN:
+                                if self._btw_panel.scroll_down(
+                                        viewport_height=self._btw_panel.last_viewport_height
+                                ):
+                                    live.update(self.compose(), refresh=True)
+                                return
                             # answered 状态：Space / Enter / Escape 都可关闭
                             if event in (KeyEvent.SPACE, KeyEvent.ENTER, KeyEvent.ESCAPE):
                                 self._btw_panel.handle_dismiss()
@@ -1562,6 +2136,7 @@ class LiveView:
                                         self._question_input_buffer = ""
                                     else:
                                         self._sync_question_input_from_panel()
+                                    self._sync_processing_pause_state()
                                     live.update(self.compose(), refresh=True)
                                     return
                         else:
@@ -1571,6 +2146,7 @@ class LiveView:
                                 self._question_input_buffer = ""
                             else:
                                 self._sync_question_input_from_panel()
+                        self._sync_processing_pause_state()
                         if self._question_panel is not None:
                             self._sync_question_input_from_panel()
                         live.update(self.compose(), refresh=True)
@@ -1578,25 +2154,69 @@ class LiveView:
 
                     # 权限面板
                     if self._permission_panel is not None:
-                        match event:
-                            case KeyEvent.UP:
-                                self._permission_panel.move_up()
-                                self._need_recompose = True
-                            case KeyEvent.DOWN:
-                                self._permission_panel.move_down()
-                                self._need_recompose = True
-                            case KeyEvent.ENTER:
-                                await self.submit_permission()
-                            case KeyEvent.NUM_1:
-                                await self.submit_permission(0)
-                            case KeyEvent.NUM_2:
-                                await self.submit_permission(1)
-                            case KeyEvent.NUM_3:
-                                await self.submit_permission(2)
-                            case KeyEvent.TAB:
-                                await self._edit_permission_note(live, _listener)
-                            case KeyEvent.ESCAPE:
-                                await self.submit_permission(2)
+                        panel = self._permission_panel
+                        if panel.is_editing_selected_input():
+                            match event:
+                                case KeyEvent.BACKSPACE:
+                                    panel.pop_selected_input_char()
+                                    self._need_recompose = True
+                                case KeyEvent.SPACE:
+                                    panel.append_selected_input_text(" ")
+                                    self._need_recompose = True
+                                case KeyEvent.NUM_1:
+                                    panel.append_selected_input_text("1")
+                                    self._need_recompose = True
+                                case KeyEvent.NUM_2:
+                                    panel.append_selected_input_text("2")
+                                    self._need_recompose = True
+                                case KeyEvent.NUM_3:
+                                    panel.append_selected_input_text("3")
+                                    self._need_recompose = True
+                                case KeyEvent.NUM_4:
+                                    panel.append_selected_input_text("4")
+                                    self._need_recompose = True
+                                case KeyEvent.NUM_5:
+                                    panel.append_selected_input_text("5")
+                                    self._need_recompose = True
+                                case KeyEvent.UP:
+                                    panel.end_selected_input_edit()
+                                    panel.move_up()
+                                    self._need_recompose = True
+                                case KeyEvent.DOWN:
+                                    panel.end_selected_input_edit()
+                                    panel.move_down()
+                                    self._need_recompose = True
+                                case KeyEvent.TAB:
+                                    panel.end_selected_input_edit()
+                                    self._need_recompose = True
+                                case KeyEvent.ENTER:
+                                    await self.submit_permission()
+                                case _ if isinstance(event, str):
+                                    panel.append_selected_input_text(event)
+                                    self._need_recompose = True
+                                case _:
+                                    pass
+                        else:
+                            match event:
+                                case KeyEvent.UP:
+                                    panel.move_up()
+                                    self._need_recompose = True
+                                case KeyEvent.DOWN:
+                                    panel.move_down()
+                                    self._need_recompose = True
+                                case KeyEvent.ENTER:
+                                    await self.submit_permission()
+                                case KeyEvent.NUM_1:
+                                    await self.submit_permission(0)
+                                case KeyEvent.NUM_2:
+                                    await self.submit_permission(1)
+                                case KeyEvent.NUM_3:
+                                    await self.submit_permission(2)
+                                case KeyEvent.TAB:
+                                    panel.begin_selected_input_edit()
+                                    self._need_recompose = True
+                                case KeyEvent.ESCAPE:
+                                    await self.submit_permission(2)
 
                         if self._need_recompose:
                             live.update(self.compose(), refresh=True)
@@ -1610,6 +2230,52 @@ class LiveView:
                         self._need_recompose = True
                         live.update(self.compose(), refresh=True)
                         return
+
+                    if self._team_panel_selection_active:
+                        if event == KeyEvent.UP:
+                            self._move_team_panel_selection(-1)
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.DOWN:
+                            self._move_team_panel_selection(1)
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.ENTER:
+                            await self._activate_team_panel_selection()
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.ESCAPE:
+                            self._team_panel_selection_active = False
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+
+                    if self._team_panel_snapshot.available:
+                        if event == KeyEvent.SHIFT_DOWN:
+                            if not self._team_panel_selection_active:
+                                self._team_panel_selection_active = True
+                                self._team_panel_selected_name = TeamPanel.default_selection_key(
+                                    self._team_panel_snapshot,
+                                    active_session_id=self._session_id,
+                                )
+                            else:
+                                self._move_team_panel_selection(1)
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
+                        if event == KeyEvent.SHIFT_UP and self._team_panel_selection_active:
+                            self._move_team_panel_selection(-1)
+                            self._need_recompose = True
+                            live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
+                            return
 
                     # inline 补全激活时拦截方向键/Tab/Esc
                     if self._completer is not None and self._completer.is_active:
@@ -1640,7 +2306,10 @@ class LiveView:
                             self._need_recompose = False
                             return
 
-                    if self._interactive_keyboard and self._queue_user_message_cb is not None:
+                    if self._interactive_keyboard and (
+                            self._session_queue_user_message_cb is not None
+                            or self._queue_user_message_cb is not None
+                    ):
                         match event:
                             case KeyEvent.ENTER:
                                 draft = self._input_buffer
@@ -1648,16 +2317,29 @@ class LiveView:
                                 if text:
                                     # /btw 拦截：不走 queue，直接发起旁路提问
                                     if (
-                                        self._btw_handler is not None
-                                        and text.lower().startswith("/btw")
+                                            (self._session_btw_handler is not None or self._btw_handler is not None)
+                                            and text.lower().startswith("/btw")
                                     ):
                                         question = text[4:].strip()
                                         self._set_input_buffer("")
                                         panel = self.show_btw(question)
                                         live.update(self.compose(), refresh=True)
-                                        asyncio.create_task(self._btw_handler(question, panel))
+                                        if self._session_btw_handler is not None:
+                                            asyncio.create_task(
+                                                self._session_btw_handler(self._session_id, question, panel))
+                                        elif self._btw_handler is not None:
+                                            asyncio.create_task(self._btw_handler(question, panel))
                                         return
-                                    if self._command_handler is not None:
+                                    if self._session_command_handler is not None:
+                                        message = await self._session_command_handler(self._session_id, text)
+                                        if message is not None:
+                                            self._set_input_buffer("")
+                                            self._append_system_message(message)
+                                            self._need_recompose = True
+                                            live.update(self.compose(), refresh=True)
+                                            self._need_recompose = False
+                                            return
+                                    elif self._command_handler is not None:
                                         message = await self._command_handler(text)
                                         if message is not None:
                                             self._set_input_buffer("")
@@ -1671,7 +2353,10 @@ class LiveView:
                                     self._queued_blocks[queue_id] = text
                                     self._render_order.append(("queued", queue_id))
                                     try:
-                                        await self._queue_user_message_cb(text)
+                                        if self._session_queue_user_message_cb is not None:
+                                            await self._session_queue_user_message_cb(self._session_id, text)
+                                        elif self._queue_user_message_cb is not None:
+                                            await self._queue_user_message_cb(text)
                                     except Exception:
                                         self._queued_blocks.pop(queue_id, None)
                                         self._render_order = [
@@ -1739,7 +2424,10 @@ class LiveView:
 
                     if event == KeyEvent.ESCAPE and self._cancel_event is not None:
                         # 输入草稿存在时忽略 Esc，避免输入法组合键误触导致内容丢失。
-                        if self._interactive_keyboard and self._queue_user_message_cb is not None and self._input_buffer:
+                        if self._interactive_keyboard and (
+                                self._session_queue_user_message_cb is not None
+                                or self._queue_user_message_cb is not None
+                        ) and self._input_buffer:
                             return
                         SessionPrompt.cancel(self._session_id)
                         self._cancel_event.set()

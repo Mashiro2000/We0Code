@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import mimetypes
 import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable, List
 
-from we0_agent.common.domain.entities.permission import PermissionAskedPayload
+from we0_agent.common.domain.entities.permission import PermissionAskedPayload, Reply
 from we0_agent.common.domain.entities.question import QuestionAskedPayload
-from we0_agent.core.im.models import IMAction, IMPendingPermission, IMPendingQuestion
+from we0_agent.core.im.models import IMAction, IMAttachment, IMPendingQuestion
 from we0_agent.core.session.message import (
     TextPart,
     ToolPart,
@@ -13,6 +16,64 @@ from we0_agent.core.session.message import (
     ToolStateError,
 )
 from we0_agent.core.session.session import MessageWithParts
+
+_ABSOLUTE_PATH_RE = re.compile(r"(?P<path>/[^\s<>()\[\]{}\"']+)")
+
+
+@dataclass(slots=True)
+class IMMessageContext:
+    platform: str
+    chat_id: str
+    sender_id: str
+    thread_id: str | None = None
+    sender_name: str | None = None
+    sender_username: str | None = None
+    message_id: str | None = None
+    chat_type: str | None = None
+    mentions_bot: bool = False
+    reply_to_bot: bool = False
+    command_name: str | None = None
+    sticker_emoji: str | None = None
+    attachment_count: int = 0
+
+    def render(self) -> str:
+        lines = [
+            "[IM Context]",
+            f"Platform: {self.platform}",
+            f"Chat ID: {self.chat_id}",
+            f"Sender ID: {self.sender_id}",
+        ]
+        if self.thread_id:
+            lines.append(f"Thread ID: {self.thread_id}")
+        if self.chat_type:
+            lines.append(f"Chat Type: {self.chat_type}")
+            lines.append(
+                "Conversation Style: group"
+                if self.chat_type in {"group", "supergroup"}
+                else "Conversation Style: private"
+            )
+        if self.sender_name:
+            lines.append(f"Sender Name: {self.sender_name}")
+        if self.sender_username:
+            normalized = (
+                self.sender_username
+                if self.sender_username.startswith("@")
+                else f"@{self.sender_username}"
+            )
+            lines.append(f"Sender Username: {normalized}")
+        if self.chat_type in {"group", "supergroup"}:
+            lines.append(f"Bot Mentioned: {'yes' if self.mentions_bot else 'no'}")
+            lines.append(f"Replying To You: {'yes' if self.reply_to_bot else 'no'}")
+        if self.command_name:
+            lines.append(f"Telegram Command: {self.command_name}")
+        if self.sticker_emoji:
+            lines.append(f"Sticker Emoji: {self.sticker_emoji}")
+        if self.attachment_count > 0:
+            lines.append(f"Attachment Count: {self.attachment_count}")
+        if self.message_id:
+            lines.append(f"Message ID: {self.message_id}")
+            lines.append(f"Message Tag: [msg:{self.message_id}]")
+        return "\n".join(lines)
 
 
 def render_assistant_text(message: MessageWithParts) -> str:
@@ -38,28 +99,84 @@ def render_assistant_text(message: MessageWithParts) -> str:
     return "\n".join(tool_lines).strip()
 
 
+def extract_outbound_attachments(text: str) -> tuple[str, list[IMAttachment]]:
+    """Extract existing absolute file paths from model text replies."""
+
+    raw_text = text or ""
+    cleaned = raw_text
+    attachments: list[IMAttachment] = []
+    seen: set[str] = set()
+
+    for match in _ABSOLUTE_PATH_RE.finditer(raw_text):
+        raw_path = match.group("path").strip()
+        candidate = Path(raw_path)
+        if not candidate.is_absolute() or not candidate.is_file():
+            continue
+
+        resolved = candidate.resolve().as_posix()
+        if resolved in seen:
+            cleaned = cleaned.replace(raw_path, "")
+            continue
+
+        attachments.append(_attachment_from_path(Path(resolved)))
+        seen.add(resolved)
+        cleaned = cleaned.replace(f"`{raw_path}`", "")
+        cleaned = cleaned.replace(raw_path, "")
+
+    cleaned = "\n".join(line.rstrip() for line in cleaned.splitlines())
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned, attachments
+
+
 def build_im_context_text(
-    *,
-    platform: str,
-    chat_id: str,
-    thread_id: str | None,
-    sender_id: str,
-    sender_name: str | None,
-    message_id: str | None,
+        *,
+        platform: str,
+        chat_id: str,
+        thread_id: str | None,
+        sender_id: str,
+        sender_name: str | None,
+        sender_username: str | None,
+        message_id: str | None,
+        chat_type: str | None = None,
+        mentions_bot: bool = False,
+        reply_to_bot: bool = False,
+        command_name: str | None = None,
+        sticker_emoji: str | None = None,
+        attachment_count: int = 0,
 ) -> str:
-    lines = [
-        "[IM Context]",
-        f"Platform: {platform}",
-        f"Chat ID: {chat_id}",
-        f"Sender ID: {sender_id}",
-    ]
-    if thread_id:
-        lines.append(f"Thread ID: {thread_id}")
-    if sender_name:
-        lines.append(f"Sender Name: {sender_name}")
-    if message_id:
-        lines.append(f"Message ID: {message_id}")
-    return "\n".join(lines)
+    return IMMessageContext(
+        platform=platform,
+        chat_id=chat_id,
+        thread_id=thread_id,
+        sender_id=sender_id,
+        sender_name=sender_name,
+        sender_username=sender_username,
+        message_id=message_id,
+        chat_type=chat_type,
+        mentions_bot=mentions_bot,
+        reply_to_bot=reply_to_bot,
+        command_name=command_name,
+        sticker_emoji=sticker_emoji,
+        attachment_count=attachment_count,
+    ).render()
+
+
+def _attachment_from_path(path: Path) -> IMAttachment:
+    mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    if mime.startswith("image/"):
+        kind = "image"
+    elif mime.startswith("audio/"):
+        kind = "audio"
+    elif mime.startswith("video/"):
+        kind = "video"
+    else:
+        kind = "file"
+    return IMAttachment(
+        kind=kind,
+        mime=mime,
+        path=path.as_posix(),
+        filename=path.name,
+    )
 
 
 def format_question_prompt(payload: QuestionAskedPayload) -> str:
@@ -107,8 +224,8 @@ def build_question_actions(payload: QuestionAskedPayload) -> list[IMAction]:
 
 
 def parse_question_reply(
-    pending: IMPendingQuestion,
-    raw_text: str,
+        pending: IMPendingQuestion,
+        raw_text: str,
 ) -> list[list[str]]:
     text = (raw_text or "").strip()
     if not text:
@@ -190,7 +307,7 @@ def build_permission_actions(payload: PermissionAskedPayload) -> list[IMAction]:
     ]
 
 
-def parse_permission_reply(raw_text: str) -> tuple[str, str | None]:
+def parse_permission_reply(raw_text: str) -> tuple[Reply, str | None]:
     text = (raw_text or "").strip()
     if not text:
         raise ValueError("Empty reply. Use once, always, or reject.")

@@ -36,9 +36,9 @@ from we0_agent.ui.console import console
 
 
 class BtwPanelState(Enum):
-    ANSWERING = auto()   # 正在请求中，显示 spinner
-    ANSWERED  = auto()   # 回答已到达，等待用户 dismiss
-    DISMISSED = auto()   # 已关闭，不渲染
+    ANSWERING = auto()  # 正在请求中，显示 spinner
+    ANSWERED = auto()  # 回答已到达，等待用户 dismiss
+    DISMISSED = auto()  # 已关闭，不渲染
 
 
 _DISMISS_HINT = "Press Space, Enter, or Escape to dismiss"
@@ -63,6 +63,8 @@ class BtwPanel:
         self._answer = ""
         self._state = BtwPanelState.ANSWERING
         self._started_at = time.monotonic()
+        self._scroll_offset = 0
+        self._last_panel_height: int | None = None
 
     # ── 状态查询 ──────────────────────────────────────────────────────────────
 
@@ -90,11 +92,13 @@ class BtwPanel:
         if answer is not None:
             self._answer = answer
         self._state = BtwPanelState.ANSWERED
+        self._scroll_offset = 0
 
     def finish_error(self, message: str = "Failed to get answer.") -> None:
         """标记请求失败，直接以错误信息作为答案。"""
         self._answer = message
         self._state = BtwPanelState.ANSWERED
+        self._scroll_offset = 0
 
     # ── 键盘交互 ──────────────────────────────────────────────────────────────
 
@@ -109,10 +113,51 @@ class BtwPanel:
             return True
         return False
 
+    def scroll_up(self, step: int = 1) -> bool:
+        if self._state != BtwPanelState.ANSWERED:
+            return False
+        next_offset = max(self._scroll_offset - max(step, 1), 0)
+        changed = next_offset != self._scroll_offset
+        self._scroll_offset = next_offset
+        return changed
+
+    def scroll_down(self, *, viewport_height: int, step: int = 1) -> bool:
+        if self._state != BtwPanelState.ANSWERED:
+            return False
+        lines = self._answer_lines()
+        max_offset = max(len(lines) - max(viewport_height, 1), 0)
+        next_offset = min(self._scroll_offset + max(step, 1), max_offset)
+        changed = next_offset != self._scroll_offset
+        self._scroll_offset = next_offset
+        return changed
+
+    def viewport_height_for(self, max_height: int | None) -> int:
+        if max_height is None:
+            return max(len(self._answer_lines()), 1)
+        return max(max_height - 6, 1)
+
+    @property
+    def last_viewport_height(self) -> int:
+        return self.viewport_height_for(self._last_panel_height)
+
+    def _answer_lines(self) -> list[str]:
+        lines = self._answer.splitlines()
+        return lines or ["(no response)"]
+
+    def _preferred_height(self, max_height: int | None) -> int | None:
+        if max_height is None:
+            return None
+        chrome_height = 6
+        if self._state == BtwPanelState.ANSWERING:
+            return min(max_height, chrome_height)
+        return min(max_height, max(len(self._answer_lines()) + chrome_height, chrome_height))
+
     # ── 渲染 ──────────────────────────────────────────────────────────────────
 
-    def render(self) -> RenderableType:
+    def render(self, *, max_height: int | None = None) -> RenderableType:
         width = max(console.width - 4, 20)
+        panel_height = self._preferred_height(max_height)
+        self._last_panel_height = panel_height
 
         # 标题行：/btw <question>
         title_line = Text()
@@ -131,19 +176,33 @@ class BtwPanel:
             )
         else:
             # ANSWERED
-            answer_lines: list[RenderableType] = [Text("")]
-            for line in (self._answer or "").splitlines():
-                answer_lines.append(Text(f"  {line}", style="white"))
-            if not self._answer:
-                answer_lines.append(Text("  (no response)", style="grey50"))
-            answer_lines.append(Text(""))
-            answer_lines.append(Text(f"  {_DISMISS_HINT}", style="grey50 italic"))
+            answer_lines = self._answer_lines()
+            viewport_height = self.viewport_height_for(panel_height)
+            max_offset = max(len(answer_lines) - viewport_height, 0)
+            self._scroll_offset = min(self._scroll_offset, max_offset)
+            start = self._scroll_offset
+            end = start + viewport_height
+            visible_lines = answer_lines[start:end]
 
-            body = Group(*answer_lines)
+            footer_hint = _DISMISS_HINT
+            if max_offset > 0:
+                footer_hint = (
+                    f"Up/Down scroll {start + 1}-{min(end, len(answer_lines))}/{len(answer_lines)}"
+                    f" · {_DISMISS_HINT}"
+                )
+
+            rendered_lines: list[RenderableType] = [Text("")]
+            for line in visible_lines:
+                rendered_lines.append(Text(f"  {line}", style="white"))
+            rendered_lines.append(Text(""))
+            rendered_lines.append(Text(f"  {footer_hint}", style="grey50 italic"))
+
+            body = Group(*rendered_lines)
 
         return Panel(
             Group(title_line, body),
             border_style="yellow",
             width=width,
+            height=panel_height,
             padding=(0, 1),
         )

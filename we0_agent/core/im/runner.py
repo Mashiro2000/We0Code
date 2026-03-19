@@ -6,8 +6,8 @@ import os
 from loguru import logger
 
 from we0_agent.common.settings.settings import SettingsStore
-from we0_agent.core.im.config import TelegramIMBindingConfig
 from we0_agent.core.im.adapters.telegram import TelegramIMChannel
+from we0_agent.core.im.config import TelegramIMBindingConfig
 from we0_agent.core.im.models import IMInboundMessage, IMRouteOverride
 from we0_agent.core.im.runtime import DefaultRouteIMRuntime, We0AgentIMRuntime
 from we0_agent.core.im.service import IMService
@@ -56,8 +56,8 @@ async def run_telegram_service() -> None:
 
 
 def _resolve_telegram_binding(
-    inbound: IMInboundMessage,
-    bindings: list[TelegramIMBindingConfig],
+        inbound: IMInboundMessage,
+        bindings: list[TelegramIMBindingConfig],
 ) -> IMRouteOverride | None:
     conversation = inbound.conversation
     fallback: TelegramIMBindingConfig | None = None

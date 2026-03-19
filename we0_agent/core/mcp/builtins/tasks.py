@@ -13,9 +13,9 @@ from we0_agent.common.domain.entities.tasks import (
 )
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.session.task import TaskSession
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
-
 
 # ============================================================================
 # Tool Descriptions
@@ -214,19 +214,31 @@ def format_task_list_output(tasks: List[TaskV2]) -> str:
     return "\n".join(lines)
 
 
+def resolve_task_list_id(ctx: ToolContext) -> str:
+    team_name = teammate_manager.team_name_for_session(ctx.tool_session_id)
+    return team_name or ctx.tool_session_id
+
+
+def _require_ctx(ctx: ToolContext | None) -> ToolContext:
+    if ctx is None:
+        raise ToolError("Tool context is required")
+    return ctx
+
+
 # ============================================================================
 # MCP Tools
 # ============================================================================
 
 @mcp.tool(name=Constants.ToolNames.TASK_CREATE, description=TASK_CREATE_DESCRIPTION)
 async def task_create(
-    subject: str,
-    description: str,
-    active_form: Optional[str] = None,
-    metadata: Optional[Dict[str, Any]] = None,
-    ctx: ToolContext = None,
+        subject: str,
+        description: str,
+        active_form: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        ctx: ToolContext | None = None,
 ) -> ToolResult:
     """Create a new task"""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_CREATE],
@@ -234,7 +246,7 @@ async def task_create(
     )
     await ctx.tool_metadata(title=subject)
     try:
-        list_id = ctx.tool_session_id
+        list_id = resolve_task_list_id(ctx)
 
         input_data = TaskCreateInput(
             list_id=list_id,
@@ -260,8 +272,9 @@ async def task_create(
 
 
 @mcp.tool(name=Constants.ToolNames.TASK_GET, description=TASK_GET_DESCRIPTION)
-async def task_get(task_id: str, ctx: ToolContext = None) -> ToolResult:  # noqa: RUF013
+async def task_get(task_id: str, ctx: ToolContext | None = None) -> ToolResult:  # noqa: RUF013
     """Get a task by ID"""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_GET],
@@ -269,7 +282,7 @@ async def task_get(task_id: str, ctx: ToolContext = None) -> ToolResult:  # noqa
     )
     await ctx.tool_metadata(title=task_id)
     try:
-        list_id = ctx.tool_session_id
+        list_id = resolve_task_list_id(ctx)
         task = await TaskSession.get(list_id, task_id)
 
         if task is None:
@@ -310,18 +323,19 @@ async def task_get(task_id: str, ctx: ToolContext = None) -> ToolResult:  # noqa
 
 @mcp.tool(name=Constants.ToolNames.TASK_UPDATE, description=TASK_UPDATE_DESCRIPTION)
 async def task_update(
-    task_id: str,
-    subject: Optional[str] = None,
-    description: Optional[str] = None,
-    active_form: Optional[str] = None,
-    status: Optional[Literal["pending", "in_progress", "completed", "deleted"]] = None,
-    add_blocks: Optional[List[str]] = None,
-    add_blocked_by: Optional[List[str]] = None,
-    owner: Optional[str] = None,
-    metadata: Optional[Dict[str, Any]] = None,
-    ctx: ToolContext = None,
+        task_id: str,
+        subject: Optional[str] = None,
+        description: Optional[str] = None,
+        active_form: Optional[str] = None,
+        status: Optional[Literal["pending", "in_progress", "completed", "deleted"]] = None,
+        add_blocks: Optional[List[str]] = None,
+        add_blocked_by: Optional[List[str]] = None,
+        owner: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        ctx: ToolContext | None = None,
 ) -> ToolResult:
     """Update a task"""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_UPDATE],
@@ -329,7 +343,7 @@ async def task_update(
     )
     await ctx.tool_metadata(title=subject or task_id)
     try:
-        list_id = ctx.tool_session_id
+        list_id = resolve_task_list_id(ctx)
 
         input_data = TaskUpdateInput(
             list_id=list_id,
@@ -375,8 +389,9 @@ async def task_update(
 
 
 @mcp.tool(name=Constants.ToolNames.TASK_LIST, description=TASK_LIST_DESCRIPTION)
-async def task_list(ctx: ToolContext = None) -> ToolResult:  # noqa: RUF013
+async def task_list(ctx: ToolContext | None = None) -> ToolResult:  # noqa: RUF013
     """List all tasks"""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_LIST],
@@ -384,7 +399,7 @@ async def task_list(ctx: ToolContext = None) -> ToolResult:  # noqa: RUF013
     )
     await ctx.tool_metadata(title="Task list")
     try:
-        list_id = ctx.tool_session_id
+        list_id = resolve_task_list_id(ctx)
         tasks = await TaskSession.list_all(list_id)
 
         output_text = format_task_list_output(tasks)

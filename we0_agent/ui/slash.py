@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
@@ -6,16 +5,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
 from prompt_toolkit.enums import EditingMode
+from pydantic import BaseModel, ConfigDict, Field
 from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
+from sqlmodel import col
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.domain.entities.bus_message import SessionInfo
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
 from we0_agent.core.session.message import FileDiff, TextPart, UserMessage
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from we0_agent.ui.shell_app import Shell
 
 type ShellSlashCmdFunc = Callable[[Any, str], None | Awaitable[None]]
+
 
 # ---------------------------------------------------------------------------
 # SlashCommand + registry
@@ -53,18 +54,21 @@ class SlashCommandRegistry:
         self._commands: dict[str, SlashCommand] = {}
 
     def command(
-        self,
-        func: ShellSlashCmdFunc | None = None,
-        *,
-        name: str | None = None,
-        aliases: list[str] | None = None,
-        description: str = "",
+            self,
+            func: ShellSlashCmdFunc | None = None,
+            *,
+            name: str | None = None,
+            aliases: list[str] | None = None,
+            description: str = "",
     ) -> Any:
         """Decorator — can be used as @registry.command or @registry.command(aliases=[...])."""
 
         def _register(fn: ShellSlashCmdFunc) -> ShellSlashCmdFunc:
-            cmd_name = name or fn.__name__
-            cmd_desc = description or (fn.__doc__ or "").strip().splitlines()[0]
+            fn_name = getattr(fn, "__name__", fn.__class__.__name__)
+            raw_doc = getattr(fn, "__doc__", "") or ""
+            doc_lines = raw_doc.strip().splitlines()
+            cmd_name = name or fn_name
+            cmd_desc = description or (doc_lines[0] if doc_lines else "")
             cmd = SlashCommand(
                 name=cmd_name,
                 description=cmd_desc,
@@ -97,7 +101,7 @@ class SlashCommandRegistry:
 # 全局注册表
 # ---------------------------------------------------------------------------
 
-registry = SlashCommandRegistry()          # agent mode
+registry = SlashCommandRegistry()  # agent mode
 shell_mode_registry = SlashCommandRegistry()  # shell mode
 
 
@@ -184,23 +188,15 @@ def _reload_manager_from_models_toml() -> ModelCardManager:
 
 
 def _collect_enabled_model_choices(mgr: ModelCardManager) -> list[_ModelChoice]:
-    result: list[_ModelChoice] = []
-    providers = [
-        provider for provider in mgr.providers.values() if provider.enabled
+    return [
+        _ModelChoice(
+            provider_id=model.provider_id or "",
+            model_id=model.id,
+            description=model.description or "",
+        )
+        for model in mgr.get_all_models(kind="chat")
+        if model.provider_id
     ]
-    providers.sort(key=lambda p: p.priority)
-    for provider in providers:
-        for model in provider.models:
-            if not model.enabled:
-                continue
-            result.append(
-                _ModelChoice(
-                    provider_id=provider.id,
-                    model_id=model.id,
-                    description=model.description or "",
-                )
-            )
-    return result
 
 
 class _ModelSelector:
@@ -248,8 +244,8 @@ class _ModelSelector:
             item = self._choices[idx]
             focused = idx == self._focus
             is_current = (
-                item.provider_id == self._current_provider
-                and item.model_id == self._current_model
+                    item.provider_id == self._current_provider
+                    and item.model_id == self._current_model
             )
 
             line = Text()
@@ -342,9 +338,9 @@ async def _list_recent_sessions(limit: int = 30) -> list[_SessionChoice]:
         rows = (
             await db.execute(
                 select(SessionRow)
-                .where(SessionRow.project_id == project_id)
-                .where(SessionRow.time_archived.is_(None))
-                .order_by(desc(SessionRow.time_updated), desc(SessionRow.time_created))
+                .where(col(SessionRow.project_id) == project_id)
+                .where(col(SessionRow.time_archived).is_(None))
+                .order_by(desc(col(SessionRow.time_updated)), desc(col(SessionRow.time_created)))
                 .limit(limit)
             )
         ).scalars().all()
@@ -355,9 +351,9 @@ async def _list_recent_sessions(limit: int = 30) -> list[_SessionChoice]:
         ids = [r.id for r in rows]
         count_rows = (
             await db.execute(
-                select(MessageRow.session_id, func.count(MessageRow.id))
-                .where(MessageRow.session_id.in_(ids))
-                .group_by(MessageRow.session_id)
+                select(col(MessageRow.session_id), func.count(col(MessageRow.id)))
+                .where(col(MessageRow.session_id).in_(ids))
+                .group_by(col(MessageRow.session_id))
             )
         ).all()
         count_map = {sid: int(cnt) for sid, cnt in count_rows}
@@ -497,6 +493,12 @@ def _message_text_preview(message: Any) -> str:
     return _normalize_preview_text(text) if text else "(no text content)"
 
 
+def _is_rewindable_user_message(message: MessageWithParts) -> bool:
+    if not isinstance(message.info, UserMessage):
+        return False
+    return any(not bool(getattr(part, "synthetic", False)) for part in message.parts)
+
+
 def _messages_from_boundary(
         messages: list[MessageWithParts],
         message_id: str,
@@ -534,7 +536,7 @@ def _build_rewind_choices(
             created_at_ms=int(getattr(msg.info.time, "created", 0) or 0),
         )
         for msg in messages
-        if isinstance(msg.info, UserMessage)
+        if _is_rewindable_user_message(msg)
     ]
     rewind_messages.append(
         RewindChoice(
@@ -906,17 +908,17 @@ async def btw(app: "Shell", args: str) -> None:
 
     # spinner 动画阶段：transient=True，结束后自动清除 Live 区域
     with Live(
-        panel.render(),
-        console=console,
-        refresh_per_second=10,
-        transient=True,
-        vertical_overflow="crop",
+            panel.render(),
+            console=console,
+            refresh_per_second=10,
+            transient=True,
+            vertical_overflow="crop",
     ) as live:
         result = await ask_btw(question, session_id, history)
-        if result:
-            panel.finish(result)
+        if result.answer:
+            panel.finish(result.answer)
         else:
-            panel.finish_error()
+            panel.finish_error(result.error or "Failed to get answer.")
         # Live 退出时 transient=True 自动擦除 spinner
 
     # 最终结果直接 print（不阻塞，用户立刻可以继续输入）
@@ -963,6 +965,9 @@ async def new(app: "Shell", args: str) -> None:
 
     row = await Session.create()
     app._session_id = row.id
+    sync_tokens = getattr(app, "sync_session_context_tokens", None)
+    if callable(sync_tokens):
+        await sync_tokens(row.id)
     reset_terminal_view()
     print_welcome_card(name=getattr(app, "name", "we0"), session_id=row.id)
 
@@ -1000,7 +1005,7 @@ async def model(app: "Shell", args: str) -> None:
     except Exception:
         pass
     try:
-        SettingsStore.set_default_model_selection(selected.provider_id, selected.model_id)
+        SettingsStore.set_default_chat_model_selection(selected.provider_id, selected.model_id)
     except Exception as e:
         console.print(f"[yellow]Switched in-memory, but failed to persist settings.json: {e}[/yellow]")
     console.print(
@@ -1104,6 +1109,9 @@ async def resume(app: "Shell", args: str) -> None:
             return
         app._session_id = row.id
         await repaint_session_transcript(row.id, show_welcome=True, app_name=getattr(app, "name", "we0"))
+        sync_tokens = getattr(app, "sync_session_context_tokens", None)
+        if callable(sync_tokens):
+            await sync_tokens(row.id)
         return
 
     choices = await _list_recent_sessions()
@@ -1122,3 +1130,6 @@ async def resume(app: "Shell", args: str) -> None:
         show_welcome=True,
         app_name=getattr(app, "name", "we0"),
     )
+    sync_tokens = getattr(app, "sync_session_context_tokens", None)
+    if callable(sync_tokens):
+        await sync_tokens(selected.session_id)

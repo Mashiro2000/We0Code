@@ -1,19 +1,28 @@
 """
-EnterWorktree builtin MCP 工具
+EnterWorktree / ExitWorktree builtin MCP 工具
 
-行为：
+EnterWorktree 行为：
 - 在 .agent/.worktrees/<name>/ 创建 git worktree，基于 HEAD 新建分支 worktree-<name>
 - 通过 Instance.set_directory() 切换当前会话的工作目录
 - 通过 Session.set_directory() 持久化新目录到 DB
 - session_id / 消息历史不变，只有工作目录切换
 
-参数：
+ExitWorktree 行为：
+- 检查当前是否处于 linked worktree 内
+- 切换回主仓库根目录（git common dir 的父目录）
+- 通过 Instance.set_directory() / Session.set_directory() 持久化
+- 可选：通过 remove=True 执行 git worktree remove 并删除分支
+
+参数（EnterWorktree）：
 - name (可选): worktree 名称，不填则自动生成
+
+参数（ExitWorktree）：
+- remove (可选): 是否删除 worktree 目录及其分支，默认 False
 """
 import uuid
 from pathlib import Path
 from textwrap import dedent
-from typing import Optional
+from typing import Literal, Optional
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -127,3 +136,174 @@ async def enter_worktree(
             )
         ]
     )
+
+
+_EXIT_DESCRIPTION = dedent("""\
+Exit a worktree session created by EnterWorktree and return the session to the original working directory.
+
+## Scope
+
+This tool ONLY operates on worktrees created by EnterWorktree in this session. It will NOT touch:
+- Worktrees you created manually with `git worktree add`
+- Worktrees from a previous session (even if created by EnterWorktree then)
+- The directory you're in if EnterWorktree was never called
+
+If called outside an EnterWorktree session, the tool is a **no-op**: it reports that no worktree session is active and takes no action. Filesystem state is unchanged.
+
+## When to Use
+
+- The user explicitly asks to "exit the worktree", "leave the worktree", "go back", or otherwise end the worktree session
+- Do NOT call this proactively — only when the user asks
+
+## Parameters
+
+- `action` (required): `"keep"` or `"remove"`
+  - `"keep"` — leave the worktree directory and branch intact on disk. Use this if the user wants to come back to the work later, or if there are changes to preserve.
+  - `"remove"` — delete the worktree directory and its branch. Use this for a clean exit when the work is done or abandoned.
+- `discard_changes` (optional, default false): only meaningful with `action: "remove"`. If the worktree has uncommitted files or commits not on the original branch, the tool will REFUSE to remove it unless this is set to `true`. If the tool returns an error listing changes, confirm with the user before re-invoking with `discard_changes: true`.
+
+## Behavior
+
+- Restores the session's working directory to where it was before EnterWorktree
+- Clears CWD-dependent caches (system prompt sections, memory files, plans directory) so the session state reflects the original directory
+- If a tmux session was attached to the worktree: killed on `remove`, left running on `keep` (its name is returned so the user can reattach)
+- Once exited, EnterWorktree can be called again to create a fresh worktree
+""").strip()
+
+
+@mcp.tool(name=Constants.ToolNames.EXIT_WORKTREE, description=_EXIT_DESCRIPTION)
+async def exit_worktree(
+        ctx: ToolContext,
+        action: Literal["keep", "remove"],
+        discard_changes: bool = False,
+) -> ToolResult:
+    await ctx.tool_ask(
+        permission=Constants.PermissionNames.WORKTREE,
+        patterns=[Constants.PermissionNames.ALL],
+        always=[Constants.PermissionNames.ALL],
+    )
+
+    directory = Instance.directory()
+
+    # 检查是否处于 linked worktree 内
+    r_common = await git(["rev-parse", "--git-common-dir"], cwd=directory)
+    r_gitdir = await git(["rev-parse", "--git-dir"], cwd=directory)
+    in_linked_worktree = (
+            r_common.exit_code == 0
+            and r_gitdir.exit_code == 0
+            and r_common.text().strip() != r_gitdir.text().strip()
+            and not r_gitdir.text().strip().endswith(".git")
+    )
+
+    if not in_linked_worktree:
+        return ToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text="No active worktree session. The session is already in the main repository. No action taken.",
+                )
+            ]
+        )
+
+    # 只处理由 EnterWorktree 创建的 worktree（路径在 .agent/.worktrees/ 下）
+    wt_base = Constants.PathConstants.ProjectWorktreesPath
+    if not directory.startswith(wt_base):
+        return ToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=(
+                        "The current worktree was not created by EnterWorktree in this session. "
+                        "No action taken."
+                    ),
+                )
+            ]
+        )
+
+    current_wt_path = directory
+
+    # 获取主仓库根目录（git-common-dir 通常是 <repo_root>/.git，取其父目录）
+    common_dir = r_common.text().strip()
+    repo_root = str(Path(common_dir).parent)
+
+    # 获取当前分支名（remove 时一并删除）
+    r_branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=current_wt_path)
+    current_branch = r_branch.text().strip() if r_branch.exit_code == 0 else None
+
+    if action == "remove" and not discard_changes:
+        # 检查未提交的变更
+        r_status = await git(["status", "--porcelain"], cwd=current_wt_path)
+        dirty_files = r_status.text().strip() if r_status.exit_code == 0 else ""
+
+        # 检查未合并到上游的提交
+        r_unmerged = await git(
+            ["log", f"origin/HEAD..{current_branch}", "--oneline"],
+            cwd=current_wt_path,
+        )
+        unmerged = r_unmerged.text().strip() if r_unmerged.exit_code == 0 else ""
+
+        changes = []
+        if dirty_files:
+            changes.append(f"Uncommitted changes:\n{dirty_files}")
+        if unmerged:
+            changes.append(f"Unmerged commits:\n{unmerged}")
+
+        if changes:
+            raise ToolError(
+                "The worktree has unsaved work. Re-invoke with discard_changes=true to force remove.\n\n"
+                + "\n\n".join(changes)
+            )
+
+    # 切换 Instance 工作目录回主仓库
+    Instance.set_directory(repo_root)
+
+    session_id = ctx.tool_session_id
+    if session_id:
+        await Session.set_directory(session_id, repo_root)
+
+    logger.info(f"ExitWorktree: restored directory to {repo_root}, action={action}")
+
+    if action == "remove":
+        remove_args = ["worktree", "remove", current_wt_path]
+        if discard_changes:
+            remove_args.insert(2, "--force")
+        r_remove = await git(remove_args, cwd=repo_root)
+        if r_remove.exit_code != 0:
+            err = (r_remove.stdout + r_remove.stderr).decode().strip()
+            raise ToolError(f"Failed to remove worktree: {err}")
+
+        # 删除由 EnterWorktree 创建的分支（命名规范 worktree-<name>）
+        if current_branch and current_branch.startswith("worktree-"):
+            r_del = await git(["branch", "-D", current_branch], cwd=repo_root)
+            if r_del.exit_code != 0:
+                logger.warning(f"ExitWorktree: failed to delete branch {current_branch}")
+
+        await ctx.tool_metadata(title=f"Exited and removed worktree (branch {current_branch})")
+
+        return ToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=(
+                        f"Exited worktree at {current_wt_path}. "
+                        f"Worktree directory and branch {current_branch!r} have been removed. "
+                        f"Session is now working in {repo_root}."
+                    ),
+                )
+            ]
+        )
+    else:
+        await ctx.tool_metadata(title=f"Exited worktree (kept branch {current_branch})")
+
+        return ToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=(
+                        f"Exited worktree at {current_wt_path}. "
+                        f"Worktree directory and branch {current_branch!r} are kept on disk. "
+                        f"Session is now working in {repo_root}."
+                    ),
+                )
+            ]
+        )

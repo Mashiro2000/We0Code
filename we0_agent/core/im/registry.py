@@ -24,9 +24,9 @@ class IMChannelRegistry:
 
     @classmethod
     def create(
-        cls,
-        platform: str,
-        config: BaseModel | dict[str, Any],
+            cls,
+            platform: str,
+            config: BaseModel | dict[str, Any],
     ) -> BaseIMChannel:
         key = platform.strip().lower()
         factory = cls._factories.get(key)

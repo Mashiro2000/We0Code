@@ -13,7 +13,7 @@ from typing import Any
 from loguru import logger
 from prompt_toolkit.enums import EditingMode
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
 from we0_agent.core.background.cron_scheduler import CronSchedulerManager
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import get_permission_state, PermissionNext
@@ -23,23 +23,24 @@ from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.btw import ask_btw
 from we0_agent.core.session.helper.loop_helper import PromptInput
 from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
-from we0_agent.ui.btw_panel import BtwPanel
-from we0_agent.ui.inline_completer import CompletionItem
 from we0_agent.core.session.message import CompactionPart, FilePart, MessageModel, TextPart, UserMessage
 from we0_agent.core.session.prompt import SessionPrompt
 from we0_agent.core.session.session import Session
-from we0_agent.ui.activity_status import ActivityStatus
 from we0_agent.core.storage import db as storage_db
+from we0_agent.core.team.runtime import TeamRuntimeRecovery
+from we0_agent.ui.activity_status import ActivityStatus
+from we0_agent.ui.btw_panel import BtwPanel
 from we0_agent.ui.console import console
+from we0_agent.ui.inline_completer import CompletionItem
 from we0_agent.ui.prompt import (
     build_waiting_prompt_hint,
     CustomPromptSession,
-    fade_current_prompt_hint,
     PromptMode,
     PromptStatus,
     set_current_prompt_hint,
     UserInput,
     set_current_prompt_indicator,
+    set_context_tokens,
     set_current_model_label,
     set_processing_state,
     toast,
@@ -52,6 +53,7 @@ from we0_agent.ui.slash import (
     shell_mode_registry,
 )
 from we0_agent.ui.tasks_panel import TaskPanelController, build_task_snapshot
+from we0_agent.ui.transcript import load_session_visible_token_total, repaint_session_transcript
 from we0_agent.ui.visualize import LiveView
 from we0_agent.ui.welcome import WelcomeInfoItem, build_default_info_items, print_welcome_card
 
@@ -61,6 +63,24 @@ _IMAGE_EXTENSIONS = {
     "image/gif": "gif",
     "image/webp": "webp",
 }
+
+
+def _estimate_turn_request_tokens(parts: list[Any]) -> int:
+    estimated = 0
+    for part in parts:
+        if isinstance(part, TextPart):
+            text = part.text.strip()
+            if text:
+                estimated += max(1, len(text) // 4)
+            continue
+        if isinstance(part, FilePart):
+            estimated += 85
+            continue
+        if isinstance(part, CompactionPart):
+            prompt = (part.prompt or "").strip()
+            if prompt:
+                estimated += max(1, len(prompt) // 4)
+    return estimated
 
 
 @dataclass(slots=True)
@@ -97,6 +117,7 @@ class Shell:
         self._editor_mode: EditingMode = EditingMode.EMACS
         self._prompt_session: CustomPromptSession | None = None
         self._notification_watcher_attached: bool = False
+        self._team_recovery_attempted: set[str] = set()
 
     @property
     def available_slash_commands(self) -> dict[str, SlashCommand]:
@@ -140,6 +161,39 @@ class Shell:
             console.print("Resume this session with:")
             console.print(f"we0 --resume {self._session_id}")
 
+    async def sync_session_context_tokens(self, session_id: str | None = None) -> int:
+        sid = session_id or self._session_id
+        if not sid:
+            set_context_tokens(0)
+            return 0
+        try:
+            total = await load_session_visible_token_total(sid)
+        except LookupError:
+            set_context_tokens(0)
+            return 0
+        set_context_tokens(total)
+        return total
+
+    async def _switch_foreground_session(self, session_id: str, *, repaint: bool = True) -> None:
+        if not session_id:
+            return
+        self._session_id = session_id
+        await self._recover_team_runtime(session_id)
+        if repaint:
+            await repaint_session_transcript(session_id, show_welcome=True, app_name=self.name)
+        await self.sync_session_context_tokens(session_id)
+
+        try:
+            model = await Session.get_last_model(session_id)
+            set_current_model_label(f"{model.provider_id}/{model.model_id}")
+        except Exception:
+            try:
+                mgr = model_card_manager
+                mc = mgr.find_model(mgr.default_model, mgr.default_provider)
+                set_current_model_label(f"{mc.provider_id}/{mc.id}")
+            except Exception:
+                set_current_model_label("")
+
     def _summarize_live_tasks(self, *, include_foreground_note: bool = True) -> str:
         snapshot = build_task_snapshot()
         lines: list[str] = []
@@ -164,7 +218,8 @@ class Shell:
             lines.append("The current command is running in the foreground and is not shown here.")
         return "\n".join(lines)
 
-    async def _handle_live_command(self, text: str) -> str | None:
+    async def _handle_live_command(self, text: str, *, session_id: str | None = None) -> str | None:
+        _ = session_id
         cmd_call = parse_slash_command_call(text)
         if cmd_call is None:
             return None
@@ -177,8 +232,8 @@ class Shell:
         if command.name == "tasks":
             if args.strip():
                 return (
-                    "/tasks does not take arguments.\n"
-                    + self._summarize_live_tasks()
+                        "/tasks does not take arguments.\n"
+                        + self._summarize_live_tasks()
                 )
             return self._summarize_live_tasks()
 
@@ -189,10 +244,20 @@ class Shell:
 
     async def _ensure_session(self) -> tuple[str, bool]:
         if self._session_id is not None:
+            await self._recover_team_runtime(self._session_id)
             return self._session_id, False
         row = await Session.create()
         self._session_id = row.id
         return row.id, True
+
+    async def _recover_team_runtime(self, session_id: str) -> None:
+        if session_id in self._team_recovery_attempted:
+            return
+        self._team_recovery_attempted.add(session_id)
+        try:
+            await TeamRuntimeRecovery.recover_for_session(session_id)
+        except Exception:
+            logger.exception("[TUI] failed to recover team runtime for session={}", session_id)
 
     async def _build_prompt_input(
             self,
@@ -214,6 +279,8 @@ class Shell:
             agent=agent,
             no_reply=no_reply,
             parts=parts,
+            mode=AgentMode.TUI,
+            source=ChannelSource.TUI,
         )
 
     async def run_compaction(self, custom_prompt: str = "") -> bool:
@@ -232,25 +299,28 @@ class Shell:
         model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
 
         try:
+            compaction_parts = [
+                CompactionPart(
+                    id="",
+                    message_id="",
+                    session_id="",
+                    auto=False,
+                    prompt=custom_prompt or None,
+                )
+            ]
             prompt_input = await self._build_prompt_input(
                 session_id=session_id,
                 model=model,
-                parts=[
-                    CompactionPart(
-                        id="",
-                        message_id="",
-                        session_id="",
-                        auto=False,
-                        prompt=custom_prompt or None,
-                    )
-                ],
+                parts=compaction_parts,
             )
+            request_tokens = _estimate_turn_request_tokens(compaction_parts)
             return await self._run_prompt_flow(
                 session_id=session_id,
                 prompt_input=prompt_input,
-                interactive_keyboard=False,
+                interactive_keyboard=True,
                 processing_status="compacting",
                 streaming_updates=True,
+                request_tokens=request_tokens,
             )
         except Exception as e:
             console.print(f"[red]Failed to summarize session: {e}[/red]")
@@ -264,30 +334,31 @@ class Shell:
             interactive_keyboard: bool,
             processing_status: ActivityStatus = "responding",
             streaming_updates: bool = True,
+            request_tokens: int | None = None,
     ) -> bool:
         mgr = model_card_manager
         mc = mgr.find_model(mgr.default_model, mgr.default_provider)
         model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
         cancel_event = asyncio.Event()
 
-        async def _queue_live_user_message(text: str) -> None:
+        async def _queue_live_user_message(target_session_id: str, text: str) -> None:
             # 在同一 session 内插入用户消息，不新起 loop；由当前 busy loop 在下一步消费。
             await SessionPrompt.prompt(
                 await self._build_prompt_input(
-                    session_id=session_id,
+                    session_id=target_session_id,
                     model=model,
                     no_reply=True,
                     parts=await resolve_prompt_parts(text),
                 )
             )
 
-        async def _btw_handler(question: str, panel: BtwPanel) -> None:
-            history = await Session.stream_messages(session_id)
-            result = await ask_btw(question, session_id, history)
-            if result:
-                panel.finish(result)
+        async def _btw_handler(target_session_id: str, question: str, panel: BtwPanel) -> None:
+            history = await Session.stream_messages(target_session_id)
+            result = await ask_btw(question, target_session_id, history)
+            if result.answer:
+                panel.finish(result.answer)
             else:
-                panel.finish_error()
+                panel.finish_error(result.error or "Failed to get answer.")
 
         slash_completions = [
             CompletionItem(
@@ -308,11 +379,23 @@ class Shell:
             cancel_event=cancel_event,
             interactive_keyboard=interactive_keyboard,
             streaming_updates=streaming_updates,
-            queue_user_message_cb=_queue_live_user_message if interactive_keyboard else None,
-            command_handler=self._handle_live_command if interactive_keyboard else None,
-            btw_handler=_btw_handler if interactive_keyboard else None,
+            session_queue_user_message_cb=_queue_live_user_message if interactive_keyboard else None,
+            session_command_handler=(
+                lambda target_session_id, text: self._handle_live_command(text, session_id=target_session_id)
+            ) if interactive_keyboard else None,
+            session_btw_handler=_btw_handler if interactive_keyboard else None,
             draft_provider=lambda: self._get_session_draft(session_id),
             draft_setter=lambda text: self._set_session_draft(text, session_id=session_id),
+            session_draft_provider=self._get_session_draft if interactive_keyboard else None,
+            session_draft_setter=(
+                lambda target_session_id, text: self._set_session_draft(
+                    text,
+                    session_id=target_session_id,
+                )
+            ) if interactive_keyboard else None,
+            session_switch_cb=(
+                lambda target_session_id: self._switch_foreground_session(target_session_id, repaint=False)
+            ) if interactive_keyboard else None,
             idle_status=processing_status if not interactive_keyboard else None,
             default_content_status=processing_status,
             slash_completions=slash_completions,
@@ -337,7 +420,7 @@ class Shell:
             SessionPrompt.cancel(session_id)
 
         self._active_command = True
-        set_processing_state(True, processing_status)
+        set_processing_state(True, processing_status, request_tokens=request_tokens)
         if interactive_keyboard:
             hint_style, hint_text = (
                 self._prompt_session.waiting_hint()
@@ -415,6 +498,8 @@ class Shell:
         if command is not None:
             return await self.run_command(command)
 
+        await self.sync_session_context_tokens(self._session_id)
+
         try:
             mgr = model_card_manager
             mc = mgr.find_model(mgr.default_model, mgr.default_provider)
@@ -460,6 +545,11 @@ class Shell:
 
                     ctrl_c_armed_until = 0.0
                     if not user_input:
+                        continue
+
+                    switch_session_id = getattr(user_input, "switch_session_id", None)
+                    if switch_session_id:
+                        await self._switch_foreground_session(switch_session_id)
                         continue
 
                     if user_input.command in ["exit", "quit"]:
@@ -509,18 +599,21 @@ class Shell:
         mgr = model_card_manager
         mc = mgr.find_model(mgr.default_model, mgr.default_provider)
         model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        resolved_parts = await resolve_prompt_parts(command)
         prompt_input = await self._build_prompt_input(
             session_id=session_id,
             model=model,
-            parts=await resolve_prompt_parts(command),
+            parts=resolved_parts,
             override_agent="plan",
             use_session_agent=False,
         )
+        request_tokens = _estimate_turn_request_tokens(resolved_parts)
         await self._run_prompt_flow(
             session_id=session_id,
             prompt_input=prompt_input,
             interactive_keyboard=True,
             processing_status="responding",
+            request_tokens=request_tokens,
         )
 
     async def _run_shell_command(self, command: str) -> None:
@@ -601,6 +694,20 @@ class Shell:
         if self._notification_watcher_attached:
             return
 
+        def _on_message_part_updated(msg: Any) -> None:
+            payload = msg.payload
+            part = getattr(payload, "part", None)
+            if not isinstance(part, TextPart):
+                return
+            if part.session_id != self._session_id:
+                return
+            metadata = part.metadata or {}
+            if not isinstance(metadata, dict):
+                return
+            if metadata.get("source") != "team_message":
+                return
+            return
+
         def _on_session_status(msg: Any) -> None:
             p = msg.payload
             if p.session_id != self._session_id:
@@ -612,6 +719,7 @@ class Shell:
             self._active_command = True
             self._start_background_task(self._watch_resumed_session())
 
+        self._bus_unsubs.append(Bus.subscribe(BusEvents.MessagePartUpdated, _on_message_part_updated))
         self._bus_unsubs.append(Bus.subscribe(BusEvents.SessionStatus, _on_session_status))
         self._notification_watcher_attached = True
 
@@ -637,6 +745,8 @@ class Shell:
             self._active_command = False
 
     async def run_command(self, user_input: str | UserInput, *, interactive_keyboard: bool = True) -> bool:
+        logger.info("[TUI] run_command called with input={}",
+                    user_input if isinstance(user_input, str) else getattr(user_input, 'command', '?'))
         session_id, _ = await self._ensure_session()
 
         mgr = model_card_manager
@@ -648,18 +758,21 @@ class Shell:
             set_current_prompt_indicator(user_input.mode, user_input.status)
         else:
             set_current_prompt_indicator(PromptMode.AGENT, PromptStatus.DEFAULT)
+        resolved_parts = await self._resolve_user_parts(user_input)
         prompt_input = await self._build_prompt_input(
             session_id=session_id,
             model=model,
-            parts=await self._resolve_user_parts(user_input),
+            parts=resolved_parts,
             override_agent=override_agent,
             use_session_agent=override_agent is None,
         )
+        request_tokens = _estimate_turn_request_tokens(resolved_parts)
         return await self._run_prompt_flow(
             session_id=session_id,
             prompt_input=prompt_input,
             interactive_keyboard=interactive_keyboard,
             processing_status="responding",
+            request_tokens=request_tokens,
         )
 
     def _enqueue_command(self, command: str | UserInput) -> None:
@@ -668,7 +781,6 @@ class Shell:
         else:
             payload = UserInput(mode=PromptMode.AGENT, command=command)
         self._command_queue.put_nowait(payload)
-        set_processing_state(True, "waiting")
 
     async def _ensure_command_worker(self) -> None:
         if self._command_worker_task is not None and not self._command_worker_task.done():
@@ -694,12 +806,12 @@ class Shell:
             try:
                 set_processing_state(True, "responding")
                 await self.run_command(queued_command, interactive_keyboard=True)
+            except Exception as _worker_exc:
+                logger.error("[TUI] _command_worker exception: {}", _worker_exc, exc_info=True)
             finally:
                 self._command_queue.task_done()
                 if self._command_queue.qsize() == 0:
                     set_processing_state(False)
-                else:
-                    set_processing_state(True, "waiting")
 
     def _start_background_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)

@@ -1,5 +1,6 @@
 from textwrap import dedent
 from typing import Optional
+from xml.sax.saxutils import escape
 
 import aiofiles
 from fastmcp import FastMCP
@@ -13,6 +14,13 @@ from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.skills.skills_scanner import skill_scanner
 
 mcp = FastMCP()
+
+
+def _require_ctx(ctx: ToolContext | None) -> ToolContext:
+    if ctx is None:
+        raise ToolError("Tool context is required")
+    return ctx
+
 
 description = dedent("""\
 Execute a skill within the main conversation
@@ -38,6 +46,10 @@ Important:
 """).strip()
 
 
+def _xml_attr(value: str) -> str:
+    return escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
 @mcp.tool(
     name=Constants.ToolNames.SKILL,
     description=description
@@ -45,36 +57,53 @@ Important:
 async def skill_tool(
         skill: str = Field(description="The skill name. E.g., 'commit', 'review-pr', or 'pdf'"),
         args: Optional[str] = Field(default=None, description="Optional arguments for the skill"),
-        ctx: ToolContext = None
+        ctx: ToolContext | None = None
 ):
+    ctx = _require_ctx(ctx)
+    requested_skill = str(skill or "").strip()
+    if not requested_skill:
+        raise ToolError("Skill name cannot be empty.")
+
+    skill_card = await skill_scanner.get_skills(requested_skill)
+    if skill_card is None:
+        available_skills = [s.name for s in await skill_scanner.list_skills()]
+        raise ToolError(
+            f"Skill '{requested_skill}' not found. Available skills: {', '.join(available_skills)}"
+        )
+
+    resolved_name = skill_card.name
     # 权限检查
     await ctx.tool_ask(
         permission=Constants.PermissionNames.SKILL,
-        patterns=[skill],
-        always=[skill],
+        patterns=[resolved_name],
+        always=[resolved_name],
     )
 
     # 更新 title
-    await ctx.tool_metadata(title=f"Loaded skill: {skill}")
-    skill_md = await skill_scanner.find_skill_md(skill)
+    await ctx.tool_metadata(
+        title=f"Loaded skill: {resolved_name}",
+        metadata={
+            "requested_skill": requested_skill,
+            "resolved_skill": resolved_name,
+        },
+    )
+    skill_md = await skill_scanner.find_skill_md(requested_skill)
 
     if skill_md is None:
-        available_skills = [s.name for s in skill_scanner.skills]
-        raise ToolError(f"Skill '{skill}' not found. Available skills: {', '.join(available_skills)}")
+        raise ToolError(f"Skill '{resolved_name}' has no readable SKILL.md file.")
 
     async with aiofiles.open(skill_md, mode="r") as f:
         content = await f.read()
     _, body = skill_scanner.parse_frontmatter(content)
-    skill_card = await skill_scanner.get_skills(skill)
-    if skill_card is None:
-        raise ToolError(f"Skill '{skill}' not found.")
-
-    text = f"""<skill name="{skill_card.name}" location="{skill_card.location}\""""
+    text = (
+        f'<skill name="{_xml_attr(skill_card.name)}" '
+        f'location="{_xml_attr(skill_card.location)}"'
+    )
     if skill_card.allowed_tools:
-        text += f""" allowed_tools="{','.join(skill_card.allowed_tools)}\""""
+        text += f' allowed_tools="{_xml_attr(",".join(skill_card.allowed_tools))}"'
     if args:
-        text += f""" args="{args}\""""
-    text += f""">\n{body}\n</skill>"""
+        text += f' args="{_xml_attr(args)}"'
+    text += f">\n{body}\n</skill>"
     return ToolResult(
         content=[
             TextContent(

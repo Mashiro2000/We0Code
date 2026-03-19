@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -24,6 +25,12 @@ class DirectoryResult(BaseModel):
 
 class Project:
     @staticmethod
+    def directory_id(directory: str) -> str:
+        normalized = os.path.abspath(directory)
+        digest = hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:16]
+        return f"dir-{digest}"
+
+    @staticmethod
     def git_path(cwd: str, name: str) -> str:
         name = name.rstrip("\r\n")
         if not name:
@@ -44,8 +51,8 @@ class Project:
 
         if not git_dir:
             return DirectoryResult(
-                project=ProjectInfo(id="global", worktree="/"),
-                sandbox="/",
+                project=ProjectInfo(id=cls.directory_id(directory), worktree=directory),
+                sandbox=directory,
             )
 
         sandbox = os.path.dirname(git_dir)
@@ -61,7 +68,7 @@ class Project:
 
         if not git_binary:
             return DirectoryResult(
-                project=ProjectInfo(id=project_id or "global", worktree=sandbox),
+                project=ProjectInfo(id=project_id or cls.directory_id(sandbox), worktree=sandbox),
                 sandbox=sandbox,
             )
 
@@ -73,7 +80,7 @@ class Project:
                 project_id = roots[0] if roots else None
             else:
                 return DirectoryResult(
-                    project=ProjectInfo(id="global", worktree=sandbox),
+                    project=ProjectInfo(id=cls.directory_id(sandbox), worktree=sandbox),
                     sandbox=sandbox,
                 )
             if project_id:
@@ -84,7 +91,7 @@ class Project:
 
         if not project_id:
             return DirectoryResult(
-                project=ProjectInfo(id="global", worktree=sandbox),
+                project=ProjectInfo(id=cls.directory_id(sandbox), worktree=sandbox),
                 sandbox=sandbox,
             )
 

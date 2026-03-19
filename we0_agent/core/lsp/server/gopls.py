@@ -14,6 +14,7 @@ from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root
 
+
 class GoplsServer:
 
     @property
@@ -133,11 +134,12 @@ class GoplsServer:
         combined_path = os.pathsep.join([p for p in paths if p])
 
         # 在合并后的路径中查找
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             shutil.which,
             cmd,
             path=combined_path
         )
+        return result if isinstance(result, str) else None
 
 
 # 导出 Gopls 服务器实例

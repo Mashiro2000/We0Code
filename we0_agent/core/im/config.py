@@ -28,6 +28,8 @@ class TelegramIMConfig(IMChannelConfig):
     platform: Literal["telegram"] = "telegram"
     bot_token: SecretStr
     api_base: str = "https://api.telegram.org"
+    trust_env: bool = True
+    proxy_url: str = ""
     allowed_chat_ids: list[str] = Field(default_factory=list)
     allowed_user_ids: list[str] = Field(default_factory=list)
     require_mention_in_groups: bool = True

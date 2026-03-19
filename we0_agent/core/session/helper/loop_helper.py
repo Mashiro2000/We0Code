@@ -11,13 +11,14 @@ import aiofiles
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.notification import notification_manager
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import StreamInput, stream as llm_stream
 from we0_agent.core.session.message import (
     AgentPart,
@@ -25,6 +26,7 @@ from we0_agent.core.session.message import (
     CompactionPart,
     FilePart,
     MessageModel,
+    Part,
     PatchPart,
     TextPart,
     TimeCreated,
@@ -63,9 +65,9 @@ FILE_MENTION_REGEX = re.compile(r"(?:(?<=^)|(?<=\s))@([^\s`]+)")
 LINE_SELECTOR_NUMERIC_REGEX = re.compile(r"^(?P<start>\d+)(?:-L?(?P<end>\d+))?$")
 LINE_SELECTOR_FRAGMENT_REGEX = re.compile(r"^L?(?P<start>\d+)(?:-L?(?P<end>\d+))?$")
 
-MAX_TRUNCATE_LINES = 2000
-MAX_TRUNCATE_BYTES = 50 * 1024
-MAX_MENTION_RANGE_LINES = 2000
+MAX_TRUNCATE_LINES: int = 2000
+MAX_TRUNCATE_BYTES: int = 50 * 1024
+MAX_MENTION_RANGE_LINES: int = 2000
 MENTION_TRAILING_PUNCH = ".,;:!?)]}>'\"，。！？；：、）】》〉」』】”’"
 
 
@@ -80,6 +82,9 @@ class PromptInput(BaseModel):
     system: Optional[str] = None
     variant: Optional[str] = None
     parts: List[PromptPartInput] = Field(default_factory=list)
+    mode: AgentMode = Field(default=AgentMode.TUI)
+    source: Optional[ChannelSource] = Field(default=None)
+    user_id: Optional[str] = None  # e.g. "telegram:123456" for memory isolation
 
 
 class TruncateResult(BaseModel):
@@ -177,7 +182,7 @@ def resolve_stream_reasoning_options(
     if not get_thinking_enabled():
         return {}
 
-    reasoning = SettingsStore.current().model.reasoning
+    reasoning = SettingsStore.current().chat.reasoning
     resolved: Dict[str, Any] = {}
     if reasoning.reasoning_effort is not None:
         resolved["reasoning_effort"] = reasoning.reasoning_effort
@@ -354,9 +359,9 @@ def filter_compacted(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
         for mwp in msgs
         for info in [mwp.info]
         if (
-            isinstance(info, AssistantMessage)
-            and info.summary
-            and info.finish
+                isinstance(info, AssistantMessage)
+                and info.summary
+                and info.finish
         )
     }
 
@@ -364,9 +369,9 @@ def filter_compacted(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
     for i, mwp in enumerate(msgs):
         info = mwp.info
         if (
-            isinstance(info, UserMessage)
-            and info.id in completed
-            and any(isinstance(p, CompactionPart) for p in mwp.parts)
+                isinstance(info, UserMessage)
+                and info.id in completed
+                and any(isinstance(p, CompactionPart) for p in mwp.parts)
         ):
             cutoff = i
     if cutoff >= 0:
@@ -491,15 +496,28 @@ def build_user_model_content(parts: List[Any]) -> Optional[Union[str, List[Dict[
     # Persisted parts are loaded by part id order, so synthetic reminders created
     # after the user's text can appear later in history. Reorder here so synthetic
     # context blocks are always presented before real user-provided content.
-    synthetic_blocks: List[Dict[str, Any]] = []
+    # Alma priority is:
+    #   1. se  (semantic memory)
+    #   2. Ye  (context reminder)
+    #   3. other synthetic reminders
+    #   4. real user-provided content
+    def _synthetic_priority(part: TextPart) -> int:
+        source = (part.metadata or {}).get("source")
+        if source == "semantic_memory":
+            return -200
+        if source == "context_reminder":
+            return -100
+        return 0
+
+    synthetic_blocks: List[tuple[int, int, Dict[str, Any]]] = []
     user_blocks: List[Dict[str, Any]] = []
-    for part in parts:
+    for idx, part in enumerate(parts):
         if isinstance(part, TextPart):
             if part.ignored or not part.text:
                 continue
             block = {"type": "text", "text": part.text}
             if part.synthetic:
-                synthetic_blocks.append(block)
+                synthetic_blocks.append((_synthetic_priority(part), idx, block))
             else:
                 user_blocks.append(block)
             continue
@@ -508,7 +526,8 @@ def build_user_model_content(parts: List[Any]) -> Optional[Union[str, List[Dict[
             if block is not None:
                 user_blocks.append(block)
 
-    content_blocks = [*synthetic_blocks, *user_blocks]
+    synthetic_blocks.sort(key=lambda item: (item[0], item[1]))
+    content_blocks = [*(block for _, _, block in synthetic_blocks), *user_blocks]
     if not content_blocks:
         return None
     if len(content_blocks) == 1 and content_blocks[0].get("type") == "text":
@@ -700,7 +719,7 @@ async def resolve_prompt_parts(template: str) -> List[PromptPartInput]:
     return parts
 
 
-async def expand_file_part(part: FilePart) -> List[PromptPartInput]:
+async def expand_file_part(part: FilePart) -> List[Part]:
     parsed = urlparse(part.url)
     if parsed.scheme != "file":
         return [part]
@@ -855,11 +874,14 @@ async def create_user_message(_input: PromptInput) -> MessageWithParts:
         system=_input.system,
         tools=_input.tools,
         variant=_input.variant,
+        mode=_input.mode,
+        source=_input.source,
+        user_id=_input.user_id,
     )
 
     # Process parts
     # Expand FilePart to synthetic text so model sees actual file content
-    parts: List[PromptPartInput] = []
+    parts: List[Part] = []
     for p in _input.parts:
         part_id = p.id or ascending_id("part")
         assigned = p.model_copy(update={
@@ -963,7 +985,10 @@ async def inject_system_reminders(
         last_finished: Optional[AssistantMessage],
         provider_id: str,
         model_id: str,
-) -> List[MessageWithParts]:
+        mode: AgentMode = AgentMode.TUI,
+        source: Optional["ChannelSource"] = None,
+        user_id: Optional[str] = None,
+) -> tuple[List[MessageWithParts], Optional[List[str]]]:
     def _first_user() -> Optional[MessageWithParts]:
         return next((m for m in msgs if isinstance(m.info, UserMessage)), None)
 
@@ -1020,8 +1045,12 @@ async def inject_system_reminders(
     from we0_agent.core.session.tool_resolver import ToolResolver
     from we0_agent.core.mcp.mcp_manager import MCPServerManager
     if ToolResolver.supports_feature(provider_id, model_id, "defer_loading"):
-        all_tools = await MCPServerManager.get_tools()
-        lazy_names = MCPServerManager.get_lazy_tool_names(all_tools)
+        all_tools = ToolResolver.filter_tools_for_mode(
+            await MCPServerManager.get_tools(session_id=session_id),
+            mode=mode,
+            source=source,
+        )
+        lazy_names = MCPServerManager.get_lazy_tool_names(all_tools, session_id=session_id)
         if lazy_names:
             deferred_block = "\n".join([
                 "<available-deferred-tools>",
@@ -1143,7 +1172,79 @@ async def inject_system_reminders(
                 ))
                 break
 
-    return msgs
+    # --- (6) Context reminder (Ye) — datetime + emotion + fatigue + tasks + memory ---
+    selected_skills: Optional[List[str]] = None
+
+    if mode.is_im:
+        # Extract last user text for semantic memory retrieval
+        last_user_mwp = _last_user()
+        user_text = ""
+        if last_user_mwp:
+            for part in last_user_mwp.parts:
+                if isinstance(part, TextPart) and not part.synthetic and part.text.strip():
+                    user_text = part.text.strip()
+                    break
+
+        # Deduplicate: skip if already injected this step
+        anchor = _current_user_anchor()
+        already_injected = anchor and any(
+            isinstance(p, TextPart) and p.metadata and p.metadata.get("source") in ("context_reminder",
+                                                                                    "semantic_memory")
+            for p in anchor.parts
+        )
+        if anchor:
+            from we0_agent.core.session.context_builder import ContextBuilder
+            ctx_builder = ContextBuilder(
+                session_id=session_id,
+                provider_id=provider_id,
+                model_id=model_id,
+                mode=mode,
+                source=source,
+                user_id=user_id,
+            )
+        else:
+            ctx_builder = None
+
+        if ctx_builder and already_injected:
+            selected_skills = await ctx_builder.analyze_skills(user_text)
+
+        if anchor and not already_injected and ctx_builder:
+            # Alma-style parallel analysis for semantic memory, volatile context, and skill selection.
+            se_payload, reminder_text, selected_skills = await asyncio.gather(
+                ctx_builder.build_semantic_memory(user_text),
+                ctx_builder.build_context_reminder(user_text=user_text),
+                ctx_builder.analyze_skills(user_text),
+            )
+
+            # (6a) Semantic memory — prepend to user message (Alma L33512-33519)
+            if se_payload:
+                anchor.parts.insert(0, TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=anchor.info.id,
+                    text=se_payload.text,
+                    synthetic=True,
+                    metadata={
+                        "source": "semantic_memory",
+                        "memories": [
+                            {"id": memory.id, "content": memory.content}
+                            for memory in se_payload.memories
+                        ],
+                    },
+                ))
+                logger.info("[inject] semantic memory (se) prepended")
+            if reminder_text:
+                anchor.parts.append(TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=anchor.info.id,
+                    text=f"[Context: {reminder_text}]",
+                    synthetic=True,
+                    metadata={"source": "context_reminder"},
+                ))
+                logger.info("[inject] context reminder (Ye) injected")
+
+    return msgs, selected_skills
 
 
 async def insert_reminders(
@@ -1360,7 +1461,6 @@ async def ensure_title(
 
     # Use fast tier model if available, fallback to current model
     try:
-        from we0_agent.core.provider.model_provider import model_card_manager
         title_provider_id, title_model_id = model_card_manager.get_tier_model_ids("fast")
     except Exception:
         title_provider_id, title_model_id = provider_id, model_id

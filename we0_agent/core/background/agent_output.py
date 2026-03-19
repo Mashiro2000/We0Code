@@ -14,7 +14,7 @@ JSONL 格式（每行一个 JSON）：
 """
 import asyncio
 from pathlib import Path
-from typing import Callable, Literal, Optional, Union
+from typing import Any, Callable, Literal, Optional, Union
 
 import aiofiles
 from loguru import logger
@@ -40,6 +40,20 @@ class PartEntry(BaseModel):
 OutputEntry = Union[MessageEntry, PartEntry]
 
 
+def _token_total(tokens: Any) -> int:
+    total = getattr(tokens, "total", None)
+    if isinstance(total, (int, float)) and total > 0:
+        return int(total)
+
+    input_tokens = int(getattr(tokens, "input", 0) or 0)
+    output_tokens = int(getattr(tokens, "output", 0) or 0)
+    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
+    cache = getattr(tokens, "cache", None)
+    cache_read = int(getattr(cache, "read", 0) or 0) if cache is not None else 0
+    cache_write = int(getattr(cache, "write", 0) or 0) if cache is not None else 0
+    return max(input_tokens + output_tokens + reasoning_tokens + cache_read + cache_write, 0)
+
+
 class AgentOutputWriter:
     """
     订阅指定 session 的 Bus 事件，把消息/part 写入 JSONL output 文件。
@@ -54,10 +68,10 @@ class AgentOutputWriter:
     """
 
     def __init__(
-        self,
-        session_id: str,
-        output_file: str,
-        on_progress: Callable[[int, int], None] | None = None,
+            self,
+            session_id: str,
+            output_file: str,
+            on_progress: Callable[[int, int], None] | None = None,
     ):
         self.session_id = session_id
         self.output_file = output_file
@@ -134,7 +148,7 @@ class AgentOutputWriter:
         # StepFinishPart：累加 tokens
         if isinstance(part, StepFinishPart):
             tokens = part.tokens
-            self.total_tokens += tokens.total or (tokens.input + tokens.output)
+            self.total_tokens += _token_total(tokens)
             self._emit_progress()
 
         self._queue.put_nowait(PartEntry(data=part))

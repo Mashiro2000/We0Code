@@ -45,11 +45,11 @@ def build_task_snapshot() -> TaskPanelSnapshot:
 
 class TaskPanel:
     def __init__(
-        self,
-        controller: TaskPanelController,
-        *,
-        notify: Callable[[str], None],
-        input_frame: InputFrameRenderer | None = None,
+            self,
+            controller: TaskPanelController,
+            *,
+            notify: Callable[[str], None],
+            input_frame: InputFrameRenderer | None = None,
     ) -> None:
         self._controller = controller
         self._notify = notify
@@ -170,11 +170,11 @@ class TaskPanel:
         return 0
 
     def _render_detail(
-        self,
-        item: TaskPanelItem,
-        *,
-        width: int,
-        toast_text: str,
+            self,
+            item: TaskPanelItem,
+            *,
+            width: int,
+            toast_text: str,
     ) -> FormattedText:
         if item.kind == "shell":
             output_lines, total_lines = self._store.read_shell_output(item.output_file)

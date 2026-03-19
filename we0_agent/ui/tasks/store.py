@@ -5,11 +5,18 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
-from we0_agent.ui.tool_labels import first_command_line
 from we0_agent.core.background.agent_manager import BackgroundAgentInfo
 from we0_agent.core.background.shell_manager import ShellInfo
-from we0_agent.ui.tasks.models import AgentDetail, AgentToolProgress, TaskItem, TaskSnapshot
+from we0_agent.ui.tasks.models import (
+    AgentDetail,
+    AgentToolProgress,
+    TaskItem,
+    TaskSnapshot,
+    ToolProgressStatus,
+)
+from we0_agent.ui.tool_labels import first_command_line
 
 _RECENT_TOOL_LIMIT = 5
 _SHELL_OUTPUT_LINE_LIMIT = 9
@@ -23,10 +30,10 @@ class _FileCacheEntry:
 
 class TaskStore:
     def __init__(
-        self,
-        *,
-        shells_provider: Callable[[], list[ShellInfo]],
-        agents_provider: Callable[[], list[BackgroundAgentInfo]],
+            self,
+            *,
+            shells_provider: Callable[[], list[ShellInfo]],
+            agents_provider: Callable[[], list[BackgroundAgentInfo]],
     ) -> None:
         self._shells_provider = shells_provider
         self._agents_provider = agents_provider
@@ -60,9 +67,9 @@ class TaskStore:
         cached_text = self._file_cache.get(output_file)
         cached_detail = self._agent_detail_cache.get(output_file)
         if (
-            cached_text is not None
-            and cached_detail is not None
-            and cached_text.signature == signature
+                cached_text is not None
+                and cached_detail is not None
+                and cached_text.signature == signature
         ):
             return cached_detail
 
@@ -187,21 +194,17 @@ def _parse_agent_detail(content: str) -> AgentDetail:
 
         if part_type == "step-finish":
             tokens = data.get("tokens") or {}
-            total = tokens.get("total")
-            if isinstance(total, (int, float)) and total > 0:
-                token_count += int(total)
-            else:
-                token_count += int(tokens.get("input") or 0)
-                token_count += int(tokens.get("output") or 0)
+            token_count += _token_total_from_dict(tokens)
             continue
 
         if part_type != "tool":
             continue
 
         state = data.get("state") or {}
-        status = str(state.get("status") or "")
-        if status not in {"running", "completed", "error"}:
+        status_raw = str(state.get("status") or "")
+        if status_raw not in {"running", "completed", "error"}:
             continue
+        status = cast(ToolProgressStatus, status_raw)
         title = str(state.get("title") or data.get("tool") or "").strip()
         if not title:
             continue
@@ -217,6 +220,43 @@ def _parse_agent_detail(content: str) -> AgentDetail:
         recent_tools=recent_tools,
         tool_use_count=len(tool_states),
         token_count=token_count,
+    )
+
+
+def _safe_int(value: object) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _token_total_from_dict(tokens: object) -> int:
+    if not isinstance(tokens, dict):
+        return 0
+
+    token_map: dict[str, object] = {str(key): value for key, value in tokens.items()}
+
+    total = token_map.get("total")
+    if isinstance(total, (int, float)) and total > 0:
+        return int(total)
+
+    cache = token_map.get("cache")
+    cache_dict: dict[str, object] = (
+        {str(key): value for key, value in cache.items()}
+        if isinstance(cache, dict)
+        else {}
+    )
+    return max(
+        _safe_int(token_map.get("input"))
+        + _safe_int(token_map.get("output"))
+        + _safe_int(token_map.get("reasoning"))
+        + _safe_int(cache_dict.get("read"))
+        + _safe_int(cache_dict.get("write")),
+        0,
     )
 
 

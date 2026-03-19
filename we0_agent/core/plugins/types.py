@@ -119,26 +119,26 @@ class SupportsLLMHeadersHook(Protocol):
 @runtime_checkable
 class SupportsToolExecuteBeforeHook(Protocol):
     def tool_execute_before(
-        self,
-        input: ToolExecuteBeforeHookInput,
-        output: ToolExecuteBeforeHookOutput,
+            self,
+            input: ToolExecuteBeforeHookInput,
+            output: ToolExecuteBeforeHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsToolExecuteAfterHook(Protocol):
     def tool_execute_after(
-        self,
-        input: ToolExecuteAfterHookInput,
-        output: ToolExecuteAfterHookOutput,
+            self,
+            input: ToolExecuteAfterHookInput,
+            output: ToolExecuteAfterHookOutput,
     ) -> HookResult: ...
 
 
 PluginInstance: TypeAlias = (
-    SupportsLLMParamsHook
-    | SupportsLLMHeadersHook
-    | SupportsToolExecuteBeforeHook
-    | SupportsToolExecuteAfterHook
+        SupportsLLMParamsHook
+        | SupportsLLMHeadersHook
+        | SupportsToolExecuteBeforeHook
+        | SupportsToolExecuteAfterHook
 )
 
 Plugin = Callable[[PluginContext], PluginInstance | Awaitable[PluginInstance]]

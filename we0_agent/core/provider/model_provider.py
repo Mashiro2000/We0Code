@@ -9,7 +9,7 @@ from typing import Dict, Optional
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.domain.entities.model_card import ModelCard, ProviderCard
+from we0_agent.common.domain.entities.model_card import ModelCard, ModelKind, ProviderCard
 from we0_agent.common.settings.settings import SettingsStore
 
 
@@ -27,21 +27,36 @@ class ModelTiers(BaseModel):
 class ModelCardManager(BaseModel):
     providers: Dict[str, ProviderCard]
 
-    def find_model(self, model_id: str, provider_id: Optional[str] = None) -> ModelCard:
+    def find_model(
+            self,
+            model_id: str,
+            provider_id: Optional[str] = None,
+            *,
+            kind: ModelKind | None = "chat",
+    ) -> ModelCard:
         if provider_id is None:
             provider_id = self.default_provider
         provider = self.providers.get(provider_id)
         if not provider or not provider.enabled:
             raise KeyError(f"provider '{provider_id}' not found or disabled")
         for model in provider.models:
-            if model.id == model_id and model.enabled:
+            if self._matches_model(model, model_id=model_id, kind=kind):
                 return model
-        raise KeyError(f"model '{model_id}' not found or disabled under provider '{provider_id}'")
+        kind_hint = f" with kind '{kind}'" if kind is not None else ""
+        raise KeyError(
+            f"model '{model_id}' not found or disabled under provider '{provider_id}'{kind_hint}"
+        )
 
-    def find_model_with_fallback(self, model_id: str, provider_id: Optional[str] = None) -> ModelCard:
+    def find_model_with_fallback(
+            self,
+            model_id: str,
+            provider_id: Optional[str] = None,
+            *,
+            kind: ModelKind | None = "chat",
+    ) -> ModelCard:
         target_provider_id = provider_id or self.default_provider
         try:
-            return self.find_model(model_id, target_provider_id)
+            return self.find_model(model_id, target_provider_id, kind=kind)
         except KeyError:
             pass
 
@@ -54,11 +69,12 @@ class ModelCardManager(BaseModel):
 
         for provider_id_, provider in enabled_providers:
             for model in provider.models:
-                if model.id == model_id and model.enabled:
+                if self._matches_model(model, model_id=model_id, kind=kind):
                     return model
 
+        kind_hint = f" with kind '{kind}'" if kind is not None else ""
         raise KeyError(
-            f"model '{model_id}' not found in any enabled providers "
+            f"model '{model_id}'{kind_hint} not found in any enabled providers "
             f"(tried: {target_provider_id} and {len(enabled_providers)} fallback providers)"
         )
 
@@ -67,16 +83,18 @@ class ModelCardManager(BaseModel):
         if key not in {"fast", "pro", "max"}:
             raise KeyError(f"unknown or unset model tier: {tier!r}, expected one of: fast/pro/max")
         ref = self._resolve_ref(
-            getattr(SettingsStore.current().model.tiers, key).provider_id,
-            getattr(SettingsStore.current().model.tiers, key).model_id,
+            getattr(SettingsStore.current().chat.tiers, key).provider_id,
+            getattr(SettingsStore.current().chat.tiers, key).model_id,
         )
         return ref.provider_id, ref.model_id
 
     def resolve_model_selector(
-        self,
-        selector: str,
-        provider_id: Optional[str] = None,
-        _visited: Optional[set[str]] = None,
+            self,
+            selector: str,
+            provider_id: Optional[str] = None,
+            *,
+            kind: ModelKind | None = "chat",
+            _visited: Optional[set[str]] = None,
     ) -> ModelCard:
         raw = (selector or "").strip()
         if not raw:
@@ -90,33 +108,39 @@ class ModelCardManager(BaseModel):
 
         if lowered in {"fast", "pro", "max"}:
             resolved_provider_id, resolved_model_id = self.get_tier_model_ids(lowered)
-            return self.find_model(resolved_model_id, resolved_provider_id)
+            return self.find_model(resolved_model_id, resolved_provider_id, kind=kind)
 
         if ":" in raw:
             pid, mid = raw.split(":", 1)
             pid, mid = pid.strip(), mid.strip()
             if pid in self.providers and mid:
-                return self.find_model(mid, pid)
+                return self.find_model(mid, pid, kind=kind)
 
         if "/" in raw:
             pid, mid = raw.split("/", 1)
             pid, mid = pid.strip(), mid.strip()
             if pid in self.providers and mid:
                 try:
-                    return self.find_model(mid, pid)
+                    return self.find_model(mid, pid, kind=kind)
                 except KeyError:
                     pass
 
-        return self.find_model_with_fallback(raw, provider_id)
+        return self.find_model_with_fallback(raw, provider_id, kind=kind)
 
-    def resolve_model_ids(self, selector: str, provider_id: Optional[str] = None) -> tuple[str, str]:
-        card = self.resolve_model_selector(selector, provider_id)
+    def resolve_model_ids(
+            self,
+            selector: str,
+            provider_id: Optional[str] = None,
+            *,
+            kind: ModelKind | None = "chat",
+    ) -> tuple[str, str]:
+        card = self.resolve_model_selector(selector, provider_id, kind=kind)
         if not card.provider_id:
             raise KeyError(f"resolved model '{card.id}' has empty provider_id")
         return card.provider_id, card.id
 
     def default_model_card(self) -> ModelCard:
-        return self.find_model(self.default_model, self.default_provider)
+        return self.find_model(self.default_model, self.default_provider, kind="chat")
 
     def get_active_provider(self, provider_id: Optional[str] = None) -> ProviderCard:
         if provider_id is None:
@@ -126,12 +150,20 @@ class ModelCardManager(BaseModel):
             raise KeyError(f"provider '{provider_id}' not found or disabled")
         return provider
 
-    def get_all_models(self, provider_id: Optional[str] = None) -> list[ModelCard]:
+    def get_all_models(
+            self,
+            provider_id: Optional[str] = None,
+            *,
+            kind: ModelKind | None = "chat",
+    ) -> list[ModelCard]:
         if provider_id is not None:
             provider = self.providers.get(provider_id)
             if not provider or not provider.enabled:
                 raise KeyError(f"provider '{provider_id}' not found or disabled")
-            return [model for model in provider.models if model.enabled]
+            return [
+                model for model in provider.models
+                if self._matches_model(model, kind=kind)
+            ]
 
         all_models: list[ModelCard] = []
         enabled_providers = [
@@ -142,12 +174,15 @@ class ModelCardManager(BaseModel):
         enabled_providers.sort(key=lambda item: item[1].priority)
 
         for _, provider in enabled_providers:
-            all_models.extend([model for model in provider.models if model.enabled])
+            all_models.extend([
+                model for model in provider.models
+                if self._matches_model(model, kind=kind)
+            ])
 
         return all_models
 
     def format_models_for_prompt(self) -> str:
-        models = self.get_all_models()
+        models = self.get_all_models(kind="chat")
         if not models:
             return "None available"
         return "\n".join(
@@ -174,17 +209,17 @@ class ModelCardManager(BaseModel):
         return cls.model_validate({"providers": data.get("providers", {})})
 
     def _default_ref(self) -> ModelTier:
-        settings_ref = SettingsStore.current().model.default
+        settings_ref = SettingsStore.current().chat.default
         return self._resolve_ref(settings_ref.provider_id, settings_ref.model_id)
 
     def _resolve_ref(
-        self,
-        provider_id: str | None,
-        model_id: str | None,
+            self,
+            provider_id: str | None,
+            model_id: str | None,
     ) -> ModelTier:
-        if provider_id and model_id and self._has_enabled_model(provider_id, model_id):
+        if provider_id and model_id and self._has_enabled_model(provider_id, model_id, kind="chat"):
             return ModelTier(provider_id=provider_id, model_id=model_id)
-        if SettingsStore.current().model.on_missing == "error":
+        if SettingsStore.current().chat.on_missing == "error":
             if provider_id or model_id:
                 raise KeyError(
                     f"configured model is unavailable: provider={provider_id!r}, model={model_id!r}"
@@ -199,15 +234,39 @@ class ModelCardManager(BaseModel):
         enabled_providers.sort(key=lambda provider: provider.priority)
         for provider in enabled_providers:
             for model in provider.models:
-                if model.enabled:
+                if self._matches_model(model, kind="chat"):
                     return ModelTier(provider_id=provider.id, model_id=model.id)
         raise KeyError("no enabled models available")
 
-    def _has_enabled_model(self, provider_id: str, model_id: str) -> bool:
+    def _has_enabled_model(
+            self,
+            provider_id: str,
+            model_id: str,
+            *,
+            kind: ModelKind | None = "chat",
+    ) -> bool:
         provider = self.providers.get(provider_id)
         if not provider or not provider.enabled:
             return False
-        return any(model.id == model_id and model.enabled for model in provider.models)
+        return any(
+            self._matches_model(model, model_id=model_id, kind=kind)
+            for model in provider.models
+        )
+
+    @staticmethod
+    def _matches_model(
+            model: ModelCard,
+            *,
+            model_id: str | None = None,
+            kind: ModelKind | None = "chat",
+    ) -> bool:
+        if not model.enabled:
+            return False
+        if model_id is not None and model.id != model_id:
+            return False
+        if kind is not None and model.kind != kind:
+            return False
+        return True
 
 
 model_card_manager: ModelCardManager = ModelCardManager.parse_toml(

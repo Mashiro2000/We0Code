@@ -10,16 +10,23 @@ from pydantic import BaseModel, Field
 
 
 class QuestionOption(BaseModel):
-    label: str = Field(description="The display text for this option that the user will see and select. Should be concise (1-5 words) and clearly describe the choice.")
-    description: str = Field(description="Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.")
-    preview: Optional[str] = Field(default=None, description="Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options.")
+    label: str = Field(
+        description="The display text for this option that the user will see and select. Should be concise (1-5 words) and clearly describe the choice.")
+    description: str = Field(
+        description="Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.")
+    preview: Optional[str] = Field(default=None,
+                                   description="Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options.")
 
 
 class QuestionInfo(BaseModel):
-    question: str = Field(description="The complete question to ask the user. Should be clear, specific, and end with a question mark.")
-    header: str = Field(description="Very short label displayed as a chip/tag (max 12 chars). Examples: \"Auth method\", \"Library\", \"Approach\".")
-    options: List[QuestionOption] = Field(description="The available choices for this question. Must have 2-4 options.", min_length=2, max_length=4)
-    multiSelect: Optional[bool] = Field(default=False, description="Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.")
+    question: str = Field(
+        description="The complete question to ask the user. Should be clear, specific, and end with a question mark.")
+    header: str = Field(
+        description="Very short label displayed as a chip/tag (max 12 chars). Examples: \"Auth method\", \"Library\", \"Approach\".")
+    options: List[QuestionOption] = Field(description="The available choices for this question. Must have 2-4 options.",
+                                          min_length=2, max_length=4)
+    multiSelect: Optional[bool] = Field(default=False,
+                                        description="Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive.")
 
 
 class QuestionToolRef(BaseModel):

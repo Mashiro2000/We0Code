@@ -65,7 +65,8 @@ class SessionStatus:
     def set(session_id: str, status: StatusInfo) -> None:
         """Set session status and publish event."""
         asyncio.get_event_loop().create_task(
-            Bus.publish(BusEvents.SessionStatus, SessionStatusPayload(session_id=session_id, status=status.model_dump()))
+            Bus.publish(BusEvents.SessionStatus,
+                        SessionStatusPayload(session_id=session_id, status=status.model_dump()))
         )
         if status.type == "idle":
             asyncio.get_event_loop().create_task(

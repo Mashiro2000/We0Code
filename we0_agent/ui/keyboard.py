@@ -11,6 +11,8 @@ from enum import Enum, auto
 class KeyEvent(Enum):
     UP = auto()
     DOWN = auto()
+    SHIFT_UP = auto()
+    SHIFT_DOWN = auto()
     LEFT = auto()
     RIGHT = auto()
     ENTER = auto()
@@ -93,10 +95,10 @@ async def listen_for_keyboard() -> AsyncGenerator[KeyInput]:
 
 
 def _listen_for_keyboard_thread(
-    cancel: threading.Event,
-    pause: threading.Event,
-    paused: threading.Event,
-    emit: Callable[[KeyInput], None],
+        cancel: threading.Event,
+        pause: threading.Event,
+        paused: threading.Event,
+        emit: Callable[[KeyInput], None],
 ) -> None:
     if sys.platform == "win32":
         _listen_for_keyboard_windows(cancel, pause, paused, emit)
@@ -105,10 +107,10 @@ def _listen_for_keyboard_thread(
 
 
 def _listen_for_keyboard_unix(
-    cancel: threading.Event,
-    pause: threading.Event,
-    paused: threading.Event,
-    emit: Callable[[KeyInput], None],
+        cancel: threading.Event,
+        pause: threading.Event,
+        paused: threading.Event,
+        emit: Callable[[KeyInput], None],
 ) -> None:
     if sys.platform == "win32":
         raise RuntimeError("Unix keyboard listener requires a non-Windows platform")
@@ -186,17 +188,12 @@ def _listen_for_keyboard_unix(
 
             if c == b"\x1b":
                 sequence = c
-                for _ in range(2):
-                    if cancel.is_set():
-                        break
-                    try:
-                        fragment = sys.stdin.buffer.read(1)
-                    except (OSError, ValueError):
-                        fragment = b""
+                while not cancel.is_set():
+                    fragment = _read_next_byte(timeout_seconds=0.03)
                     if not fragment:
                         break
                     sequence += fragment
-                    if sequence in _ARROW_KEY_MAP:
+                    if 0x40 <= fragment[0] <= 0x7E:
                         break
 
                 event = _ARROW_KEY_MAP.get(sequence)
@@ -258,10 +255,10 @@ def _listen_for_keyboard_unix(
 
 
 def _listen_for_keyboard_windows(
-    cancel: threading.Event,
-    pause: threading.Event,
-    paused: threading.Event,
-    emit: Callable[[KeyInput], None],
+        cancel: threading.Event,
+        pause: threading.Event,
+        paused: threading.Event,
+        emit: Callable[[KeyInput], None],
 ) -> None:
     if sys.platform != "win32":
         raise RuntimeError("Windows keyboard listener requires a Windows platform")
@@ -332,6 +329,8 @@ def _listen_for_keyboard_windows(
 _ARROW_KEY_MAP: dict[bytes, KeyEvent] = {
     b"\x1b[A": KeyEvent.UP,
     b"\x1b[B": KeyEvent.DOWN,
+    b"\x1b[1;2A": KeyEvent.SHIFT_UP,
+    b"\x1b[1;2B": KeyEvent.SHIFT_DOWN,
     b"\x1b[C": KeyEvent.RIGHT,
     b"\x1b[D": KeyEvent.LEFT,
 }
@@ -343,11 +342,11 @@ _WINDOWS_KEY_MAP: dict[bytes, KeyEvent] = {
     b"K": KeyEvent.LEFT,
 }
 
-
 if __name__ == "__main__":
 
     async def dev_main():
         async for event in listen_for_keyboard():
             print(event)
+
 
     asyncio.run(dev_main())

@@ -20,13 +20,14 @@ class SessionRow(SQLModel, table=True):
     summary_additions: Optional[int] = None
     summary_deletions: Optional[int] = None
     summary_files: Optional[int] = None
-    summary_diffs: Optional[str] = None        # JSON blob (Snapshot.FileDiff[])
-    revert: Optional[str] = None               # JSON blob
-    permission: Optional[str] = None           # JSON blob (PermissionNext.Ruleset)
+    summary_diffs: Optional[str] = None  # JSON blob (Snapshot.FileDiff[])
+    revert: Optional[str] = None  # JSON blob
+    permission: Optional[str] = None  # JSON blob (PermissionNext.Ruleset)
     time_created: Optional[int] = None
     time_updated: Optional[int] = None
     time_compacting: Optional[int] = None
     time_archived: Optional[int] = None
+    is_incognito: bool = False
 
 
 class MessageRow(SQLModel, table=True):
@@ -35,7 +36,7 @@ class MessageRow(SQLModel, table=True):
 
     id: str = Field(primary_key=True)
     session_id: str = Field(index=True)
-    data: str                                   # JSON blob
+    data: str  # JSON blob
     time_created: Optional[int] = None
     time_updated: Optional[int] = None
 
@@ -47,6 +48,6 @@ class PartRow(SQLModel, table=True):
     id: str = Field(primary_key=True)
     message_id: str = Field(index=True)
     session_id: str = Field(index=True)
-    data: str                                   # JSON blob
+    data: str  # JSON blob
     time_created: Optional[int] = None
     time_updated: Optional[int] = None

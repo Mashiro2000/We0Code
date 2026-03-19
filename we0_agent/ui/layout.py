@@ -46,11 +46,11 @@ class InputFrameRenderer:
     """Render input frame as a box: top border + prompt row + bottom border."""
 
     def __init__(
-        self,
-        *,
-        border_style: str = "fg:#4a4a4a",
-        left_style: str = "fg:#8d8d8d",
-        right_style: str = "fg:#6f6f6f",
+            self,
+            *,
+            border_style: str = "fg:#4a4a4a",
+            left_style: str = "fg:#8d8d8d",
+            right_style: str = "fg:#6f6f6f",
     ) -> None:
         self._border_style = border_style
         self._left_style = left_style
@@ -65,13 +65,13 @@ class InputFrameRenderer:
         return FormattedText([(self._border_style, model.border())])
 
     def render_header_line(
-        self,
-        *,
-        width: int,
-        left_text: str = "",
-        right_text: str = "",
-        left_style: str | None = None,
-        right_style: str | None = None,
+            self,
+            *,
+            width: int,
+            left_text: str = "",
+            right_text: str = "",
+            left_style: str | None = None,
+            right_style: str | None = None,
     ) -> FormattedText:
         model = BoxModel(width=max(width, 1))
         left = (left_text or "").strip()
@@ -80,6 +80,15 @@ class InputFrameRenderer:
 
         if not left and not right:
             return self.render_top_border_formatted(width)
+
+        if right and not left:
+            trailing_border = min(4, max(model.width - len(right), 1))
+            leading_border = max(model.width - len(right) - trailing_border, 1)
+            return FormattedText([
+                (self._border_style, model.border(leading_border)),
+                (right_style or self._right_style, right),
+                (self._border_style, model.border(trailing_border)),
+            ])
 
         # Right side keeps full fidelity; left side is truncated first.
         if right:
@@ -107,13 +116,13 @@ class InputFrameRenderer:
         return FormattedText(fragments)
 
     def render_bottom_border(
-        self,
-        *,
-        width: int,
-        right_text: str,
-        left_text: str = "",
-        left_style: str | None = None,
-        right_style: str | None = None,
+            self,
+            *,
+            width: int,
+            right_text: str,
+            left_text: str = "",
+            left_style: str | None = None,
+            right_style: str | None = None,
     ) -> FormattedText:
         model = BoxModel(width=max(width, 1))
         right = right_text or ""
@@ -153,15 +162,42 @@ class WelcomeCardModel:
 
 class WelcomeCardRenderer:
     def __init__(
-        self,
-        *,
-        brand_color: str = "deep_pink4",
-        accent_color: str = "light_pink1",
-        logo_lines: tuple[str, ...] = DEFAULT_LOGO_LINES,
+            self,
+            *,
+            brand_color: str = "deep_pink4",
+            accent_color: str = "light_pink1",
+            logo_lines: tuple[str, ...] = DEFAULT_LOGO_LINES,
     ) -> None:
         self._brand_color = brand_color
         self._accent_color = accent_color
         self._logo_lines = logo_lines
+
+    @staticmethod
+    def _clamp(value: int, lower: int, upper: int) -> int:
+        if lower > upper:
+            lower = upper
+        return max(lower, min(value, upper))
+
+    def _preferred_panel_width(self, model: WelcomeCardModel, *, terminal_width: int) -> int:
+        left_candidates = [
+            len("Hello User!"),
+            *(len(line) for line in self._logo_lines),
+            min(len(model.cwd), 56),
+            min(len(model.log_path), 56),
+        ]
+        right_candidates = [
+            len(model.tips_title),
+            min(len(model.tips_body), 38),
+        ]
+
+        left_width = self._clamp(max(left_candidates, default=0), 34, 60)
+        right_width = self._clamp(max(right_candidates, default=0), 24, 38)
+        preferred = left_width + right_width + 10
+
+        available = max(terminal_width - 2, 1)
+        upper = max(min(116, available), 56)
+        lower = min(76, upper)
+        return self._clamp(preferred, lower, upper)
 
     def render(self, model: WelcomeCardModel, *, terminal_width: int) -> Panel:
         left_group = Group(
@@ -188,7 +224,7 @@ class WelcomeCardRenderer:
             right_group,
         )
 
-        panel_width = min(132, max(84, terminal_width - 2))
+        panel_width = self._preferred_panel_width(model, terminal_width=terminal_width)
         title = f"[{self._accent_color} bold]{model.app_name} CLI[/{self._accent_color} bold]"
         return Panel(
             layout,

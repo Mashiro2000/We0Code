@@ -11,9 +11,9 @@ from mcp.types import TextContent
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.ui.tool_labels import format_grep_label
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
+from we0_agent.ui.tool_labels import format_grep_label
 
 mcp = FastMCP()
 

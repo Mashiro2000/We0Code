@@ -11,9 +11,9 @@ from mcp.types import TextContent
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.ui.tool_labels import format_glob_label
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
+from we0_agent.ui.tool_labels import format_glob_label
 
 mcp = FastMCP()
 
@@ -88,7 +88,7 @@ async def glob(
     # 0: matches found
     # 1: no matches found (not an error)
     # 2+: error occurred
-    if exit_code >= 2:
+    if exit_code is not None and exit_code >= 2:
         error_output = stderr.decode('utf-8', errors='replace')
         raise ToolError(f"ripgrep failed: {error_output}")
 

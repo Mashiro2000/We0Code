@@ -1,0 +1,233 @@
+
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "schema/mcp.json",
+  "title": "EnhancedMCPConfig",
+  "description": "Enhanced MCP server configuration with filtering and built-in server support",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema reference"
+    },
+    "mcpServers": {
+      "type": "object",
+      "description": "Map of server name to server configuration",
+      "additionalProperties": {
+        "$ref": "#/$defs/EnhancedMCPServerTypes"
+      },
+      "default": {}
+    }
+  },
+  "additionalProperties": false,
+
+  "$defs": {
+    "ToolFilterConfig": {
+      "title": "ToolFilterConfig",
+      "description": "Tool allowlist / blocklist configuration",
+      "type": "object",
+      "properties": {
+        "allowed": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": null,
+          "description": "Allowlist: only load these tools (supports regex, prefix with 'regex:')"
+        },
+        "rejected": {
+          "type": ["array", "null"],
+          "items": { "type": "string" },
+          "default": null,
+          "description": "Blocklist: exclude these tools (supports regex, prefix with 'regex:')"
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "ToolAccessSource": {
+      "title": "ToolAccessSource",
+      "type": "string",
+      "enum": [
+        "tui",
+        "acp",
+        "im"
+      ],
+      "description": "High-level tool access source identifier"
+    },
+
+    "ToolAccessConfig": {
+      "title": "ToolAccessConfig",
+      "description": "Per-tool source visibility override",
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/ToolAccessSource" },
+          "default": null,
+          "description": "Allowlist of access sources (im/tui/acp). Omit to inherit default visibility; empty list denies all sources."
+        }
+      },
+      "additionalProperties": false
+    },
+
+    "EnhancedMCPServerMixinFields": {
+      "description": "Shared enhanced fields injected into every server variant",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether to enable this server"
+        },
+        "prefix": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Tool prefix when importing the server"
+        },
+        "tool_filters": {
+          "oneOf": [
+            { "$ref": "#/$defs/ToolFilterConfig" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "description": "Tool filter configuration"
+        },
+        "tool_access": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolAccessConfig"
+          },
+          "default": null,
+          "description": "Per-tool access overrides keyed by tool name"
+        },
+        "lazy": {
+          "oneOf": [
+            {
+              "type": "boolean",
+              "description": "true = defer all tools in this server; false = load all immediately (default)"
+            },
+            {
+              "type": "array",
+              "items": { "type": "string" },
+              "minItems": 1,
+              "description": "Defer only the named tools; all others in this server load immediately"
+            }
+          ],
+          "default": false,
+          "description": "Deferred loading control. false = all tools load immediately (default); true = all tools deferred; [\"tool_a\", \"tool_b\"] = only those tools deferred"
+        }
+      }
+    },
+
+    "EnhancedStdioMCPServer": {
+      "title": "EnhancedStdioMCPServer",
+      "description": "Standard stdio-based MCP server with enhanced fields",
+      "type": "object",
+      "required": ["command"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "stdio",
+          "default": "stdio",
+          "description": "Server transport type"
+        },
+        "command": {
+          "type": "string",
+          "description": "Executable command to launch the server (e.g. 'uvx', 'npx')"
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Command-line arguments passed to the server process"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {},
+          "description": "Environment variables injected into the server process"
+        },
+        "enabled": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/enabled" },
+        "prefix":  { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/prefix" },
+        "tool_filters": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_filters" },
+        "tool_access": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_access" },
+        "lazy": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/lazy" }
+      },
+      "additionalProperties": false
+    },
+
+    "EnhancedRemoteMCPServer": {
+      "title": "EnhancedRemoteMCPServer",
+      "description": "Remote HTTP/SSE-based MCP server with enhanced fields",
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["http", "sse"],
+          "description": "Server transport type"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Remote endpoint URL of the MCP server"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {},
+          "description": "HTTP headers sent with every request (e.g. Authorization)"
+        },
+        "enabled": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/enabled" },
+        "prefix":  { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/prefix" },
+        "tool_filters": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_filters" },
+        "tool_access": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_access" },
+        "lazy": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/lazy" }
+      },
+      "additionalProperties": false
+    },
+
+    "BuiltinMCPServer": {
+      "title": "BuiltinMCPServer",
+      "description": "Built-in Python module MCP server",
+      "type": "object",
+      "required": ["module"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "builtin",
+          "default": "builtin",
+          "description": "Server type identifier — must be 'builtin'"
+        },
+        "module": {
+          "type": "string",
+          "pattern": "^[\\w.]+:[\\w]+$",
+          "description": "Python dotted module path and attribute (e.g. 'we0_agent.core.mcp.builtins.todos:mcp')"
+        },
+        "enabled": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/enabled" },
+        "prefix":  { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/prefix" },
+        "tool_filters": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_filters" },
+        "tool_access": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/tool_access" },
+        "lazy": { "$ref": "#/$defs/EnhancedMCPServerMixinFields/properties/lazy" }
+      },
+      "additionalProperties": false
+    },
+
+    "EnhancedMCPServerTypes": {
+      "title": "EnhancedMCPServerTypes",
+      "description": "Discriminated union of all supported MCP server variants",
+      "oneOf": [
+        { "$ref": "#/$defs/EnhancedStdioMCPServer" },
+        { "$ref": "#/$defs/EnhancedRemoteMCPServer" },
+        { "$ref": "#/$defs/BuiltinMCPServer" }
+      ],
+      "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+          "stdio":   "#/$defs/EnhancedStdioMCPServer",
+          "http":    "#/$defs/EnhancedRemoteMCPServer",
+          "sse":     "#/$defs/EnhancedRemoteMCPServer",
+          "builtin": "#/$defs/BuiltinMCPServer"
+        }
+      }
+    }
+  }
+}

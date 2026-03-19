@@ -8,10 +8,10 @@ from we0_agent.ui.tasks.models import TaskItem
 
 class TaskActions:
     def __init__(
-        self,
-        *,
-        shell_manager_getter: Callable[[], Any],
-        agent_manager_getter: Callable[[], Any],
+            self,
+            *,
+            shell_manager_getter: Callable[[], Any],
+            agent_manager_getter: Callable[[], Any],
     ) -> None:
         self._shell_manager_getter = shell_manager_getter
         self._agent_manager_getter = agent_manager_getter

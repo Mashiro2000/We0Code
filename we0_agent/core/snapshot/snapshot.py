@@ -269,7 +269,8 @@ class Snapshot:
             if len(parts) != 2:
                 continue
             code, file = parts
-            kind: Literal["added", "deleted", "modified"] = "added" if code.startswith("A") else "deleted" if code.startswith("D") else "modified"
+            kind: Literal["added", "deleted", "modified"] = "added" if code.startswith(
+                "A") else "deleted" if code.startswith("D") else "modified"
             status[file] = kind
 
         # 第二步：获取 numstat（增删行数 + 文件列表）

@@ -11,6 +11,7 @@ from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
 from we0_agent.core.lsp.utils.helper import nearest_root, path_exists, bun_resolve
 from we0_agent.core.project.instance import Instance
 
+
 class VueServer:
     """
     Vue LSP 服务器

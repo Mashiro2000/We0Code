@@ -17,34 +17,33 @@ class SkillScanner:
         self._mtime_cache: Dict[str, float] = {}  # {skill_md_path: mtime}
 
     @staticmethod
-    async def find_skill_md(skill_name: str) -> Optional[str]:
-        """Find the SKILL.md file in a skill directory.
+    def normalize_skill_query(skill_name: str) -> str:
+        """Normalize one model-supplied skill token into lookup form."""
+        token = str(skill_name or "").strip()
+        while token.startswith("/"):
+            token = token[1:]
+        return token.strip()
 
-        Prefers SKILL.md (uppercase) but accepts skill.md (lowercase).
-
-        Args:
-            skill_name: skill name
-
-
-        Returns:
-            Path to the SKILL.md file, or None if not found
-        """
-        try:
-            skills_path = Path(SettingsStore.current().skills_path)
-            if not skills_path.exists():
-                logger.warning(f"⚠️ Skills directory not found: {SettingsStore.current().skills_path}")
-                return None
-
-            skill_dir = skills_path / skill_name
-            if not skill_dir.is_dir():
-                return None
-
-            for filename in ["SKILL.md", "skill.md"]:
-                skill_md_path = skill_dir / filename
-                if skill_md_path.is_file():
-                    return str(skill_md_path)
-
+    async def resolve_skill(self, skill_name: str) -> Optional[SkillCard]:
+        """Resolve one skill by name."""
+        query = self.normalize_skill_query(skill_name)
+        if not query:
             return None
+
+        available = await self.list_skills()
+        for skill in available:
+            if skill.name == query or skill.name.lower() == query.lower():
+                return skill
+        return None
+
+    async def find_skill_md(self, skill_name: str) -> Optional[str]:
+        """Find one skill file by name."""
+        try:
+            skill = await self.resolve_skill(skill_name)
+            if skill is None:
+                return None
+            path = Path(skill.location)
+            return str(path) if path.is_file() else None
         except Exception as e:
             logger.warning(f"⚠️ Error finding skill: {type(e).__name__}: {e}")
             return None
@@ -136,9 +135,13 @@ class SkillScanner:
                         async with aiofiles.open(skill_md_path, 'r', encoding='utf-8') as f:
                             content = await f.read()
                         metadata, _ = self.parse_frontmatter(content)
+                        name = metadata.get("name")
+                        description = metadata.get("description")
+                        if not isinstance(name, str) or not isinstance(description, str):
+                            raise ValueError(f"Skill metadata missing required fields in {skill_md_path}")
                         skill = SkillCard(
-                            name=metadata.get("name"),
-                            description=metadata.get("description"),
+                            name=name,
+                            description=description,
                             license=metadata.get("license"),
                             compatibility=metadata.get("compatibility"),
                             allowed_tools=metadata.get("allowed-tools"),
@@ -171,8 +174,6 @@ class SkillScanner:
         self.skills = new_skills
         return self.skills
 
-
-
     async def list_skills(self) -> List[SkillCard]:
         """列出本地所有 skills 的元数据."""
         if self.skills:
@@ -180,10 +181,7 @@ class SkillScanner:
         return await self.scan()
 
     async def get_skills(self, skill_name: str) -> Optional[SkillCard]:
-        for skill in self.skills:
-            if skill_name == skill.name:
-                return skill
-        return None
+        return await self.resolve_skill(skill_name)
 
 
 skill_scanner = SkillScanner()

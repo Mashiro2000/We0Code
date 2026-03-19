@@ -16,12 +16,12 @@ from we0_agent.core.lsp.lsp import Lsp
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
 from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_error
 from we0_agent.core.mcp.builtins.utils.replacers import replace
+from we0_agent.core.mcp.builtins.utils.user_profile_guard import ensure_user_profile_write_allowed
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.filesystem import Filesystem
 
 mcp = FastMCP()
-
 
 MAX_DIAGNOSTICS_PER_FILE = 20
 
@@ -68,6 +68,8 @@ async def edit(
     if file_path_obj.is_dir():
         raise ToolError(f"Path is a directory, not a file: {file_path_obj}")
 
+    await ensure_user_profile_write_allowed(ctx, file_path_obj)
+
     await ctx.tool_metadata(title=Instance.display_path(file_path_obj.as_posix()))
 
     content_old = ""
@@ -92,7 +94,12 @@ async def edit(
             permission=Constants.PermissionNames.EDIT,
             patterns=[rel_path],
             always=["*"],
-            metadata={"filepath": file_path_obj.as_posix(), "diff": diff},
+            metadata={
+                "filepath": file_path_obj.as_posix(),
+                "diff": diff,
+                "old_text": None,
+                "new_text": content_new,
+            },
         )
 
         # 写入文件
@@ -115,7 +122,13 @@ async def edit(
                     text=diff,
                     annotations=Annotations(audience=["user"])
                 )
-            ]
+            ],
+            structured_content={
+                "diff": diff,
+                "filepath": file_path_obj.as_posix(),
+                "old_text": None,
+                "new_text": content_new,
+            },
         )
 
     # 分支2: old_string 不为空 - 编辑现有文件
@@ -149,7 +162,12 @@ async def edit(
             permission=Constants.PermissionNames.EDIT,
             patterns=[rel_path],
             always=["*"],
-            metadata={"filepath": file_path_obj.as_posix(), "diff": diff},
+            metadata={
+                "filepath": file_path_obj.as_posix(),
+                "diff": diff,
+                "old_text": content_old,
+                "new_text": content_new,
+            },
         )
 
         # 写入文件
@@ -196,7 +214,13 @@ async def edit(
                     text=diff,
                     annotations=Annotations(audience=["user"])
                 )
-            ]
+            ],
+            structured_content={
+                "diff": diff,
+                "filepath": file_path_obj.as_posix(),
+                "old_text": content_old,
+                "new_text": content_new,
+            },
         )
 
     return await FileTime.with_lock(posix_path, _do_edit)

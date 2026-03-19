@@ -10,13 +10,17 @@ from we0_agent.ui.tasks.models import AgentDetail, AgentToolProgress, TaskItem, 
 _SHELL_OUTPUT_LINE_LIMIT = 9
 
 
+def _formatted_fragments(value: FormattedText) -> list[tuple[str, str]]:
+    return [(fragment[0], fragment[1]) for fragment in value]
+
+
 def render_task_list(
-    snapshot: TaskSnapshot,
-    *,
-    selected_key: str | None,
-    width: int,
-    input_frame: InputFrameRenderer,
-    toast_text: str = "",
+        snapshot: TaskSnapshot,
+        *,
+        selected_key: str | None,
+        width: int,
+        input_frame: InputFrameRenderer,
+        toast_text: str = "",
 ) -> FormattedText:
     counts = _format_task_counts(
         active_shells=snapshot.active_shells,
@@ -60,13 +64,13 @@ def render_task_list(
 
 
 def render_shell_detail(
-    item: TaskItem,
-    *,
-    output_lines: tuple[str, ...],
-    total_lines: int,
-    width: int,
-    input_frame: InputFrameRenderer,
-    toast_text: str = "",
+        item: TaskItem,
+        *,
+        output_lines: tuple[str, ...],
+        total_lines: int,
+        width: int,
+        input_frame: InputFrameRenderer,
+        toast_text: str = "",
 ) -> FormattedText:
     lines: list[tuple[str, str]] = []
     if toast_text:
@@ -99,12 +103,12 @@ def render_shell_detail(
 
 
 def render_agent_detail(
-    item: TaskItem,
-    *,
-    detail: AgentDetail,
-    width: int,
-    input_frame: InputFrameRenderer,
-    toast_text: str = "",
+        item: TaskItem,
+        *,
+        detail: AgentDetail,
+        width: int,
+        input_frame: InputFrameRenderer,
+        toast_text: str = "",
 ) -> FormattedText:
     lines: list[tuple[str, str]] = []
     display_tokens = max(item.token_count, detail.token_count)
@@ -191,14 +195,14 @@ def _render_list_item(item: TaskItem, *, selected_key: str | None, width: int) -
 
 
 def _compose_panel(
-    *,
-    width: int,
-    input_frame: InputFrameRenderer,
-    lines: list[tuple[str, str]],
-    hint: str,
+        *,
+        width: int,
+        input_frame: InputFrameRenderer,
+        lines: list[tuple[str, str]],
+        hint: str,
 ) -> FormattedText:
     parts: list[tuple[str, str]] = []
-    parts.extend(input_frame.render_top_border_formatted(width))
+    parts.extend(_formatted_fragments(input_frame.render_top_border_formatted(width)))
     if lines:
         parts.append(("", "\n"))
         for index, (style, line) in enumerate(lines):
@@ -259,13 +263,13 @@ def _render_output_box(output_lines: tuple[str, ...], *, width: int) -> tuple[st
 
 
 def _render_section_text(
-    *,
-    title: str,
-    values: tuple[str, ...],
-    width: int,
-    style: str = "fg:#d1d5db",
-    title_style: str = "bold fg:#ffffff",
-    preserve_indent: bool = False,
+        *,
+        title: str,
+        values: tuple[str, ...],
+        width: int,
+        style: str = "fg:#d1d5db",
+        title_style: str = "bold fg:#ffffff",
+        preserve_indent: bool = False,
 ) -> list[tuple[str, str]]:
     rows = []
     for value in values:
@@ -283,12 +287,12 @@ def _render_section_text(
 
 
 def _render_section_rows(
-    *,
-    title: str,
-    rows: list[tuple[str, str]],
-    width: int,
-    title_style: str = "bold fg:#ffffff",
-    raw_rows: bool = False,
+        *,
+        title: str,
+        rows: list[tuple[str, str]],
+        width: int,
+        title_style: str = "bold fg:#ffffff",
+        raw_rows: bool = False,
 ) -> list[tuple[str, str]]:
     rendered: list[tuple[str, str]] = [(title_style, f"  {title}")]
     for style, row in rows:
@@ -318,13 +322,13 @@ def _truncate(text: str, width: int, *, reserve: int = 2) -> str:
 
 
 def _render_wrapped_value(
-    *,
-    label: str,
-    value: str,
-    width: int,
-    style: str = "fg:#d1d5db",
-    preserve_indent: bool = False,
-    continuation_label: str | None = None,
+        *,
+        label: str,
+        value: str,
+        width: int,
+        style: str = "fg:#d1d5db",
+        preserve_indent: bool = False,
+        continuation_label: str | None = None,
 ) -> list[tuple[str, str]]:
     available = max(width - len(label) - 2, 12)
     if preserve_indent and not value.strip():

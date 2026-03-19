@@ -1,0 +1,601 @@
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from html import escape
+from typing import Any, Optional
+
+import aiofiles
+from pydantic import BaseModel
+
+from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
+from we0_agent.core.session.message import AssistantMessage, ToolPart, ToolStateCompleted
+from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.core.storage.inbox_storage import InboxMessage, InboxStorage
+from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
+from we0_agent.core.team.teammate_manager import teammate_manager
+
+
+class MailboxWakePrompt(BaseModel):
+    prompt: str
+    agent: Optional[str] = None
+
+
+class TeamMailbox:
+    _BUILD_MODE_DENIED_PERMISSIONS = (
+        Constants.PermissionNames.EXTERNAL_DIRECTORY,
+        Constants.PermissionNames.DOOM_LOOP,
+    )
+    _PLAN_MODE_DENIED_PERMISSIONS = (
+        Constants.PermissionNames.WRITE,
+        Constants.PermissionNames.EDIT,
+        Constants.PermissionNames.BASH,
+        Constants.PermissionNames.WORKTREE,
+    )
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def parse_protocol_message(text: str) -> Optional[dict[str, Any]]:
+        try:
+            payload = json.loads(text)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def render_messages(messages: list[InboxMessage]) -> str:
+        rendered: list[str] = []
+        for message in messages:
+            attrs = [f'teammate_id="{escape(message.from_agent, quote=True)}"']
+            if message.color:
+                attrs.append(f'color="{escape(message.color, quote=True)}"')
+            if message.summary:
+                attrs.append(f'summary="{escape(message.summary, quote=True)}"')
+            rendered.append(
+                f"<teammate-message {' '.join(attrs)}>\n"
+                f"{message.text}\n"
+                f"</teammate-message>"
+            )
+        return "\n\n".join(rendered)
+
+    @staticmethod
+    def _allow_all_rules() -> Ruleset:
+        return [
+            PermissionRule(
+                permission=Constants.PermissionNames.ALL,
+                pattern="*",
+                action="allow",
+            )
+        ]
+
+    @staticmethod
+    def _append_denied_permissions(
+            rules: Ruleset,
+            permissions: tuple[PermissionName, ...],
+    ) -> Ruleset:
+        return [
+            *rules,
+            *[
+                PermissionRule(
+                    permission=permission,
+                    pattern="*",
+                    action="deny",
+                )
+                for permission in permissions
+            ],
+        ]
+
+    @staticmethod
+    def build_bypass_permission_rules() -> Ruleset:
+        return TeamMailbox._allow_all_rules()
+
+    @staticmethod
+    def build_accept_edits_permission_rules() -> Ruleset:
+        return TeamMailbox._append_denied_permissions(
+            TeamMailbox._allow_all_rules(),
+            TeamMailbox._BUILD_MODE_DENIED_PERMISSIONS,
+        )
+
+    @staticmethod
+    def build_plan_mode_permission_rules() -> Ruleset:
+        return TeamMailbox._append_denied_permissions(
+            TeamMailbox.build_accept_edits_permission_rules(),
+            TeamMailbox._PLAN_MODE_DENIED_PERMISSIONS,
+        )
+
+    @staticmethod
+    def build_permission_rules_for_mode(permission_mode: Optional[str]) -> Optional[Ruleset]:
+        normalized = (permission_mode or "").strip()
+        if normalized == "plan":
+            return TeamMailbox.build_plan_mode_permission_rules()
+        if normalized in {"bypassPermissions", "bypass"}:
+            return TeamMailbox.build_bypass_permission_rules()
+        if normalized in {"", "default", "acceptEdits"}:
+            return TeamMailbox.build_accept_edits_permission_rules()
+        return None
+
+    @staticmethod
+    def build_permission_rules_for_plan_approval(permission_mode: Optional[str]) -> Ruleset:
+        return TeamMailbox.build_permission_rules_for_mode(permission_mode) or (
+            TeamMailbox.build_accept_edits_permission_rules()
+        )
+
+    @staticmethod
+    def agent_for_mode(mode: Optional[str]) -> Optional[str]:
+        normalized = (mode or "").strip()
+        if normalized == "plan":
+            return "plan"
+        if normalized in {"default", "acceptEdits", "bypassPermissions", "dontAsk"}:
+            return "build"
+        return None
+
+    @staticmethod
+    async def _current_permission_rules(session_id: str) -> Ruleset:
+        row = await Session.get(session_id)
+        if row is None:
+            return []
+        info = Session.from_row(row)
+        raw = info.permission
+        if not isinstance(raw, list):
+            return []
+        rules: Ruleset = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            try:
+                rules.append(PermissionRule.model_validate(item))
+            except Exception:
+                continue
+        return rules
+
+    @staticmethod
+    def _matches_update_rule(
+            existing: PermissionRule,
+            *,
+            permission: PermissionName,
+            pattern: Optional[str],
+    ) -> bool:
+        if existing.permission != permission:
+            return False
+        if pattern is None:
+            return True
+        return existing.pattern == pattern
+
+    @staticmethod
+    def _permission_rule_from_update(
+            rule: dict[str, Any],
+            behavior: Any,
+    ) -> Optional[PermissionRule]:
+        tool_name = rule.get("toolName")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            return None
+        normalized_permission = Constants.ToolPermissionMap.canonical_permission_name(tool_name.strip())
+        if normalized_permission not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+            return None
+        action_raw = str(behavior or "").strip()
+        if action_raw not in {"allow", "deny", "ask"}:
+            return None
+        pattern_raw = rule.get("ruleContent")
+        pattern = str(pattern_raw).strip() if isinstance(pattern_raw, str) and pattern_raw.strip() else "*"
+        return PermissionRule(
+            permission=normalized_permission,  # type: ignore[arg-type]
+            pattern=pattern,
+            action=action_raw,  # type: ignore[arg-type]
+        )
+
+    @staticmethod
+    def _apply_permission_updates(
+            current_rules: Ruleset,
+            updates: list[dict[str, Any]],
+    ) -> tuple[Ruleset, Optional[str]]:
+        next_rules = list(current_rules)
+        next_agent: Optional[str] = None
+
+        for update in updates:
+            update_type = update.get("type")
+            if update_type == "setMode":
+                mode = update.get("mode")
+                mapped_rules = TeamMailbox.build_permission_rules_for_mode(
+                    mode if isinstance(mode, str) else None
+                )
+                if mapped_rules is not None:
+                    next_rules = list(mapped_rules)
+                mapped_agent = TeamMailbox.agent_for_mode(mode if isinstance(mode, str) else None)
+                if mapped_agent is not None:
+                    next_agent = mapped_agent
+                continue
+
+            rule_entries = update.get("rules")
+            if not isinstance(rule_entries, list):
+                continue
+            behavior = update.get("behavior")
+            if update_type in {"addRules", "replaceRules"}:
+                for entry in rule_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    new_rule = TeamMailbox._permission_rule_from_update(entry, behavior)
+                    if new_rule is None:
+                        continue
+                    if update_type == "replaceRules":
+                        rule_pattern = entry.get("ruleContent")
+                        pattern = (
+                            str(rule_pattern).strip()
+                            if isinstance(rule_pattern, str) and rule_pattern.strip()
+                            else None
+                        )
+                        next_rules = [
+                            existing
+                            for existing in next_rules
+                            if not TeamMailbox._matches_update_rule(
+                                existing,
+                                permission=new_rule.permission,
+                                pattern=pattern,
+                            )
+                        ]
+                    next_rules.append(new_rule)
+                continue
+
+            if update_type == "removeRules":
+                for entry in rule_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    tool_name = entry.get("toolName")
+                    if not isinstance(tool_name, str) or not tool_name.strip():
+                        continue
+                    normalized_permission = Constants.ToolPermissionMap.canonical_permission_name(tool_name.strip())
+                    if normalized_permission not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+                        continue
+                    rule_pattern = entry.get("ruleContent")
+                    pattern = (
+                        str(rule_pattern).strip()
+                        if isinstance(rule_pattern, str) and rule_pattern.strip()
+                        else None
+                    )
+                    next_rules = [
+                        existing
+                        for existing in next_rules
+                        if not TeamMailbox._matches_update_rule(
+                            existing,
+                            permission=normalized_permission,  # type: ignore[arg-type]
+                            pattern=pattern,
+                        )
+                    ]
+
+        return next_rules, next_agent
+
+    @staticmethod
+    async def apply_team_permission_update(
+            session_id: str,
+            payload: dict[str, Any],
+    ) -> Optional[str]:
+        updates_raw = payload.get("permissionUpdates")
+        if not isinstance(updates_raw, list):
+            updates_raw = payload.get("updates")
+        if not isinstance(updates_raw, list):
+            return None
+
+        updates = [item for item in updates_raw if isinstance(item, dict)]
+        if not updates:
+            return None
+
+        current_rules = await TeamMailbox._current_permission_rules(session_id)
+        next_rules, next_agent = TeamMailbox._apply_permission_updates(current_rules, updates)
+        if next_rules != current_rules:
+            await Session.set_permission(session_id, next_rules)
+        return next_agent
+
+    @staticmethod
+    async def apply_protocol_effects(session_id: str, messages: list[InboxMessage]) -> None:
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is None:
+            return
+
+        next_rules: Optional[Ruleset] = None
+        for message in messages:
+            if message.from_agent != "team-lead":
+                continue
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if not payload:
+                continue
+            if payload.get("type") == "team_permission_update":
+                await TeamMailbox.apply_team_permission_update(session_id, payload)
+                continue
+            if payload.get("type") == "mode_set_request":
+                next_rules = TeamMailbox.build_permission_rules_for_mode(
+                    str(payload.get("mode") or "").strip()
+                )
+                continue
+            if payload.get("type") != "plan_approval_response":
+                continue
+            if not teammate.plan_mode_required:
+                continue
+            if bool(payload.get("approved")):
+                next_rules = TeamMailbox.build_permission_rules_for_plan_approval(
+                    payload.get("permissionMode")
+                )
+            else:
+                next_rules = TeamMailbox.build_plan_mode_permission_rules()
+
+        if next_rules is not None:
+            await Session.set_permission(session_id, next_rules)
+
+    @staticmethod
+    async def unread_attachment(session_id: str) -> Optional[str]:
+        info = teammate_manager.get_by_session(session_id)
+        if info is None:
+            return None
+
+        unread = await InboxStorage.read_unread(info.agent_name, info.team_name)
+        if not unread:
+            return None
+
+        await TeamMailbox.apply_protocol_effects(session_id, unread)
+        await InboxStorage.mark_read(info.agent_name, info.team_name, {message.id for message in unread})
+        return TeamMailbox.render_messages(unread)
+
+    @staticmethod
+    def system_prompt(session_id: str) -> Optional[str]:
+        info = teammate_manager.get_by_session(session_id)
+        if info is None:
+            return None
+
+        team_config_path = Constants.PathConstants.team_config_path(info.team_name)
+        task_list_path = Constants.PathConstants.team_tasks_dir(info.team_name)
+        if info.is_lead:
+            return (
+                "<system-reminder>\n"
+                "# Team Coordination\n\n"
+                f'You are the team lead for team "{info.team_name}".\n\n'
+                "**Team Resources:**\n"
+                f"- Team config: {team_config_path}\n"
+                f"- Task list: {task_list_path}\n\n"
+                "**IMPORTANT**: Messages from teammates are automatically delivered to you. "
+                "You do NOT need to manually check your inbox.\n\n"
+                "When reporting on teammate messages, you do NOT need to quote the original "
+                "message—it's already rendered to the user.\n\n"
+                "## Teammate Idle State\n\n"
+                "Teammates go idle after every turn—this is completely normal and expected. "
+                "A teammate going idle immediately after sending you a message does NOT mean "
+                "they are done or unavailable. Idle simply means they are waiting for input.\n\n"
+                "- **Idle teammates can receive messages.** Sending a message to an idle teammate "
+                "wakes them up and they will process it normally.\n"
+                "- **Idle notifications are automatic.** The system sends an idle notification "
+                "whenever a teammate's turn ends. You do not need to react to idle notifications "
+                "unless you want to assign new work or send a follow-up message.\n"
+                "- **Do not treat idle as an error.** A teammate sending a message and then going "
+                "idle is the normal flow—they sent their message and are now waiting for a response.\n"
+                "- **Peer DM visibility.** When a teammate sends a DM to another teammate, a brief "
+                "summary is included in their idle notification. This gives you visibility into peer "
+                "collaboration without the full message content. You do not need to respond to these "
+                "summaries — they are informational.\n\n"
+                "**IMPORTANT:** Always refer to teammates by their NAME "
+                '(e.g., "team-lead", "researcher", "tester"), never by UUID.\n'
+                "</system-reminder>"
+            )
+
+        return (
+            "<system-reminder>\n"
+            "# Team Coordination\n\n"
+            f'You are a teammate in team "{info.team_name}".\n\n'
+            "**Your Identity:**\n"
+            f"- Name: {info.agent_name}\n\n"
+            "**Team Resources:**\n"
+            f"- Team config: {team_config_path}\n"
+            f"- Task list: {task_list_path}\n\n"
+            '**Team Leader:** The team lead\'s name is "team-lead". '
+            "Send updates and completion notifications to them.\n\n"
+            "Read the team config to discover your teammates' names. "
+            "Check the task list periodically. Create new tasks when work should be divided. "
+            "Mark tasks resolved when complete.\n\n"
+            "**IMPORTANT:** Always refer to teammates by their NAME "
+            '(e.g., "team-lead", "analyzer", "researcher"), never by UUID. '
+            "When messaging, use the name directly:\n\n"
+            "```json\n"
+            "{\n"
+            '  "to": "team-lead",\n'
+            '  "message": "Your message here",\n'
+            '  "summary": "Brief 5-10 word preview"\n'
+            "}\n"
+            "```\n\n"
+            '- Use the SendMessage tool with `to: "<name>"` to send messages to specific teammates\n'
+            '- Use the SendMessage tool with `to: "*"` sparingly for team-wide broadcasts\n\n'
+            "Just writing a response in text is not visible to others on your team - you MUST "
+            "use the SendMessage tool.\n\n"
+            "The user interacts primarily with the team lead. Your work is coordinated through "
+            "the task system and teammate messaging.\n"
+            "</system-reminder>"
+        )
+
+    @staticmethod
+    def build_wake_prompt(session_id: str, unread: list[InboxMessage]) -> MailboxWakePrompt:
+        teammate = teammate_manager.get_teammate(session_id)
+
+        for message in unread:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if payload and payload.get("type") == "shutdown_request":
+                reason = str(payload.get("reason") or "").strip()
+                reason_suffix = f" Reason: {reason}." if reason else ""
+                return MailboxWakePrompt(
+                    prompt=(
+                        "You received a shutdown request from a teammate. "
+                        "Review the injected teammate messages and respond with SendMessage "
+                        f"using a shutdown_response.{reason_suffix}"
+                    )
+                )
+
+        for message in unread:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if payload and payload.get("type") == "plan_approval_response":
+                approved = bool(payload.get("approved"))
+                feedback = str(payload.get("feedback") or "").strip()
+                if approved:
+                    return MailboxWakePrompt(
+                        prompt=(
+                            "Your plan approval request was approved. "
+                            "Review the injected teammate messages and continue implementation."
+                        ),
+                        agent="build" if teammate and teammate.plan_mode_required else None,
+                    )
+                feedback_suffix = f" Feedback: {feedback}." if feedback else ""
+                return MailboxWakePrompt(
+                    prompt=(
+                        "Your plan approval request was rejected. "
+                        "Review the injected teammate messages and revise your plan."
+                        f"{feedback_suffix}"
+                    ),
+                    agent="plan" if teammate and teammate.plan_mode_required else None,
+                )
+
+        for message in unread:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if not payload:
+                continue
+            if payload.get("type") == "mode_set_request":
+                mode = str(payload.get("mode") or "").strip()
+                mode_agent = TeamMailbox.agent_for_mode(mode)
+                return MailboxWakePrompt(
+                    prompt=(
+                        f'Your team lead requested a mode switch to "{mode}". '
+                        "Review the injected teammate messages and continue."
+                    ),
+                    agent=mode_agent,
+                )
+            if payload.get("type") == "team_permission_update":
+                updates_raw = payload.get("permissionUpdates")
+                if not isinstance(updates_raw, list):
+                    updates_raw = payload.get("updates")
+                updates = [item for item in updates_raw if isinstance(item, dict)] if isinstance(updates_raw,
+                                                                                                 list) else []
+                _, mode_agent = TeamMailbox._apply_permission_updates([], updates)
+                return MailboxWakePrompt(
+                    prompt=(
+                        "Your team permissions were updated. "
+                        "Review the injected teammate messages and continue with the updated permissions."
+                    ),
+                    agent=mode_agent,
+                )
+
+        return MailboxWakePrompt(
+            prompt="You have new teammate messages. Review the injected teammate messages and continue."
+        )
+
+    @staticmethod
+    def last_peer_dm_summary(turn_result: MessageWithParts, *, lead_name: str = "team-lead") -> Optional[str]:
+        last_summary: Optional[str] = None
+        lead_name_normalized = lead_name.casefold()
+        for part in turn_result.parts:
+            if not isinstance(part, ToolPart) or part.tool != Constants.ToolNames.SEND_MESSAGE:
+                continue
+            if not isinstance(part.state, ToolStateCompleted):
+                continue
+            tool_input = part.state.input or {}
+            recipient = tool_input.get("to")
+            if (
+                    not isinstance(recipient, str)
+                    or recipient == "*"
+                    or recipient.casefold() == lead_name_normalized
+            ):
+                continue
+            message = tool_input.get("message")
+            if not isinstance(message, str):
+                continue
+            summary = tool_input.get("summary")
+            if isinstance(summary, str) and summary.strip():
+                last_summary = f"[to {recipient}] {summary.strip()}"
+            else:
+                last_summary = f"[to {recipient}] {message[:80]}"
+        return last_summary
+
+    @staticmethod
+    def completed_task(turn_result: MessageWithParts) -> tuple[Optional[str], Optional[str]]:
+        task_id: Optional[str] = None
+        task_status: Optional[str] = None
+        for part in turn_result.parts:
+            if not isinstance(part, ToolPart) or part.tool != Constants.ToolNames.TASK_UPDATE:
+                continue
+            if not isinstance(part.state, ToolStateCompleted):
+                continue
+            tool_input = part.state.input or {}
+            status = tool_input.get("status")
+            if status in {"completed", "deleted"}:
+                task_status = str(status)
+                if tool_input.get("task_id") is not None:
+                    task_id = str(tool_input["task_id"])
+                elif tool_input.get("taskId") is not None:
+                    task_id = str(tool_input["taskId"])
+        return task_id, task_status
+
+    @staticmethod
+    async def send_idle_notification(session_id: str, turn_result: Optional[MessageWithParts]) -> None:
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is None:
+            return
+
+        lead = teammate_manager.get_lead(teammate.team_name)
+        if lead is None:
+            return
+
+        payload: dict[str, Any] = {
+            "type": "idle_notification",
+            "from": teammate.agent_name,
+            "timestamp": TeamMailbox._now_iso(),
+            "idleReason": "available",
+        }
+        if turn_result is not None:
+            summary = TeamMailbox.last_peer_dm_summary(turn_result)
+            if summary:
+                payload["summary"] = summary
+            completed_task_id, completed_status = TeamMailbox.completed_task(turn_result)
+            if completed_task_id:
+                payload["completedTaskId"] = completed_task_id
+            if completed_status:
+                payload["completedStatus"] = completed_status
+            if isinstance(turn_result.info, AssistantMessage) and turn_result.info.error is not None:
+                error_message = getattr(turn_result.info.error, "message", None)
+                if isinstance(error_message, str) and error_message.strip():
+                    payload["failureReason"] = error_message.strip()
+
+        await InboxStorage.append(
+            lead.agent_name,
+            teammate.team_name,
+            InboxMessage(
+                from_agent=teammate.agent_name,
+                text=json.dumps(payload, ensure_ascii=False),
+                color=teammate.color,
+            ),
+        )
+        await team_message_dispatcher.push_or_resume(
+            lead.session_id,
+            TeamMessageNotification(
+                sender=teammate.agent_name,
+                team_name=teammate.team_name,
+            ),
+        )
+
+    @staticmethod
+    def build_plan_approval_request(
+            *,
+            from_agent: str,
+            plan_file_path: str,
+            plan_content: str,
+    ) -> tuple[str, str]:
+        request_id = uuid.uuid4().hex
+        payload = {
+            "type": "plan_approval_request",
+            "from": from_agent,
+            "timestamp": TeamMailbox._now_iso(),
+            "planFilePath": plan_file_path,
+            "planContent": plan_content,
+            "requestId": request_id,
+        }
+        return json.dumps(payload, ensure_ascii=False), request_id
+
+    @staticmethod
+    async def read_plan_file(plan_path: str) -> str:
+        async with aiofiles.open(plan_path, "r", encoding="utf-8") as handle:
+            return await handle.read()

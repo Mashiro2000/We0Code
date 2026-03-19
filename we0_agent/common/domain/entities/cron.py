@@ -26,7 +26,8 @@ class CronTask(BaseModel):
                     "one-shot requests with pinned minute/hour/dom/month.",
     )
     permanent: Optional[bool] = Field(default=None, description="True to exempt from 3-day auto-expiry")
-    durable: Optional[bool] = Field(default=None, exclude=True, description="Runtime-only: True = file-backed, False = session-only")
+    durable: Optional[bool] = Field(default=None, exclude=True,
+                                    description="Runtime-only: True = file-backed, False = session-only")
 
 
 class CronCreateOutput(BaseModel):

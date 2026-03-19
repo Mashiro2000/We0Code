@@ -29,10 +29,10 @@ def format_glob_label(pattern: str, *, path: str | None = None) -> str:
 
 
 def format_grep_label(
-    pattern: str,
-    *,
-    path: str | None = None,
-    include: str | None = None,
+        pattern: str,
+        *,
+        path: str | None = None,
+        include: str | None = None,
 ) -> str:
     parts = [f'pattern: "{pattern}"']
     if path:
@@ -70,9 +70,9 @@ def fallback_tool_label(tool_name: str, tool_input: dict[str, Any]) -> str:
         return format_grep_label(pattern, path=path, include=include) if pattern else ""
 
     if name in (
-        Constants.ToolNames.LSP.lower(),
-        Constants.ToolNames.LSP_DIAGNOSTICS.lower(),
-        Constants.ToolNames.LSP_HOVER.lower(),
+            Constants.ToolNames.LSP.lower(),
+            Constants.ToolNames.LSP_DIAGNOSTICS.lower(),
+            Constants.ToolNames.LSP_HOVER.lower(),
     ):
         op = str(tool_input.get("operation") or "").strip()
         path = str(tool_input.get("path") or "").strip()

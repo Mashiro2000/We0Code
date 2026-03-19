@@ -1,21 +1,28 @@
 import asyncio
 import json
-from typing import Any, Dict, List, Optional
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Protocol, Sequence, cast
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
 from we0_agent.common.domain.entities.loop_input import LoopInput
-from we0_agent.common.domain.entities.permission import PermissionRule
-from we0_agent.common.exceptions.exceptions import PermissionCorrectedError
+from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule
+from we0_agent.common.exceptions.exceptions import PermissionCorrectedError, QuestionRejectedError
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.cron_scheduler import CronSchedulerManager
 from we0_agent.core.background.notification import notification_manager
-from we0_agent.core.project.instance import Instance
 from we0_agent.core.log import bind_log_session
+from we0_agent.core.memory.cleanup import MemoryCleanup
+from we0_agent.core.memory.extraction import (
+    MemoryExtraction,
+)
+from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.compaction import SessionCompaction
+from we0_agent.core.session.context_builder import ContextBuilder
 from we0_agent.core.session.helper.loop_helper import (
     create_user_message,
     PromptInput,
@@ -39,11 +46,13 @@ from we0_agent.core.session.message import (
     AssistantMessage,
     CompactionPart,
     MessagePath,
+    TextPart,
     TimeCreatedCompleted,
+    ToolPart,
     ToolStateRunning,
     UserMessage,
 )
-from we0_agent.core.session.processor import SessionProcessor, ascending_id, _now
+from we0_agent.core.session.processor import PermissionRejectedError, SessionProcessor, ascending_id, _now
 from we0_agent.core.session.prompt_suggestion import (
     begin_prompt_suggestion_request,
     cancel_prompt_suggestion_request,
@@ -54,11 +63,11 @@ from we0_agent.core.session.prompt_suggestion import (
 from we0_agent.core.session.revert import SessionRevert
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle
-from we0_agent.core.session.system import SystemPrompt
 from we0_agent.core.session.tool_activation import ToolActivationManager
 from we0_agent.core.session.tool_resolver import ToolResolver
 from we0_agent.core.snapshot.snapshot import Snapshot
 from we0_agent.core.storage.cron_storage import CronStorageState
+from we0_agent.core.team.dispatcher import team_message_dispatcher
 from we0_agent.core.utils.defer import defer
 
 
@@ -94,6 +103,221 @@ _state = Instance.state(
 )
 
 
+def _build_memory_extraction_messages(
+        msgs: List[MessageWithParts],
+        *,
+        is_group: bool,
+) -> List[Dict[str, str]]:
+    """Serialize recent conversation messages for memory extraction.
+
+    Keep real user/assistant text, drop persisted synthetic reminders, and
+    preserve group-speaker attribution in the Alma-style ``[From: name]`` form.
+    """
+    extracted: List[Dict[str, str]] = []
+    sender_name_re = re.compile(r"^Sender Name:\s*(.+)$", re.MULTILINE)
+    sender_username_re = re.compile(r"^Sender Username:\s*(.+)$", re.MULTILINE)
+
+    for mwp in msgs:
+        if isinstance(mwp.info, UserMessage):
+            sender_name: Optional[str] = None
+            texts: List[str] = []
+            for part in mwp.parts:
+                if not isinstance(part, TextPart):
+                    continue
+                text = part.text.strip()
+                if not text:
+                    continue
+                if part.synthetic:
+                    if text.startswith("[IM Context]"):
+                        match = sender_name_re.search(text)
+                        if match:
+                            sender_name = match.group(1).strip()
+                        elif username_match := sender_username_re.search(text):
+                            sender_name = username_match.group(1).strip()
+                    continue
+                texts.append(text)
+            if not texts:
+                continue
+            content = "\n".join(texts)
+            if is_group and sender_name:
+                content = f"[From: {sender_name}] {content}"
+            extracted.append({"role": "user", "content": content})
+            continue
+
+        if isinstance(mwp.info, AssistantMessage):
+            texts = [
+                part.text.strip()
+                for part in mwp.parts
+                if isinstance(part, TextPart) and part.text.strip()
+            ]
+            if texts:
+                extracted.append({"role": "assistant", "content": "\n\n".join(texts)})
+
+    return extracted
+
+
+class _MemoryMetadataRecord(Protocol):
+    id: str
+    content: str
+
+
+def _memory_metadata_entries(
+        records: Sequence[_MemoryMetadataRecord],
+        *,
+        entry_type: str,
+) -> List[Dict[str, str]]:
+    return [
+        {"id": record.id, "content": record.content, "type": entry_type}
+        for record in records
+    ]
+
+
+def _merge_memory_metadata_entries(
+        existing: Any,
+        additions: List[Dict[str, str]],
+) -> List[Dict[str, str]]:
+    merged: List[Dict[str, str]] = []
+    seen_ids: set[str] = set()
+
+    for item in (existing if isinstance(existing, list) else []) + additions:
+        if not isinstance(item, dict):
+            continue
+        memory_id = str(item.get("id") or "").strip()
+        content = str(item.get("content") or "").strip()
+        entry_type = str(item.get("type") or "").strip()
+        if not memory_id or not content or memory_id in seen_ids:
+            continue
+        payload = {"id": memory_id, "content": content}
+        if entry_type:
+            payload["type"] = entry_type
+        merged.append(payload)
+        seen_ids.add(memory_id)
+
+    return merged
+
+
+def _build_memory_cleanup_context(messages: List[Dict[str, str]]) -> str:
+    return "\n\n".join(
+        f"{message.get('role', 'unknown')}: {str(message.get('content', '')).strip()}"
+        for message in messages
+        if str(message.get("content", "")).strip()
+    )
+
+
+def _collect_used_memories(parts: List[Any]) -> List[Dict[str, str]]:
+    used: List[Dict[str, str]] = []
+    seen_ids: set[str] = set()
+
+    for part in parts:
+        metadata: Dict[str, Any] | None = None
+        if isinstance(part, TextPart) and (part.metadata or {}).get("source") == "semantic_memory":
+            metadata = part.metadata or {}
+        elif isinstance(part, ToolPart) and part.tool == Constants.ToolNames.RECALL:
+            if getattr(part.state, "status", None) != "completed":
+                continue
+            metadata = getattr(part.state, "metadata", None) or {}
+        else:
+            continue
+
+        memories = metadata.get("memories")
+        if not isinstance(memories, list):
+            continue
+        for memory in memories:
+            if not isinstance(memory, dict):
+                continue
+            memory_id = str(memory.get("id") or "").strip()
+            content = str(memory.get("content") or "").strip()
+            if not memory_id or not content or memory_id in seen_ids:
+                continue
+            used.append({"id": memory_id, "content": content, "type": "used"})
+            seen_ids.add(memory_id)
+
+    return used
+
+
+def _collect_message_used_memories(
+        messages: List[MessageWithParts],
+        assistant_message: MessageWithParts,
+) -> List[Dict[str, str]]:
+    parts: List[Any] = []
+
+    if isinstance(assistant_message.info, AssistantMessage):
+        parent_id = assistant_message.info.parent_id
+        for message in messages:
+            if (
+                    isinstance(message.info, UserMessage)
+                    and message.info.id == parent_id
+            ):
+                parts.extend(message.parts)
+                break
+
+    parts.extend(assistant_message.parts)
+    return _collect_used_memories(parts)
+
+
+async def _extract_memories_safe(session_id: str, *, is_group: bool = False, user_id: str | None = None) -> None:
+    """Fire-and-forget memory extraction + cleanup after conversation ends.
+
+    Checks memoryExtracted flag on the last assistant message to avoid
+    duplicate extraction (1:1 with Alma's dedup logic).
+    """
+    try:
+        # Incognito check (Alma L32018/L32145)
+        row = await Session.get(session_id)
+        if row and hasattr(row, "is_incognito") and row.is_incognito:
+            logger.debug("[Memory] skipping — session {} is incognito", session_id)
+            return
+
+        msgs = await Session.stream_messages(session_id)
+
+        # Dedup: check if last assistant message already extracted
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, AssistantMessage):
+                metadata = getattr(mwp.info, "metadata", None) or {}
+                if isinstance(metadata, dict) and metadata.get("memoryExtracted"):
+                    logger.debug("[Memory] already extracted for session={}", session_id)
+                    return
+                break
+
+        extraction_messages = _build_memory_extraction_messages(msgs, is_group=is_group)
+        extraction_result = await MemoryExtraction.extract_detailed(
+            extraction_messages, session_id=session_id, user_id=user_id, is_group=is_group,
+        )
+        cleanup_context = _build_memory_cleanup_context(extraction_messages)
+        cleanup_result = await MemoryCleanup.run_detailed(
+            context=cleanup_context,
+            user_id=user_id,
+        )
+
+        # Mark memoryExtracted=true on last assistant message (Alma L34448-34462)
+        extracted_at = datetime.now(timezone.utc).isoformat()
+        for mwp in reversed(msgs):
+            if isinstance(mwp.info, AssistantMessage):
+                metadata = dict(mwp.info.metadata or {})
+                metadata["memoryExtracted"] = True
+                metadata["memoryExtractedAt"] = extracted_at
+                if extraction_result.created:
+                    metadata["createdMemories"] = _merge_memory_metadata_entries(
+                        metadata.get("createdMemories"),
+                        _memory_metadata_entries(extraction_result.created, entry_type="created"),
+                    )
+                if extraction_result.deleted:
+                    metadata["deletedMemories"] = _merge_memory_metadata_entries(
+                        metadata.get("deletedMemories"),
+                        _memory_metadata_entries(extraction_result.deleted, entry_type="deleted"),
+                    )
+                if cleanup_result.deleted:
+                    metadata["deletedMemories"] = _merge_memory_metadata_entries(
+                        metadata.get("deletedMemories"),
+                        _memory_metadata_entries(cleanup_result.deleted, entry_type="deleted"),
+                    )
+                mwp.info.metadata = metadata
+                await Session.update_message(mwp.info)
+                break
+    except Exception as e:
+        logger.warning(f"[Memory] extraction/cleanup failed: {e}")
+
+
 class SessionPrompt:
     @staticmethod
     def is_active(session_id: str) -> bool:
@@ -114,6 +338,10 @@ class SessionPrompt:
         if notification_manager.has_pending(session_id):
             asyncio.ensure_future(
                 notification_manager.drain_to_session(session_id)
+            )
+        if team_message_dispatcher.has_pending(session_id):
+            asyncio.ensure_future(
+                team_message_dispatcher.drain_to_session(session_id)
             )
         # 排干 pending cron prompts
         if cron_dispatcher.has_pending(session_id):
@@ -169,8 +397,10 @@ class SessionPrompt:
                 permissions = []
                 for tool, enabled in prompt_input.tools.items():
                     permission_name = Constants.ToolPermissionMap.canonical_permission_name(tool)
+                    if permission_name not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+                        continue
                     permissions.append(PermissionRule(
-                        permission=permission_name,
+                        permission=cast(PermissionName, permission_name),
                         action="allow" if enabled else "deny",
                         pattern="*",
                     ))
@@ -181,13 +411,36 @@ class SessionPrompt:
                 return None
 
             return await SessionPrompt.loop(
-                LoopInput(session_id=prompt_input.session_id),
+                LoopInput(
+                    session_id=prompt_input.session_id,
+                    mode=prompt_input.mode,
+                    source=prompt_input.source,
+                    user_id=prompt_input.user_id,
+                ),
             )
+
+    @staticmethod
+    async def _normalize_loop_input(loop_input: LoopInput) -> LoopInput:
+        updates: dict[str, Any] = {}
+        if loop_input.mode is None:
+            updates["mode"] = await Session.get_last_user_mode(loop_input.session_id)
+        effective_mode = cast(AgentMode, updates.get("mode", loop_input.mode) or AgentMode.TUI)
+        if loop_input.source is None:
+            source = await Session.get_last_user_source(loop_input.session_id)
+            if source is None and effective_mode == AgentMode.TUI:
+                source = ChannelSource.TUI
+            updates["source"] = source
+        if loop_input.user_id is None:
+            updates["user_id"] = await Session.get_last_user_user_id(loop_input.session_id)
+        if not updates:
+            return loop_input
+        return loop_input.model_copy(update=updates)
 
     @staticmethod
     async def loop(
             loop_input: LoopInput,
     ) -> Optional[MessageWithParts]:
+        loop_input = await SessionPrompt._normalize_loop_input(loop_input)
         session_id = loop_input.session_id
         with bind_log_session(session_id):
             resume_existing = bool(loop_input.resume_existing)
@@ -326,9 +579,10 @@ class SessionPrompt:
                     # --- 7. Normal AI processing ---
                     provider_id = last_user.model.provider_id
                     model_id = last_user.model.model_id
+                    agent_name = last_user.agent
 
                     # Agent + maxSteps check
-                    agent = await Agent.get(last_user.agent)
+                    agent = await Agent.get(agent_name)
                     max_steps = agent.steps if (agent and agent.steps is not None) else float("inf")
                     is_last_step = step >= max_steps
 
@@ -336,8 +590,13 @@ class SessionPrompt:
                     if agent:
                         msgs = await insert_reminders(msgs, agent.name, session_id, session)
 
-                    # Inject system reminders (notifications + skills + step>1 wrapping)
-                    msgs = await inject_system_reminders(msgs, session_id, step, last_finished, provider_id, model_id)
+                    # Inject system reminders (notifications + skills + step>1 wrapping + Ye context)
+                    msgs, selected_skills = await inject_system_reminders(
+                        msgs, session_id, step, last_finished, provider_id, model_id,
+                        mode=loop_input.mode or AgentMode.TUI,
+                        source=loop_input.source,
+                        user_id=loop_input.user_id,
+                    )
 
                     # TODO: Add model fetch error → Bus.publish logic when Provider.getModel() is fully implemented
 
@@ -373,13 +632,16 @@ class SessionPrompt:
                             session_id=session_id,
                             message_id=assistant_msg.id,
                             abort=abort,
-                            agent_name=last_user.agent,
+                            agent_name=agent_name,
                             messages=msgs,
                             parent_session_id=session.parent_id if session else None,
                             processor=current_processor,
                             provider_id=provider_id,
                             model_id=model_id,
+                            mode=loop_input.mode or AgentMode.TUI,
                             activation=_state().tool_activation,
+                            source=loop_input.source,
+                            user_id=loop_input.user_id,
                             is_first_step=current_is_first_step,
                         )
 
@@ -389,6 +651,41 @@ class SessionPrompt:
                         current_is_first_step=activation_restore_pending,
                     )
                     activation_restore_pending = False
+
+                    user_text = ""
+                    last_user_mwp = msgs[last_user_idx]
+                    for part in last_user_mwp.parts:
+                        if isinstance(part, TextPart) and not part.synthetic and part.text.strip():
+                            user_text = part.text.strip()
+                            break
+
+                    ctx_builder = ContextBuilder(
+                        session_id=session_id,
+                        provider_id=provider_id,
+                        model_id=model_id,
+                        mode=loop_input.mode or AgentMode.TUI,
+                        source=loop_input.source,
+                        user_id=loop_input.user_id,
+                        parent_session_id=session.parent_id if session else None,
+                    )
+
+                    if resolved.litellm_tools and not is_last_step:
+                        available_tool_names = [
+                            tool["function"]["name"]
+                            for tool in resolved.litellm_tools
+                            if isinstance(tool, dict) and tool.get("function", {}).get("name")
+                        ]
+                        selected_tools = await ctx_builder.analyze_tools(user_text, available_tool_names)
+                        if selected_tools is not None:
+                            available_tool_set = set(available_tool_names)
+                            selected_set = {
+                                name for name in selected_tools if name in available_tool_set
+                            }
+                            filtered_tools = [
+                                tool for tool in resolved.litellm_tools
+                                if tool.get("function", {}).get("name") in selected_set
+                            ]
+                            resolved = resolved.model_copy(update={"litellm_tools": filtered_tools or None})
 
                     # Build message history
                     model_messages = messages_to_model(msgs)
@@ -402,13 +699,10 @@ class SessionPrompt:
                             {"role": "assistant", "content": _MAX_STEPS},
                         ]
 
-                    # Build system prompts
-                    system_prompts = (
-                            SystemPrompt.provider(model_id, provider_id)
-                            + await SystemPrompt.environment(model_id, provider_id)
-                    )
-                    # Project AGENT.md and skill reminders are injected into the first user message
-                    # by inject_system_reminders(); keep system prompt assembly minimal here.
+                    # Build system prompts via ContextBuilder (dual-track: TUI vs IM).
+                    # IM skills are injected into ze, not persisted on the user message.
+                    system_prompts = await ctx_builder.build_system(selected_skills=selected_skills)
+                    # Project AGENT.md reminders stay on the first user message; ze remains Alma-centric here.
 
                     stream_input = StreamInput(
                         provider_id=provider_id,
@@ -514,6 +808,7 @@ class SessionPrompt:
                         # Other exceptions → Error: <msg>
                         tool_results_msgs: List[Dict[str, Any]] = []
                         corrected_feedbacks: List[str] = []
+                        stop_after_rejection = False
                         for (call_id, tool_part), outcome in zip(pending_calls, raw_results):
                             if isinstance(outcome, BaseException):
                                 if not isinstance(outcome, ToolAbortedError):
@@ -524,13 +819,22 @@ class SessionPrompt:
                                 )
                                 if isinstance(outcome, PermissionCorrectedError) and outcome.feedback:
                                     corrected_feedbacks.append(outcome.feedback)
+                                if isinstance(outcome, (PermissionRejectedError, QuestionRejectedError)) and not (
+                                        (loop_input.mode or AgentMode.TUI).is_im
+                                ):
+                                    stop_after_rejection = True
                                 tool_results_msgs.append({
                                     "role": "tool",
                                     "tool_call_id": call_id,
                                     "content": str(outcome),
                                 })
                             else:
-                                tool_results_msgs.append(outcome)  # type: ignore[arg-type]
+                                tool_results_msgs.append(outcome)
+
+                        if stop_after_rejection:
+                            logger.info("[tui] stop loop after permission/question rejection")
+                            result = "stop"
+                            break
 
                         await record_tool_batch_patch(
                             session_id=session_id,
@@ -649,10 +953,33 @@ class SessionPrompt:
         # Prune session compaction
         asyncio.ensure_future(SessionCompaction.prune(session_id))
 
+        # Memory extraction (IM only, fire-and-forget)
+        mode = loop_input.mode or AgentMode.TUI
+        if mode.is_im:
+            asyncio.ensure_future(
+                _extract_memories_safe(
+                    session_id,
+                    is_group=(loop_input.source == ChannelSource.TELEGRAM_GROUP),
+                    user_id=loop_input.user_id,
+                )
+            )
+
         final_msgs = await Session.stream_messages(session_id)
         for mwp in reversed(final_msgs):
             if isinstance(mwp.info, UserMessage):
                 continue
+            if isinstance(mwp.info, AssistantMessage):
+                used_memories = _collect_message_used_memories(final_msgs, mwp)
+                if used_memories:
+                    metadata = dict(mwp.info.metadata or {})
+                    merged = _merge_memory_metadata_entries(
+                        metadata.get("usedMemories"),
+                        used_memories,
+                    )
+                    if merged != metadata.get("usedMemories"):
+                        metadata["usedMemories"] = merged
+                        mwp.info.metadata = metadata
+                        await Session.update_message(mwp.info)
             for cb in _callbacks:
                 try:
                     cb.resolve(mwp)

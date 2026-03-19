@@ -23,9 +23,9 @@ def has_live_tool_preview(part: ToolPart) -> bool:
         return False
     metadata = state.metadata or {}
     return (
-        metadata.get("detail_kind") in {"shell", "agent"}
-        and isinstance(metadata.get("output_file"), str)
-        and bool(metadata.get("output_file"))
+            metadata.get("detail_kind") in {"shell", "agent"}
+            and isinstance(metadata.get("output_file"), str)
+            and bool(metadata.get("output_file"))
     )
 
 
@@ -116,13 +116,13 @@ def _render_shell_preview(item: TaskItem, *, width: int) -> RenderableType:
 
 
 def _render_agent_preview(
-    item: TaskItem,
-    recent_tools: tuple[AgentToolProgress, ...],
-    prompt_lines: tuple[str, ...],
-    detail_token_count: int,
-    detail_tool_use_count: int,
-    *,
-    width: int,
+        item: TaskItem,
+        recent_tools: tuple[AgentToolProgress, ...],
+        prompt_lines: tuple[str, ...],
+        detail_token_count: int,
+        detail_tool_use_count: int,
+        *,
+        width: int,
 ) -> RenderableType:
     display_tokens = max(item.token_count, detail_token_count)
     display_tools = max(item.tool_use_count, detail_tool_use_count)
@@ -139,7 +139,8 @@ def _render_agent_preview(
         highlighted_index = _progress_highlight_index(recent_tools)
         for index, tool in enumerate(recent_tools):
             prefix = "› " if index == highlighted_index else ""
-            rows.append(Text(f"│ {prefix}{tool.title}", style=_progress_style(tool, highlighted=index == highlighted_index)))
+            rows.append(
+                Text(f"│ {prefix}{tool.title}", style=_progress_style(tool, highlighted=index == highlighted_index)))
 
     if prompt_lines:
         rows.append(Text(""))

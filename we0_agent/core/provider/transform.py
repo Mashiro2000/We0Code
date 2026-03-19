@@ -12,10 +12,10 @@ def _is_anthropic(provider_id: str, model_id: str) -> bool:
     pid = provider_id.lower()
     mid = model_id.lower()
     return (
-        pid == "anthropic"
-        or "anthropic" in pid
-        or "anthropic" in mid
-        or "claude" in mid
+            pid == "anthropic"
+            or "anthropic" in pid
+            or "anthropic" in mid
+            or "claude" in mid
     )
 
 
@@ -63,11 +63,10 @@ def _normalize_tool_id_in_part(part: Dict[str, Any], normalizer) -> Dict[str, An
 
 
 def normalize_messages(
-    msgs: List[Dict[str, Any]],
-    provider_id: str,
-    model_id: str,
+        msgs: List[Dict[str, Any]],
+        provider_id: str,
+        model_id: str,
 ) -> List[Dict[str, Any]]:
-
     if _is_anthropic(provider_id, model_id):
         cleaned: List[Dict[str, Any]] = []
         for msg in msgs:
@@ -80,9 +79,9 @@ def normalize_messages(
                 filtered = [
                     p for p in content
                     if not (
-                        isinstance(p, dict)
-                        and p.get("type") in ("text", "reasoning")
-                        and p.get("text", "") == ""
+                            isinstance(p, dict)
+                            and p.get("type") in ("text", "reasoning")
+                            and p.get("text", "") == ""
                     )
                 ]
                 if not filtered:
@@ -147,9 +146,16 @@ def _set_cache_on_content_block(msg: Dict[str, Any], cache_field: str, cache_val
             return
         msg["content"] = [{"type": "text", "text": content, cache_field: cache_value}]
     elif isinstance(content, list) and content:
-        for block in reversed(content):
-            if isinstance(block, dict) and block.get("type") != "tool_reference":
-                block[cache_field] = cache_value
+        for index in range(len(content) - 1, -1, -1):
+            block = content[index]
+            if not isinstance(block, dict):
+                continue
+            block_map: dict[str, object] = {
+                key: value for key, value in block.items() if isinstance(key, str)
+            }
+            if block_map.get("type") != "tool_reference":
+                block_map[cache_field] = cache_value
+                content[index] = block_map
                 return
 
 
@@ -171,9 +177,9 @@ def _dedupe_cache_targets(candidates: List[Dict[str, Any]]) -> List[Dict[str, An
 
 
 def apply_caching(
-    msgs: List[Dict[str, Any]],
-    provider_id: str,
-    strategy: Literal["default", "last_user_only"] = "default",
+        msgs: List[Dict[str, Any]],
+        provider_id: str,
+        strategy: Literal["default", "last_user_only"] = "default",
 ) -> List[Dict[str, Any]]:
     system = [m for m in msgs if m.get("role") == "system"][:2]
     non_system = [m for m in msgs if m.get("role") != "system"]
@@ -198,10 +204,10 @@ def apply_caching(
 # ---------------------------------------------------------------------------
 
 def message(
-    msgs: List[Dict[str, Any]],
-    provider_id: str,
-    model_id: str,
-    cache_strategy: Literal["default", "off", "last_user_only"] = "default",
+        msgs: List[Dict[str, Any]],
+        provider_id: str,
+        model_id: str,
+        cache_strategy: Literal["default", "off", "last_user_only"] = "default",
 ) -> List[Dict[str, Any]]:
     msgs = normalize_messages(msgs, provider_id, model_id)
 

@@ -68,34 +68,38 @@ class PluginManager:
     @staticmethod
     @overload
     async def trigger(
-        name: Literal["llm.params"],
-        _input: LLMParamsHookInput,
-        output: LLMParamsHookOutput,
-    ) -> LLMParamsHookOutput: ...
+            name: Literal["llm.params"],
+            _input: LLMParamsHookInput,
+            output: LLMParamsHookOutput,
+    ) -> LLMParamsHookOutput:
+        ...
 
     @staticmethod
     @overload
     async def trigger(
-        name: Literal["llm.headers"],
-        _input: LLMHeadersHookInput,
-        output: LLMHeadersHookOutput,
-    ) -> LLMHeadersHookOutput: ...
+            name: Literal["llm.headers"],
+            _input: LLMHeadersHookInput,
+            output: LLMHeadersHookOutput,
+    ) -> LLMHeadersHookOutput:
+        ...
 
     @staticmethod
     @overload
     async def trigger(
-        name: Literal["tool.execute.before"],
-        _input: ToolExecuteBeforeHookInput,
-        output: ToolExecuteBeforeHookOutput,
-    ) -> ToolExecuteBeforeHookOutput: ...
+            name: Literal["tool.execute.before"],
+            _input: ToolExecuteBeforeHookInput,
+            output: ToolExecuteBeforeHookOutput,
+    ) -> ToolExecuteBeforeHookOutput:
+        ...
 
     @staticmethod
     @overload
     async def trigger(
-        name: Literal["tool.execute.after"],
-        _input: ToolExecuteAfterHookInput,
-        output: ToolExecuteAfterHookOutput,
-    ) -> ToolExecuteAfterHookOutput: ...
+            name: Literal["tool.execute.after"],
+            _input: ToolExecuteAfterHookInput,
+            output: ToolExecuteAfterHookOutput,
+    ) -> ToolExecuteAfterHookOutput:
+        ...
 
     @staticmethod
     async def trigger(name: HookName, _input: Any, output: Any) -> Any:
@@ -174,19 +178,18 @@ class PluginManager:
                 resolved = registered.factory(context)
                 if inspect.isawaitable(resolved):
                     resolved = await resolved
-                PluginManager._validate_plugin(registered.name, resolved)
-                plugins.append(resolved)
+                plugins.append(PluginManager._validate_plugin(registered.name, resolved))
             PluginManager._plugins_by_scope[scope_key] = plugins
             return plugins
 
     @staticmethod
-    def _validate_plugin(name: str, plugin: PluginInstance) -> None:
+    def _validate_plugin(name: str, plugin: object) -> PluginInstance:
         if (
-            isinstance(plugin, SupportsLLMParamsHook)
-            or isinstance(plugin, SupportsLLMHeadersHook)
-            or isinstance(plugin, SupportsToolExecuteBeforeHook)
-            or isinstance(plugin, SupportsToolExecuteAfterHook)
+                isinstance(plugin, SupportsLLMParamsHook)
+                or isinstance(plugin, SupportsLLMHeadersHook)
+                or isinstance(plugin, SupportsToolExecuteBeforeHook)
+                or isinstance(plugin, SupportsToolExecuteAfterHook)
         ):
-            return
+            return plugin
         supported = ", ".join(sorted(SUPPORTED_HOOK_NAMES))
         raise ValueError(f"Plugin {name} must implement at least one supported hook: {supported}")

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from litellm import LITELLM_CHAT_PROVIDERS
 from pydantic import BaseModel, Field
@@ -11,10 +11,16 @@ _FAMILY_DEFAULT_FEATURES: dict[str, set[str]] = {
     "anthropic": {"defer_loading"},
 }
 
+ModelKind = Literal["chat", "embedding"]
+
 
 class ModelCard(BaseModel):
     id: str = Field(..., description="model id used in API calls (e.g. gpt-4o)")
     name: str = Field(..., description="human-readable model name")
+    kind: ModelKind = Field(
+        default="chat",
+        description="model kind used for routing and selectors",
+    )
     max_tokens: Optional[int] = Field(
         default=4096, description="maximum number of output tokens"
     )

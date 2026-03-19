@@ -9,13 +9,13 @@ def set_thinking_enabled(enabled: bool, *, persist: bool = False) -> None:
     global _thinking_enabled
     _thinking_enabled = bool(enabled)
     if persist:
-        SettingsStore.set_model_reasoning_enabled(_thinking_enabled)
+        SettingsStore.set_chat_reasoning_enabled(_thinking_enabled)
 
 
 def get_thinking_enabled() -> bool:
     global _thinking_enabled
     if _thinking_enabled is None:
-        _thinking_enabled = bool(SettingsStore.current().model.reasoning.enabled)
+        _thinking_enabled = bool(SettingsStore.current().chat.reasoning.enabled)
     return _thinking_enabled
 
 

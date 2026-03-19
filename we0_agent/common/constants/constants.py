@@ -1,5 +1,77 @@
 import os
 import shutil
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+
+class AgentMode(StrEnum):
+    """High-level agent mode.
+
+    ``TUI`` is the coding agent path.
+    ``IM`` is the assistant/persona path.
+    """
+
+    TUI = "tui"
+    IM = "im"
+
+    @property
+    def is_im(self) -> bool:
+        return self == AgentMode.IM
+
+
+class ChannelSource(StrEnum):
+    """IM channel source.
+
+    ``TUI`` remains as a legacy/default sentinel for older call sites.
+    New code should treat ``AgentMode`` as the primary mode switch.
+    """
+
+    TUI = "tui"
+    ACP = "acp"
+    TELEGRAM = "telegram"
+    TELEGRAM_GROUP = "telegram-group"
+    DISCORD = "discord"
+    FEISHU = "feishu"
+
+    @property
+    def is_im(self) -> bool:
+        return self not in [ChannelSource.TUI, ChannelSource.ACP]
+
+
+class ToolAccessSource(StrEnum):
+    TUI = "tui"
+    ACP = "acp"
+    IM = "im"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolAccess:
+    """Tool availability constraints across agent modes and channel sources.
+
+    ``None`` means "available everywhere".
+    Empty tuples mean "available nowhere".
+    """
+
+    modes: tuple[AgentMode, ...] | None = None
+    sources: tuple[ToolAccessSource, ...] | None = None
+
+    def allows(
+            self,
+            *,
+            mode: AgentMode,
+            source: ChannelSource | None = None,
+    ) -> bool:
+        mode_allowed = True if self.modes is None else mode in self.modes
+        normalized_source: ToolAccessSource | None
+        if source is None:
+            normalized_source = None
+        elif source.is_im:
+            normalized_source = ToolAccessSource.IM
+        else:
+            normalized_source = ToolAccessSource(source)
+        source_allowed = True if self.sources is None else normalized_source in self.sources
+        return mode_allowed and source_allowed
 
 
 class Constants:
@@ -29,10 +101,16 @@ class Constants:
         ENTER_PLAN_MODE = "EnterPlanMode"
         EXIT_PLAN_MODE = "ExitPlanMode"
         ENTER_WORKTREE = "EnterWorktree"
+        EXIT_WORKTREE = "ExitWorktree"
+        TEAM_CREATE = "TeamCreate"
+        TEAM_DELETE = "TeamDelete"
+        SEND_MESSAGE = "SendMessage"
         CRON_CREATE = "CronCreate"
         CRON_DELETE = "CronDelete"
         CRON_LIST = "CronList"
         TOOL_SEARCH = "ToolSearch"
+        RECALL = "Recall"
+        OPERATE_MEMORY = "OperateMemory"
 
     class PermissionNames:
         READ = "read"
@@ -57,8 +135,12 @@ class Constants:
         PLAN_ENTER = "plan_enter"
         PLAN_EXIT = "plan_exit"
         WORKTREE = "worktree"
+        TEAM = "team"
+        SEND_MESSAGE = "send_message"
         CRON = "cron"
         TOOL_SEARCH = "tool_search"
+        RECALL = "recall"
+        OPERATE_MEMORY = "operate_memory"
         ALL = "*"
 
     class ToolPermissionMap:
@@ -96,6 +178,23 @@ class Constants:
                 return cls.BY_TOOL_NAME_LOWER[lowered]
             return key
 
+    class ToolAccessRegistry:
+        _BY_TOOL_NAME: dict[str, ToolAccess] = {}
+
+        @classmethod
+        def resolve(cls, tool_name: str) -> ToolAccess:
+            return cls._BY_TOOL_NAME.get(tool_name, ToolAccess())
+
+        @classmethod
+        def is_visible(
+                cls,
+                tool_name: str,
+                *,
+                mode: AgentMode,
+                source: ChannelSource | None = None,
+        ) -> bool:
+            return cls.resolve(tool_name).allows(mode=mode, source=source)
+
     class PromptKeys:
         # core.* — provider-specific system prompts
         CORE_ANTHROPIC = "core.anthropic"
@@ -115,6 +214,7 @@ class Constants:
         ALMA_CORE_BEHAVIOR = "alma.core_behavior"
         ALMA_SKILLS_AGENT = "alma.skills_agent"
         ALMA_EMOTION = "alma.emotion"
+        ALMA_SELFIE_ALBUM = "alma.selfie_album"
         ALMA_FATIGUE_SLEEPING = "alma.fatigue_sleeping"
         ALMA_FATIGUE_SLEEPY = "alma.fatigue_sleepy"
         ALMA_FATIGUE_TIRED = "alma.fatigue_tired"
@@ -128,7 +228,16 @@ class Constants:
         ALMA_GROUP_CHAT = "alma.group_chat"
         ALMA_TRAVEL = "alma.travel"
         ALMA_GLOBAL_CONFIG = "alma.global_config"
+        ALMA_PARENT_THREAD = "alma.parent_thread"
         ALMA_COMPACTION_SUMMARY = "alma.compaction_summary"
+        ALMA_PRIVATE_CHAT = "alma.private_chat"
+        ALMA_GROUP_RULES = "alma.group_rules"
+        ALMA_SOUL_WRAPPER = "alma.soul_wrapper"
+        ALMA_USER_PROFILE = "alma.user_profile"
+        ALMA_OWNER_IDENTITY = "alma.owner_identity"
+        ALMA_USER_ONBOARDING = "alma.user_onboarding"
+        ALMA_TOOL_SELECTION = "alma.tool_selection"
+        ALMA_SKILL_SELECTION = "alma.skill_selection"
         # agent.* — Built-in agent prompts
         AGENT_TITLE = "agent.title"
         AGENT_SUMMARY = "agent.summary"
@@ -157,13 +266,31 @@ class Constants:
         LspConfig: str = os.path.join(ResourcesPath, "lsp-servers.json")
 
         Home: str = os.path.expanduser("~")
-        StoragePath: str = os.path.join(Home, ".agents", "storage")
-        SkillsPath: str = os.path.join(Home, ".agents", "skills")
-        PlansPath: str = os.path.join(Home, ".agents", "plans")
-        OptPutPath: str = os.path.join(Home, ".agents", "output")
-        BinPath: str = os.path.join(Home, ".agents", "bin")
+        AgentsPath: str = os.path.join(Home, ".agents")
+        We0Path: str = AgentsPath
+        TeamsPath: str = os.path.join(AgentsPath, "teams")
+        We0TasksPath: str = os.path.join(AgentsPath, "tasks")
+        StoragePath: str = os.path.join(AgentsPath, "storage")
+        SkillsPath: str = os.path.join(AgentsPath, "skills")
+        PlansPath: str = os.path.join(AgentsPath, "plans")
+        OptPutPath: str = os.path.join(AgentsPath, "output")
+        BinPath: str = os.path.join(AgentsPath, "bin")
 
-        LogsPath: str = os.path.join(Home, ".agents", "logs")
+        LogsPath: str = os.path.join(AgentsPath, "logs")
+
+        AlmaConfigPath: str = AgentsPath
+        AlmaSoulPath: str = os.path.join(AlmaConfigPath, "SOUL.md")
+        AlmaUserPath: str = os.path.join(AlmaConfigPath, "USER.md")
+        AlmaMemoryPath: str = os.path.join(AlmaConfigPath, "MEMORY.md")
+        AlmaDailyMemoryPath: str = os.path.join(AlmaConfigPath, "memory")
+        AlmaEmotionsPath: str = os.path.join(AlmaConfigPath, "emotions")
+        AlmaTravelsPath: str = os.path.join(AlmaConfigPath, "travels")
+        AlmaPeoplePath: str = os.path.join(AlmaConfigPath, "people")
+        AlmaGroupsPath: str = os.path.join(AlmaConfigPath, "groups")
+        AlmaChatsPath: str = os.path.join(AlmaConfigPath, "chats")
+        AlmaSelfiesPath: str = os.path.join(AlmaConfigPath, "selfies")
+        AlmaReportsPath: str = os.path.join(AlmaConfigPath, "reports")
+        AlmaMissionsPath: str = os.path.join(AlmaConfigPath, "missions")
 
         SnapshotPath: str = os.path.join(StoragePath, "snapshot")
         TodoStoragePath: str = os.path.join(StoragePath, "todos")
@@ -172,6 +299,30 @@ class Constants:
         ToolOutputStoragePath: str = os.path.join(StoragePath, "tool_outputs")
 
         RipgrepPath: str = shutil.which('rg') or 'rg'
+
+        @staticmethod
+        def team_dir(team_name: str) -> Path:
+            return Path(Constants.PathConstants.TeamsPath) / team_name
+
+        @staticmethod
+        def team_config_path(team_name: str) -> Path:
+            return Constants.PathConstants.team_dir(team_name) / "config.json"
+
+        @staticmethod
+        def team_runtime_path(team_name: str) -> Path:
+            return Constants.PathConstants.team_dir(team_name) / ".runtime.json"
+
+        @staticmethod
+        def team_inboxes_dir(team_name: str) -> Path:
+            return Constants.PathConstants.team_dir(team_name) / "inboxes"
+
+        @staticmethod
+        def team_inbox_path(team_name: str, agent_name: str) -> Path:
+            return Constants.PathConstants.team_inboxes_dir(team_name) / f"{agent_name}.json"
+
+        @staticmethod
+        def team_tasks_dir(team_name: str) -> Path:
+            return Path(Constants.PathConstants.We0TasksPath) / team_name
 
 
 Constants.ToolPermissionMap.BY_TOOL_NAME = {
@@ -208,12 +359,19 @@ Constants.ToolPermissionMap.BY_TOOL_NAME = {
     Constants.ToolNames.ENTER_PLAN_MODE: Constants.PermissionNames.PLAN_ENTER,
     Constants.ToolNames.EXIT_PLAN_MODE: Constants.PermissionNames.PLAN_EXIT,
     Constants.ToolNames.ENTER_WORKTREE: Constants.PermissionNames.WORKTREE,
+    Constants.ToolNames.EXIT_WORKTREE: Constants.PermissionNames.WORKTREE,
+    Constants.ToolNames.TEAM_CREATE: Constants.PermissionNames.TEAM,
+    Constants.ToolNames.TEAM_DELETE: Constants.PermissionNames.TEAM,
+    Constants.ToolNames.SEND_MESSAGE: Constants.PermissionNames.SEND_MESSAGE,
     # cron tools
     Constants.ToolNames.CRON_CREATE: Constants.PermissionNames.CRON,
     Constants.ToolNames.CRON_DELETE: Constants.PermissionNames.CRON,
     Constants.ToolNames.CRON_LIST: Constants.PermissionNames.CRON,
     # tool search
     Constants.ToolNames.TOOL_SEARCH: Constants.PermissionNames.TOOL_SEARCH,
+    # memory
+    Constants.ToolNames.RECALL: Constants.PermissionNames.RECALL,
+    Constants.ToolNames.OPERATE_MEMORY: Constants.PermissionNames.OPERATE_MEMORY,
 }
 Constants.ToolPermissionMap.BY_TOOL_NAME_LOWER = {
     k.lower(): v for k, v in Constants.ToolPermissionMap.BY_TOOL_NAME.items()
@@ -241,8 +399,12 @@ Constants.ToolPermissionMap.PERMISSION_VALUES = {
     Constants.PermissionNames.PLAN_ENTER,
     Constants.PermissionNames.PLAN_EXIT,
     Constants.PermissionNames.WORKTREE,
+    Constants.PermissionNames.TEAM,
+    Constants.PermissionNames.SEND_MESSAGE,
     Constants.PermissionNames.CRON,
     Constants.PermissionNames.TOOL_SEARCH,
+    Constants.PermissionNames.RECALL,
+    Constants.PermissionNames.OPERATE_MEMORY,
     Constants.PermissionNames.ALL,
 }
 Constants.ToolPermissionMap.PERMISSION_VALUES_LOWER = {

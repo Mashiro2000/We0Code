@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Sequence
+from typing import TYPE_CHECKING, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -10,6 +10,7 @@ from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.im.base import BaseIMChannel
 from we0_agent.core.im.models import IMAction, IMInboundMessage, IMRoute
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.storage.user_profile_storage import UserProfileStorage
 from we0_agent.ui.tasks_panel import build_task_snapshot
 
 if TYPE_CHECKING:
@@ -22,6 +23,8 @@ class TelegramCommandSpec(BaseModel):
     name: str
     description: str
     aliases: list[str] = Field(default_factory=list)
+    visibility: Literal["public", "admin"] = "public"
+    menu_visible: bool = True
 
 
 class TelegramCommandInvocation(BaseModel):
@@ -48,6 +51,7 @@ class TelegramCommandContext:
     channel: BaseIMChannel
     message: IMInboundMessage
     command: TelegramCommandInvocation
+    is_admin: bool = False
     project_dir: str | None = None
     session_id: str | None = None
 
@@ -61,6 +65,10 @@ class BaseTelegramCommand(ABC):
         lowered = name.strip().lower()
         return lowered == self.spec.name or lowered in self.spec.aliases
 
+    @property
+    def is_admin_only(self) -> bool:
+        return self.spec.visibility == "admin"
+
     @abstractmethod
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
         """Execute one Telegram slash command."""
@@ -70,41 +78,55 @@ class TelegramCommandProcessor:
     """Telegram slash command registry and dispatcher."""
 
     def __init__(
-        self,
-        commands: Sequence[BaseTelegramCommand] | None = None,
+            self,
+            commands: Sequence[BaseTelegramCommand] | None = None,
     ) -> None:
         self._commands = list(commands or _default_commands())
 
-    def specs(self) -> list[TelegramCommandSpec]:
-        return [command.spec for command in self._commands]
+    def specs(self, *, include_admin: bool = True, menu_only: bool = False) -> list[TelegramCommandSpec]:
+        specs: list[TelegramCommandSpec] = []
+        for command in self._commands:
+            if not include_admin and command.is_admin_only:
+                continue
+            if menu_only and not command.spec.menu_visible:
+                continue
+            specs.append(command.spec)
+        return specs
 
-    def help_text(self) -> str:
-        return self._help_text()
+    def menu_specs(self) -> list[TelegramCommandSpec]:
+        return self.specs(include_admin=False, menu_only=True)
+
+    def help_text(self, *, is_admin: bool = False) -> str:
+        return self._help_text(is_admin=is_admin)
 
     async def handle(
-        self,
-        service: IMService,
-        channel: BaseIMChannel,
-        message: IMInboundMessage,
-        *,
-        project_dir: str | None = None,
-        session_id: str | None = None,
+            self,
+            service: IMService,
+            channel: BaseIMChannel,
+            message: IMInboundMessage,
+            *,
+            project_dir: str | None = None,
+            session_id: str | None = None,
     ) -> TelegramCommandResult | None:
         invocation = self.parse(message)
         if invocation is None:
             return None
 
+        is_admin = await self._is_admin_request(channel, message)
         command = self._find(invocation.name)
         if command is None:
             return TelegramCommandResult(
-                text=f"Unknown Telegram command `/{invocation.name}`.\n\n{self._help_text()}",
+                text=f"Unknown Telegram command `/{invocation.name}`.\n\n{self._help_text(is_admin=is_admin)}",
             )
+        if command.is_admin_only and not is_admin:
+            return TelegramCommandResult(text=self._admin_only_text())
 
         return await command.run(TelegramCommandContext(
             service=service,
             channel=channel,
             message=message,
             command=invocation,
+            is_admin=is_admin,
             project_dir=project_dir,
             session_id=session_id,
         ))
@@ -131,25 +153,61 @@ class TelegramCommandProcessor:
                 return command
         return None
 
-    def _help_text(self) -> str:
+    def _help_text(self, *, is_admin: bool) -> str:
         lines = ["Available Telegram commands:"]
-        for spec in self.specs():
+        for spec in self.specs(include_admin=False):
             lines.append(f"- `/{spec.name}`: {spec.description}")
+        if is_admin:
+            lines.append("")
+            lines.append("Admin commands:")
+            for spec in self.specs(include_admin=True):
+                if spec.visibility == "admin":
+                    lines.append(f"- `/{spec.name}`: {spec.description}")
         return "\n".join(lines)
+
+    async def _is_admin_request(self, channel: BaseIMChannel, message: IMInboundMessage) -> bool:
+        sender_id = (message.sender_id or "").strip()
+        if not sender_id:
+            return False
+        return sender_id in await self._resolve_admin_user_ids(channel)
+
+    async def _resolve_admin_user_ids(self, channel: BaseIMChannel) -> set[str]:
+        admin_ids = set(self._configured_admin_user_ids(channel))
+        admin_ids.update(await self._owner_telegram_ids())
+        return admin_ids
+
+    @staticmethod
+    def _configured_admin_user_ids(channel: BaseIMChannel) -> set[str]:
+        config = getattr(channel, "config", None)
+        allowed_user_ids = getattr(config, "allowed_user_ids", [])
+        return {str(item).strip() for item in allowed_user_ids if str(item).strip()}
+
+    @staticmethod
+    async def _owner_telegram_ids() -> set[str]:
+        telegram_id = (await UserProfileStorage.read()).frontmatter.get("telegram_id", "").strip()
+        return {telegram_id} if telegram_id else set()
+
+    @staticmethod
+    def _admin_only_text() -> str:
+        return (
+            "That command is reserved for my owner/admin. "
+            "For normal chats, just talk to me naturally."
+        )
 
 
 class _StartTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="start",
-        description="Show Telegram bot usage.",
+        description="Show how to chat with me here.",
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
         processor = ctx.service.telegram_commands
         lines = [
-            "Telegram IM is connected.",
+            "You can just talk to me naturally here.",
+            "Use `/new` any time you want a fresh session without reusing the current chat thread.",
             "",
-            processor.help_text(),
+            processor.help_text(is_admin=ctx.is_admin),
         ]
         return TelegramCommandResult(text="\n".join(lines).strip())
 
@@ -157,17 +215,49 @@ class _StartTelegramCommand(BaseTelegramCommand):
 class _HelpTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="help",
-        description="Show available Telegram commands.",
+        description="Show available chat commands.",
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
-        return TelegramCommandResult(text=ctx.service.telegram_commands.help_text())
+        return TelegramCommandResult(text=ctx.service.telegram_commands.help_text(is_admin=ctx.is_admin))
+
+
+class _StopTelegramCommand(BaseTelegramCommand):
+    spec = TelegramCommandSpec(
+        name="stop",
+        description="Stop the current reply or generation.",
+    )
+
+    async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
+        route = await ctx.service.resolve_route(
+            ctx.message,
+            project_dir=ctx.project_dir,
+            session_id=ctx.session_id,
+        )
+        if not ctx.service.can_control_route(route, ctx.message, is_admin=ctx.is_admin):
+            return TelegramCommandResult(
+                text="Only the person who started this group interaction, or my owner/admin, can stop it.",
+                route=route,
+            )
+
+        stopped = await ctx.service.cancel_session(
+            project_dir=route.project_dir,
+            session_id=route.session_id,
+        )
+        text = (
+            "Stopped the current generation."
+            if stopped
+            else "Nothing is currently running in this chat."
+        )
+        return TelegramCommandResult(text=text, route=route)
 
 
 class _PingTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="ping",
         description="Check whether the bot is alive.",
+        visibility="admin",
+        menu_visible=False,
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
@@ -179,6 +269,8 @@ class _SessionTelegramCommand(BaseTelegramCommand):
         name="session",
         description="Show the current project and session binding.",
         aliases=["status"],
+        visibility="admin",
+        menu_visible=False,
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
@@ -198,6 +290,8 @@ class _ModelTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="model",
         description="Show or update the project default model.",
+        visibility="admin",
+        menu_visible=False,
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
@@ -219,7 +313,7 @@ class _ModelTelegramCommand(BaseTelegramCommand):
                     value=f"/model {model.provider_id}/{model.id}",
                     style="primary" if model.provider_id == provider_id and model.id == model_id else "default",
                 )
-                for model in model_card_manager.get_all_models()
+                for model in model_card_manager.get_all_models(kind="chat")
                 if model.provider_id
             ]
             return TelegramCommandResult(
@@ -234,7 +328,7 @@ class _ModelTelegramCommand(BaseTelegramCommand):
             )
 
         try:
-            provider_id, model_id = model_card_manager.resolve_model_ids(selector)
+            provider_id, model_id = model_card_manager.resolve_model_ids(selector, kind="chat")
         except KeyError as exc:
             return TelegramCommandResult(
                 text=(
@@ -245,7 +339,7 @@ class _ModelTelegramCommand(BaseTelegramCommand):
                 route=route,
             )
 
-        SettingsStore.set_default_model_selection(
+        SettingsStore.set_default_chat_model_selection(
             provider_id,
             model_id,
             project_root=route.project_dir,
@@ -265,6 +359,8 @@ class _TasksTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="tasks",
         description="Show current background shell and agent tasks.",
+        visibility="admin",
+        menu_visible=False,
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
@@ -289,11 +385,19 @@ class _TasksTelegramCommand(BaseTelegramCommand):
 class _NewTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="new",
-        description="Start a new session in the current project.",
+        description="Start a fresh session for this chat.",
         aliases=["reset"],
+        visibility="public",
     )
 
     async def run(self, ctx: TelegramCommandContext) -> TelegramCommandResult:
+        if _is_group_telegram_message(ctx.message) and not ctx.is_admin:
+            return TelegramCommandResult(
+                text=(
+                    "Starting a fresh session for a group chat is reserved for my owner/admin. "
+                    "In private chat, `/new` is always available."
+                )
+            )
         route = await ctx.service.resolve_route(
             ctx.message,
             project_dir=ctx.project_dir,
@@ -315,6 +419,7 @@ def _default_commands() -> list[BaseTelegramCommand]:
     return [
         _StartTelegramCommand(),
         _HelpTelegramCommand(),
+        _StopTelegramCommand(),
         _PingTelegramCommand(),
         _TasksTelegramCommand(),
         _SessionTelegramCommand(),
@@ -324,10 +429,10 @@ def _default_commands() -> list[BaseTelegramCommand]:
 
 
 def _format_route_summary(
-    route: IMRoute,
-    *,
-    created: bool,
-    prefix: str | None = None,
+        route: IMRoute,
+        *,
+        created: bool,
+        prefix: str | None = None,
 ) -> str:
     lines: list[str] = []
     if prefix:
@@ -341,3 +446,8 @@ def _format_route_summary(
         f"- project: `{route.project_dir}`",
     ])
     return "\n".join(lines)
+
+
+def _is_group_telegram_message(message: IMInboundMessage) -> bool:
+    chat_type = str(message.metadata.get("telegram_chat_type") or "").strip().lower()
+    return chat_type in {"group", "supergroup"}

@@ -16,6 +16,13 @@ from we0_agent.core.storage.cron_storage import MAX_JOBS, CronStorageState
 
 mcp = FastMCP()
 
+
+def _require_ctx(ctx: ToolContext | None) -> ToolContext:
+    if ctx is None:
+        raise ToolError("Tool context is required")
+    return ctx
+
+
 CRON_CREATE_DESCRIPTION = dedent("""\
 Schedule a prompt to be enqueued at a future time. Use for both recurring schedules and one-shot reminders.
 
@@ -69,9 +76,10 @@ async def cron_create(
                         'false = fire once at the next match, then auto-delete. Use false for "remind me at X" '
                         "one-shot requests with pinned minute/hour/dom/month.",
         )] = True,
-        ctx: ToolContext = None,
+        ctx: ToolContext | None = None,
 ) -> ToolResult:
     """CronCreate tool — schedule a prompt on a cron expression."""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_CREATE],
@@ -93,7 +101,6 @@ async def cron_create(
     all_tasks = await CronStorageState.get_all_tasks(session_id)
     if len(all_tasks) >= MAX_JOBS:
         raise ToolError(f"Too many scheduled jobs (max {MAX_JOBS}). Cancel one first.")
-
 
     durable = True
     job_id = await CronStorageState.create_task(session_id, cron, prompt, recurring, durable)
@@ -130,9 +137,10 @@ async def cron_create(
 @mcp.tool(name=Constants.ToolNames.CRON_DELETE, description=CRON_DELETE_DESCRIPTION)
 async def cron_delete(
         id: Annotated[str, Field(description="Job ID returned by CronCreate.")],
-        ctx: ToolContext = None,
+        ctx: ToolContext | None = None,
 ) -> ToolResult:
     """CronDelete tool — cancel a scheduled job by ID."""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_DELETE],
@@ -157,9 +165,10 @@ async def cron_delete(
 
 @mcp.tool(name=Constants.ToolNames.CRON_LIST, description=CRON_LIST_DESCRIPTION)
 async def cron_list(
-        ctx: ToolContext = None,
+        ctx: ToolContext | None = None,
 ) -> ToolResult:
     """CronList tool — list all active jobs."""
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_LIST],

@@ -5,6 +5,7 @@ from typing import Any, Callable, Coroutine, List, Optional
 from fastmcp import FastMCP
 from fastmcp.server.context import Context
 
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.domain.entities.permission import PermissionName, PermissionToolRef
 from we0_agent.core.permission.permission import PermissionNext
 
@@ -29,6 +30,9 @@ class ToolContext(Context):
             abort: asyncio.Event,
             agent: str,
             messages: Optional[List[Any]] = None,
+            mode: AgentMode = AgentMode.TUI,
+            source: Optional[ChannelSource] = None,
+            user_id: Optional[str] = None,
             metadata_cb: Optional[Callable[..., Coroutine]] = None,
             parent_session_id: Optional[str] = None,
     ):
@@ -39,6 +43,9 @@ class ToolContext(Context):
         self._tool_abort = abort
         self._tool_agent = agent
         self._tool_messages = messages
+        self._tool_mode = mode
+        self._tool_source = source
+        self._tool_user_id = user_id
         self._tool_metadata_cb = metadata_cb
         self._tool_parent_session_id = parent_session_id
         self._tool_permission_feedbacks: List[str] = []
@@ -72,6 +79,18 @@ class ToolContext(Context):
     def tool_messages(self) -> Optional[List[Any]]:
         return self._tool_messages
 
+    @property
+    def tool_mode(self) -> AgentMode:
+        return self._tool_mode
+
+    @property
+    def tool_source(self) -> Optional[ChannelSource]:
+        return self._tool_source
+
+    @property
+    def tool_user_id(self) -> Optional[str]:
+        return self._tool_user_id
+
     def tool_drain_permission_feedbacks(self) -> List[str]:
         feedbacks = list(self._tool_permission_feedbacks)
         self._tool_permission_feedbacks.clear()
@@ -83,12 +102,12 @@ class ToolContext(Context):
             await self._tool_metadata_cb(title=title, metadata=metadata)
 
     async def tool_ask(
-        self,
-        permission: PermissionName,
-        patterns: Optional[List[str]] = None,
-        always: Optional[List[str]] = None,
-        metadata: Optional[dict] = None,
-        message: Optional[str] = None,
+            self,
+            permission: PermissionName,
+            patterns: Optional[List[str]] = None,
+            always: Optional[List[str]] = None,
+            metadata: Optional[dict] = None,
+            message: Optional[str] = None,
     ) -> Optional[str]:
         """调用 PermissionNext.ask()"""
         tool_ref = None

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from prompt_toolkit.formatted_text import FormattedText
 from rich.console import Group, RenderableType
 from rich.text import Text
-from prompt_toolkit.formatted_text import FormattedText
 
 from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.tasks.session_summary import SessionTaskSummaryItem, SessionTaskSummarySnapshot
@@ -11,10 +11,10 @@ _MAX_VISIBLE_TASKS = 7
 
 
 def render_session_task_summary_formatted(
-    snapshot: SessionTaskSummarySnapshot,
-    *,
-    width: int,
-    input_frame: InputFrameRenderer,
+        snapshot: SessionTaskSummarySnapshot,
+        *,
+        width: int,
+        input_frame: InputFrameRenderer,
 ) -> FormattedText:
     if not snapshot.has_session or snapshot.total_count <= 0:
         return FormattedText([])
@@ -31,9 +31,9 @@ def render_session_task_summary_formatted(
 
 
 def render_session_task_summary_rich(
-    snapshot: SessionTaskSummarySnapshot,
-    *,
-    width: int,
+        snapshot: SessionTaskSummarySnapshot,
+        *,
+        width: int,
 ) -> RenderableType:
     if not snapshot.has_session or snapshot.total_count <= 0:
         return Text("")
@@ -46,15 +46,16 @@ def render_session_task_summary_rich(
 
 def _summary_lines(snapshot: SessionTaskSummarySnapshot) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = [
-        ("fg:#d1d5db", _count_line(snapshot)),
+        ("fg:#d1d5db", f"  ⎿  {_count_line(snapshot)}"),
     ]
     visible = snapshot.visible_items(limit=_MAX_VISIBLE_TASKS)
-    lines.append(("", ""))
     rows = [(_item_style(item), _item_text(item)) for item in visible]
     overflow = snapshot.total_count - len(visible)
     if overflow > 0:
         rows.append(("fg:#6b7280", f"… +{overflow} more tasks"))
-    lines.extend(rows)
+    for index, (style, line) in enumerate(rows):
+        branch = "└─" if index == len(rows) - 1 else "├─"
+        lines.append((style, f"     {branch} {line}"))
     return lines
 
 

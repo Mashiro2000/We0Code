@@ -7,16 +7,15 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from we0_agent.common.constants.constants import Constants as _C
 from we0_agent.common.domain.entities.permission import Ruleset
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.session.prompt_registry import prompts as _prompts
 
 # ---------------------------------------------------------------------------
 # Prompt 常量 — 从 PromptRegistry 获取
 # ---------------------------------------------------------------------------
-
-from we0_agent.common.constants.constants import Constants as _C
-from we0_agent.core.session.prompt_registry import prompts as _prompts
 
 _PROMPT_TITLE = _prompts.get(_C.PromptKeys.AGENT_TITLE)
 _PROMPT_SUMMARY = _prompts.get(_C.PromptKeys.AGENT_SUMMARY)
@@ -155,15 +154,13 @@ def _init_state() -> Dict[str, AgentInfo]:
     return _BUILTIN
 
 
-
-
-
 # ---------------------------------------------------------------------------
 # Agent namespace
 # ---------------------------------------------------------------------------
 
 class Agent:
     _state = Instance.state(_init_state)
+
     @staticmethod
     async def get(name: str) -> Optional[AgentInfo]:
         return Agent._state().get(name)

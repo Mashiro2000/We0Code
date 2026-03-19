@@ -1,0 +1,110 @@
+{
+  "chat": {
+    "default": {
+      "provider_id": "anthropic-like",
+      "model_id": "claude-sonnet-4-6"
+    },
+    "tiers": {
+      "fast": {
+        "provider_id": "anthropic-like",
+        "model_id": "claude-haiku-4-5"
+      },
+      "pro": {
+        "provider_id": "anthropic-like",
+        "model_id": "claude-sonnet-4-6"
+      },
+      "max": {
+        "provider_id": "anthropic-like",
+        "model_id": "claude-sonnet-4-6"
+      }
+    },
+    "on_missing": "fallback",
+    "reasoning": {
+      "enabled": true,
+      "budget_tokens": 2048
+    }
+  },
+  "embedding": {
+    "provider_id": "openai",
+    "model_id": "text-embedding-3-small",
+    "dimensions": 1536,
+    "api_key": "",
+    "api_base": ""
+  },
+  "memory": {
+    "enabled": false,
+    "auto_summarize": true,
+    "auto_retrieve": true,
+    "max_retrieved_memories": 5,
+    "similarity_threshold": 0.1,
+    "query_rewriting": true
+  },
+  "paths": {},
+  "lsp": {
+    "disable_download": false,
+    "experimental_ty": false
+  },
+  "agent": {
+    "default_agent": "build"
+  },
+  "runtime": {
+    "snapshot": true,
+    "prompt_suggestions": true,
+    "experimental": {
+      "continue_loop_on_deny": true
+    },
+    "compaction": {
+      "auto": true,
+      "prune": true
+    }
+  },
+  "web": {
+    "jina_api_key": ""
+  },
+  "im": {
+    "routing": {
+      "auto_create_session": true,
+      "title_mode": "sender_preview",
+      "fallback_title": "IM conversation",
+      "restrict_group_interactions_to_requester": true,
+      "pending_timeout_seconds": 300.0
+    },
+    "telegram": {
+      "platform": "telegram",
+      "enabled": false,
+      "bot_token": "",
+      "api_base": "https://api.telegram.org",
+      "trust_env": true,
+      "proxy_url": "",
+      "allowed_chat_ids": [],
+      "allowed_user_ids": [],
+      "require_mention_in_groups": true,
+      "allow_group_replies": true,
+      "register_commands": true,
+      "drop_pending_updates": true,
+      "download_attachments": true,
+      "media_dir": "~/.agents/storage/im/telegram/media",
+      "polling": {
+        "timeout_seconds": 25,
+        "reconnect_delay_seconds": 2.0
+      },
+      "project_dir": "~/.agents/workdir/test1",
+      "session_title": "Telegram Test1",
+      "bindings": []
+    }
+  },
+  "heartbeat": {
+    "enabled": false,
+    "interval_minutes": 30,
+    "active_hours_start": 8,
+    "active_hours_end": 23,
+    "base_emotion_refresh_hours": 3,
+    "task_review_enabled": false,
+    "group_patrol": {
+      "enabled": true,
+      "cooldown_minutes": 30,
+      "quiet_minutes": 5,
+      "max_groups_per_tick": 3
+    }
+  }
+}

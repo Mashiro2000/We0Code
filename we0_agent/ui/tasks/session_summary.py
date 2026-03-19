@@ -8,6 +8,7 @@ from loguru import logger
 
 from we0_agent.common.domain.entities.tasks import TaskV2
 from we0_agent.core.session.task import TaskSession
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 SessionTaskTone = Literal["running", "open", "blocked", "running_blocked", "completed"]
 TaskListProvider = Callable[[str], Awaitable[list[TaskV2]]]
@@ -97,9 +98,9 @@ class SessionTaskSummarySnapshot:
 
 class SessionTaskSummaryStore:
     def __init__(
-        self,
-        *,
-        list_tasks: TaskListProvider | None = None,
+            self,
+            *,
+            list_tasks: TaskListProvider | None = None,
     ) -> None:
         self._list_tasks = list_tasks or TaskSession.list_all
         self._snapshot = SessionTaskSummarySnapshot()
@@ -114,21 +115,22 @@ class SessionTaskSummaryStore:
             self._snapshot = SessionTaskSummarySnapshot()
             return self._snapshot
 
+        list_id = teammate_manager.team_name_for_session(current_session_id) or current_session_id
         try:
-            tasks = await self._list_tasks(current_session_id)
+            tasks = await self._list_tasks(list_id)
         except Exception:
             logger.exception("[ui] failed to refresh session task summary")
-            if self._snapshot.session_id != current_session_id:
-                self._snapshot = SessionTaskSummarySnapshot(session_id=current_session_id)
+            if self._snapshot.session_id != list_id:
+                self._snapshot = SessionTaskSummarySnapshot(session_id=list_id)
             return self._snapshot
 
-        self._snapshot = build_session_task_summary(current_session_id, tasks)
+        self._snapshot = build_session_task_summary(list_id, tasks)
         return self._snapshot
 
 
 def build_session_task_summary(
-    session_id: str,
-    tasks: list[TaskV2],
+        session_id: str,
+        tasks: list[TaskV2],
 ) -> SessionTaskSummarySnapshot:
     items = [
         SessionTaskSummaryItem(
@@ -157,4 +159,4 @@ def _task_id_key(value: str) -> int:
     try:
         return int(value)
     except (TypeError, ValueError):
-        return 10**9
+        return 10 ** 9

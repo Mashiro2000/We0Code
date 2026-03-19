@@ -1,6 +1,7 @@
 import asyncio
 from textwrap import dedent
 
+import aiofiles
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.tools.tool import ToolResult
@@ -13,6 +14,13 @@ from we0_agent.core.background.shell_manager import shell_manager
 from we0_agent.core.mcp.context import ToolContext
 
 mcp = FastMCP()
+
+
+def _require_ctx(ctx: ToolContext | None) -> ToolContext:
+    if ctx is None:
+        raise ToolError("Tool context is required")
+    return ctx
+
 
 description = dedent("""- Retrieves output from a running or completed task (background shell, agent, or remote session)
     - Takes a task_id parameter identifying the task
@@ -31,8 +39,9 @@ async def task_output(
         task_id: str = Field(..., description="The task ID to get output from"),
         block: bool = Field(default=True, description="Whether to wait for completion"),
         timeout: int = Field(default=30000, description="Max wait time in ms (0-600000)"),
-        ctx: ToolContext = None,
+        ctx: ToolContext | None = None,
 ):
+    ctx = _require_ctx(ctx)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK_OUTPUT,
         patterns=[task_id],
@@ -146,7 +155,6 @@ async def handle_agent_task(bg_agent, block: bool, timeout: int) -> ToolResult:
     output_file = bg_agent.output_file
     if output_file:
         try:
-            import aiofiles
             async with aiofiles.open(output_file, "r", encoding="utf-8") as f:
                 file_content = await f.read()
             result_lines.extend([

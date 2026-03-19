@@ -177,13 +177,14 @@ class Lsp:
             return cls.lsp_state
 
         # 判断配置文件是否有内容
-        has_config_content = config.lsp and isinstance(config.lsp, dict) and len(config.lsp) > 0
+        lsp_config = config.lsp if isinstance(config.lsp, dict) else {}
+        has_config_content = len(lsp_config) > 0
 
         if has_config_content:
             # 情况3: 配置文件存在 + 有内容 -> 严格按照配置启动服务器
             logger.info("LSP config has content, using strict mode (only configured servers will be started)")
 
-            for name, item in config.lsp.items():
+            for name, item in lsp_config.items():
                 # 获取对应的内置服务器（如果存在）
                 existing = builtin_servers.get(name)
 
@@ -413,7 +414,7 @@ class Lsp:
         return results
 
     @classmethod
-    async def hover(cls, input_data: Dict[str, any]) -> List:
+    async def hover(cls, input_data: Dict[str, Any]) -> List:
         file = input_data["file"]
         line = input_data["line"]
         character = input_data["character"]

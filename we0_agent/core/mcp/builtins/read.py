@@ -134,7 +134,17 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
 
     # 空文件处理
     if not content:
-        raise ToolError("<file>\n\n(Empty file)\n</file>")
+        output = "<file>\n\n(Empty file)\n</file>"
+        FileTime.read(ctx.tool_session_id, file_path_obj.as_posix())
+        await Lsp.touch_file(file_path_obj.as_posix(), wait_for_diagnostics=False)
+        return ToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=output
+                )
+            ]
+        )
 
     lines = content.splitlines(keepends=True)
 

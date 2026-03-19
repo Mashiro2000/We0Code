@@ -13,10 +13,10 @@ from we0_agent.core.session.message import APIError, ContextOverflowError, Messa
 
 
 class SessionRetry:
-    RETRY_INITIAL_DELAY = 2000           # ms
+    RETRY_INITIAL_DELAY = 2000  # ms
     RETRY_BACKOFF_FACTOR = 2
     RETRY_MAX_DELAY_NO_HEADERS = 30_000  # ms
-    RETRY_MAX_DELAY = 2_147_483_647      # max 32-bit signed int
+    RETRY_MAX_DELAY = 2_147_483_647  # max 32-bit signed int
 
     @staticmethod
     async def sleep(ms: float, signal: asyncio.Event) -> None:
@@ -81,7 +81,7 @@ class SessionRetry:
                 return None
             return "Provider is overloaded" if "Overloaded" in error.message else error.message
         try:
-            msg = error.message
+            msg = getattr(error, "message", None)
             if not isinstance(msg, str):
                 return None
             parsed = json.loads(msg)
@@ -102,6 +102,6 @@ class SessionRetry:
             if parsed.get("type") == "error" and "rate_limit" in ((parsed.get("error") or {}).get("code") or ""):
                 return "Rate Limited"
             return json.dumps(parsed)
-        except Exception as error:
-            logger.error(f"{type(error).__name__}: {error}")
+        except Exception as exc:
+            logger.error(f"{type(exc).__name__}: {exc}")
             return None
