@@ -12,7 +12,10 @@ from types import SimpleNamespace
 from typing import Any, Coroutine, cast
 
 from loguru import logger
+from prompt_toolkit import PromptSession
+from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.padding import Padding
@@ -885,6 +888,70 @@ class LiveView:
             self._session_draft_setter(session_id, text)
             return
         self._draft_setter(text)
+
+    async def _prompt_text_input(
+            self,
+            live: Live,
+            listener: KeyboardListener,
+            *,
+            message: str,
+            default: str = "",
+            placeholder: str = "",
+    ) -> str | None:
+        session = PromptSession()
+
+        self._text_prompt_open = True
+        await listener.pause()
+        live.stop()
+        try:
+            with patch_stdout(raw=True):
+                return await session.prompt_async(
+                    message=message,
+                    default=Document(text=default, cursor_position=len(default)),
+                    placeholder=placeholder or None,
+                )
+        except (EOFError, KeyboardInterrupt):
+            return None
+        finally:
+            console.clear(home=True)
+            live.start(refresh=False)
+            live.update(self.compose(), refresh=True)
+            await listener.resume()
+            self._text_prompt_open = False
+
+    async def _edit_permission_note(self, live: Live, listener: KeyboardListener) -> None:
+        panel = self._permission_panel
+        if panel is None or not panel.supports_selected_input():
+            return
+        text = await self._prompt_text_input(
+            live,
+            listener,
+            message="Note: ",
+            default=panel.selected_input(),
+            placeholder="Optional note",
+        )
+        if text is None:
+            return
+        panel.set_selected_input(text)
+        self._need_recompose = True
+
+    async def _edit_question_input(self, live: Live, listener: KeyboardListener) -> None:
+        panel = self._question_panel
+        if panel is None or not panel.is_type_option_focused():
+            return
+        text = await self._prompt_text_input(
+            live,
+            listener,
+            message="Answer: ",
+            default=panel.focused_type_text(),
+            placeholder="Type something",
+        )
+        if text is None:
+            return
+        panel.apply_focused_type_text(text)
+        self._sync_question_input_from_panel()
+        self._sync_processing_pause_state()
+        self._need_recompose = True
 
     def _set_input_buffer(self, text: str) -> None:
         self._input_buffer = text
@@ -2109,6 +2176,13 @@ class LiveView:
 
                     if self._question_panel is not None:
                         panel = self._question_panel
+                        if panel.needs_external_text_prompt(event):
+                            await self._edit_question_input(live, _listener)
+                            if self._question_panel is not None:
+                                self._sync_question_input_from_panel()
+                            self._sync_processing_pause_state()
+                            live.update(self.compose(), refresh=True)
+                            return
                         if panel.is_type_option_focused():
                             match event:
                                 case KeyEvent.ENTER:
@@ -2154,69 +2228,25 @@ class LiveView:
 
                     # 权限面板
                     if self._permission_panel is not None:
-                        panel = self._permission_panel
-                        if panel.is_editing_selected_input():
-                            match event:
-                                case KeyEvent.BACKSPACE:
-                                    panel.pop_selected_input_char()
-                                    self._need_recompose = True
-                                case KeyEvent.SPACE:
-                                    panel.append_selected_input_text(" ")
-                                    self._need_recompose = True
-                                case KeyEvent.NUM_1:
-                                    panel.append_selected_input_text("1")
-                                    self._need_recompose = True
-                                case KeyEvent.NUM_2:
-                                    panel.append_selected_input_text("2")
-                                    self._need_recompose = True
-                                case KeyEvent.NUM_3:
-                                    panel.append_selected_input_text("3")
-                                    self._need_recompose = True
-                                case KeyEvent.NUM_4:
-                                    panel.append_selected_input_text("4")
-                                    self._need_recompose = True
-                                case KeyEvent.NUM_5:
-                                    panel.append_selected_input_text("5")
-                                    self._need_recompose = True
-                                case KeyEvent.UP:
-                                    panel.end_selected_input_edit()
-                                    panel.move_up()
-                                    self._need_recompose = True
-                                case KeyEvent.DOWN:
-                                    panel.end_selected_input_edit()
-                                    panel.move_down()
-                                    self._need_recompose = True
-                                case KeyEvent.TAB:
-                                    panel.end_selected_input_edit()
-                                    self._need_recompose = True
-                                case KeyEvent.ENTER:
-                                    await self.submit_permission()
-                                case _ if isinstance(event, str):
-                                    panel.append_selected_input_text(event)
-                                    self._need_recompose = True
-                                case _:
-                                    pass
-                        else:
-                            match event:
-                                case KeyEvent.UP:
-                                    panel.move_up()
-                                    self._need_recompose = True
-                                case KeyEvent.DOWN:
-                                    panel.move_down()
-                                    self._need_recompose = True
-                                case KeyEvent.ENTER:
-                                    await self.submit_permission()
-                                case KeyEvent.NUM_1:
-                                    await self.submit_permission(0)
-                                case KeyEvent.NUM_2:
-                                    await self.submit_permission(1)
-                                case KeyEvent.NUM_3:
-                                    await self.submit_permission(2)
-                                case KeyEvent.TAB:
-                                    panel.begin_selected_input_edit()
-                                    self._need_recompose = True
-                                case KeyEvent.ESCAPE:
-                                    await self.submit_permission(2)
+                        match event:
+                            case KeyEvent.UP:
+                                self._permission_panel.move_up()
+                                self._need_recompose = True
+                            case KeyEvent.DOWN:
+                                self._permission_panel.move_down()
+                                self._need_recompose = True
+                            case KeyEvent.ENTER:
+                                await self.submit_permission()
+                            case KeyEvent.NUM_1:
+                                await self.submit_permission(0)
+                            case KeyEvent.NUM_2:
+                                await self.submit_permission(1)
+                            case KeyEvent.NUM_3:
+                                await self.submit_permission(2)
+                            case KeyEvent.TAB:
+                                await self._edit_permission_note(live, _listener)
+                            case KeyEvent.ESCAPE:
+                                await self.submit_permission(2)
 
                         if self._need_recompose:
                             live.update(self.compose(), refresh=True)

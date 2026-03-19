@@ -94,6 +94,39 @@ async def listen_for_keyboard() -> AsyncGenerator[KeyInput]:
         await listener.stop()
 
 
+def _read_escape_sequence(
+        *,
+        read_next_byte: Callable[[float], bytes],
+        cancel: threading.Event,
+) -> bytes:
+    sequence = b"\x1b"
+    first = read_next_byte(0.03)
+    if not first:
+        return sequence
+    sequence += first
+
+    # SS3 application-cursor mode, e.g. ESC O A / B / C / D
+    if first == b"O":
+        second = read_next_byte(0.03)
+        if second:
+            sequence += second
+        return sequence
+
+    # CSI sequence, e.g. ESC [ A or ESC [ 1 ; 2 B
+    if first != b"[":
+        return sequence
+
+    while not cancel.is_set():
+        fragment = read_next_byte(0.03)
+        if not fragment:
+            break
+        sequence += fragment
+        if 0x40 <= fragment[0] <= 0x7E:
+            break
+
+    return sequence
+
+
 def _listen_for_keyboard_thread(
         cancel: threading.Event,
         pause: threading.Event,
@@ -187,15 +220,10 @@ def _listen_for_keyboard_unix(
                 continue
 
             if c == b"\x1b":
-                sequence = c
-                while not cancel.is_set():
-                    fragment = _read_next_byte(timeout_seconds=0.03)
-                    if not fragment:
-                        break
-                    sequence += fragment
-                    if 0x40 <= fragment[0] <= 0x7E:
-                        break
-
+                sequence = _read_escape_sequence(
+                    read_next_byte=_read_next_byte,
+                    cancel=cancel,
+                )
                 event = _ARROW_KEY_MAP.get(sequence)
                 if event is not None:
                     emit(event)
@@ -333,6 +361,10 @@ _ARROW_KEY_MAP: dict[bytes, KeyEvent] = {
     b"\x1b[1;2B": KeyEvent.SHIFT_DOWN,
     b"\x1b[C": KeyEvent.RIGHT,
     b"\x1b[D": KeyEvent.LEFT,
+    b"\x1bOA": KeyEvent.UP,
+    b"\x1bOB": KeyEvent.DOWN,
+    b"\x1bOC": KeyEvent.RIGHT,
+    b"\x1bOD": KeyEvent.LEFT,
 }
 
 _WINDOWS_KEY_MAP: dict[bytes, KeyEvent] = {

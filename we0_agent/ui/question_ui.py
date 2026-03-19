@@ -195,7 +195,16 @@ class SelectionUI(ABC):
         return self._is_type_something_option(state.options[state.focused])
 
     def needs_external_text_prompt(self, key: KeyInput) -> bool:
-        _ = key
+        if self._done or self._page >= len(self._states):
+            return False
+        state = self._states[self._page]
+        idx = state.focused
+        if not self._is_type_something_option(state.options[idx]):
+            return False
+        if key == KeyEvent.CTRL_E:
+            return True
+        if key == KeyEvent.ENTER:
+            return not bool((state.custom_answer or "").strip())
         return False
 
     def update_focused_type_text(self, value: str) -> None:
