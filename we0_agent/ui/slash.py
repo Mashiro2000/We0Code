@@ -1,5 +1,6 @@
+import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -283,6 +284,93 @@ async def _keyboard_listener() -> Any:
         yield listener
     finally:
         await listener.stop()
+
+
+def _handle_btw_panel_key(panel: "BtwPanel", event: KeyEvent | str) -> Literal["noop", "refresh", "dismiss", "cancel"]:
+    if panel.is_answered:
+        if event == KeyEvent.UP:
+            return "refresh" if panel.scroll_up() else "noop"
+        if event == KeyEvent.DOWN:
+            return "refresh" if panel.scroll_down(viewport_height=panel.last_viewport_height) else "noop"
+        if event in (KeyEvent.SPACE, KeyEvent.ENTER, KeyEvent.ESCAPE):
+            panel.handle_dismiss()
+            return "dismiss"
+        return "noop"
+
+    if event == KeyEvent.ESCAPE:
+        return "cancel"
+    return "noop"
+
+
+async def _run_btw_panel(panel: "BtwPanel", request: Awaitable[Any]) -> None:
+    refresh_rate = 12
+    frame_delay = 1 / refresh_rate
+    result_task: asyncio.Task[Any] | None = asyncio.create_task(request)
+    key_task: asyncio.Task[Any] | None = None
+
+    try:
+        with Live(
+                panel.render(),
+                console=console,
+                refresh_per_second=refresh_rate,
+                transient=True,
+                vertical_overflow="crop",
+        ) as live:
+            async with _keyboard_listener() as listener:
+                key_task = asyncio.create_task(listener.get())
+                while True:
+                    wait_set: set[asyncio.Task[Any]] = set()
+                    if result_task is not None:
+                        wait_set.add(result_task)
+                    if key_task is not None:
+                        wait_set.add(key_task)
+
+                    done: set[asyncio.Task[Any]] = set()
+                    if wait_set:
+                        done, _pending = await asyncio.wait(
+                            wait_set,
+                            timeout=frame_delay,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+
+                    should_refresh = False
+
+                    if result_task is not None and result_task in done:
+                        result = result_task.result()
+                        if result.answer:
+                            panel.finish(result.answer)
+                        else:
+                            panel.finish_error(result.error or "Failed to get answer.")
+                        result_task = None
+                        should_refresh = True
+
+                    if key_task is not None and key_task in done:
+                        event = key_task.result()
+                        action = _handle_btw_panel_key(panel, event)
+                        key_task = asyncio.create_task(listener.get())
+
+                        if action == "cancel":
+                            if result_task is not None and not result_task.done():
+                                result_task.cancel()
+                                with suppress(asyncio.CancelledError):
+                                    await result_task
+                            return
+                        if action == "dismiss":
+                            return
+                        if action == "refresh":
+                            should_refresh = True
+
+                    if should_refresh or panel.is_answering:
+                        live.update(panel.render(), refresh=True)
+    finally:
+        if key_task is not None and not key_task.done():
+            key_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await key_task
+        if result_task is not None and not result_task.done():
+            result_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await result_task
 
 
 async def _pick_model(
@@ -906,24 +994,7 @@ async def btw(app: "Shell", args: str) -> None:
 
     history = await Session.stream_messages(session_id)
     panel = BtwPanel(question)
-
-    # spinner 动画阶段：transient=True，结束后自动清除 Live 区域
-    with Live(
-            panel.render(),
-            console=console,
-            refresh_per_second=10,
-            transient=True,
-            vertical_overflow="crop",
-    ) as live:
-        result = await ask_btw(question, session_id, history)
-        if result.answer:
-            panel.finish(result.answer)
-        else:
-            panel.finish_error(result.error or "Failed to get answer.")
-        # Live 退出时 transient=True 自动擦除 spinner
-
-    # 最终结果直接 print（不阻塞，用户立刻可以继续输入）
-    console.print(panel.render())
+    await _run_btw_panel(panel, ask_btw(question, session_id, history))
 
 
 @registry.command(aliases=["quit"])

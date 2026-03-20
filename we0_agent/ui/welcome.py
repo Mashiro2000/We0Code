@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import random
 from enum import Enum
 
 from pydantic import BaseModel
@@ -12,6 +13,17 @@ from we0_agent.ui.console import console
 from we0_agent.ui.layout import WelcomeCardModel, WelcomeCardRenderer
 
 _WELCOME_CARD_RENDERER = WelcomeCardRenderer()
+
+_WELCOME_GREETINGS: tuple[str, ...] = (
+    "Ready when you are.",
+    "Here with you.",
+    "We begin here.",
+    "Start anywhere.",
+    "Build from here.",
+    "Let the work unfold.",
+    "The signal is clear.",
+    "In good company.",
+)
 
 
 class WelcomeInfoItem(BaseModel):
@@ -30,6 +42,19 @@ def _pick_info(info_items: list[WelcomeInfoItem], key: str, default: str = "") -
         if item.name == key and item.value:
             return item.value
     return default
+
+
+def _random_welcome_greeting() -> str:
+    return random.choice(_WELCOME_GREETINGS)
+
+
+def _render_log_label(log_path: str) -> Text:
+    return Text(
+        log_path or "No log file",
+        style="grey50",
+        no_wrap=False,
+        overflow="fold",
+    )
 
 
 def build_default_info_items(*, session_id: str | None = None) -> list[WelcomeInfoItem]:
@@ -62,11 +87,7 @@ def print_welcome_card(
         log_path=log_path or "No log file",
         tips_title="Tips for getting started",
         tips_body="Run /init to create a agent.md file with instructions for we0",
+        greeting=_random_welcome_greeting(),
     )
     console.print(_WELCOME_CARD_RENDERER.render(card, terminal_width=console.width))
-    console.print(
-        Text(
-            "  /model to switch model. Note: you may need provider access for some models",
-            style="grey50",
-        )
-    )
+    console.print(_render_log_label(log_path))

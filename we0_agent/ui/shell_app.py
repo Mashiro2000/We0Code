@@ -118,6 +118,7 @@ class Shell:
         self._prompt_session: CustomPromptSession | None = None
         self._notification_watcher_attached: bool = False
         self._team_recovery_attempted: set[str] = set()
+        self._pending_prompt_spacing: bool = False
 
     @property
     def available_slash_commands(self) -> dict[str, SlashCommand]:
@@ -137,6 +138,15 @@ class Shell:
             self._input_drafts[sid] = text
             return
         self._input_drafts.pop(sid, None)
+
+    def _queue_prompt_spacing(self) -> None:
+        self._pending_prompt_spacing = True
+
+    def _flush_prompt_spacing(self) -> None:
+        if not self._pending_prompt_spacing:
+            return
+        console.print()
+        self._pending_prompt_spacing = False
 
     def open_tasks_panel(self) -> None:
         self._task_panel_controller.open()
@@ -530,6 +540,7 @@ class Shell:
                 ctrl_c_armed_until = 0.0
                 while True:
                     try:
+                        self._flush_prompt_spacing()
                         user_input = await prompt_session.prompt()
                     except KeyboardInterrupt:
                         now = monotonic()
@@ -550,6 +561,7 @@ class Shell:
                     switch_session_id = getattr(user_input, "switch_session_id", None)
                     if switch_session_id:
                         await self._switch_foreground_session(switch_session_id)
+                        self._queue_prompt_spacing()
                         continue
 
                     if user_input.command in ["exit", "quit"]:
@@ -563,6 +575,7 @@ class Shell:
                             self._print_goodbye()
                             break
                         prompt_session.restore_agent_mode()
+                        self._queue_prompt_spacing()
                         continue
 
                     if cmd_call := parse_slash_command_call(user_input.command):
@@ -571,6 +584,7 @@ class Shell:
                         except ShellExit:
                             self._print_goodbye()
                             break
+                        self._queue_prompt_spacing()
                         continue
 
                     if user_input.mode == PromptMode.AGENT and user_input.status == PromptStatus.PLAN:
@@ -579,10 +593,12 @@ class Shell:
                         except ShellExit:
                             self._print_goodbye()
                             break
+                        self._queue_prompt_spacing()
                         continue
 
                     self._enqueue_command(user_input)
                     await self._command_queue.join()
+                    self._queue_prompt_spacing()
             finally:
                 self._prompt_session = None
                 await self._stop_command_worker()

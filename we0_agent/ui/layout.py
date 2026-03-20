@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 
 from prompt_toolkit.formatted_text import FormattedText
@@ -11,14 +12,74 @@ from rich.table import Table
 from rich.text import Text
 
 DEFAULT_LOGO_LINES: tuple[str, ...] = (
-    "               ▐▛███▜▌",
-    "              ▝▜█████▛▘",
-    "                ▘▘ ▝▝",
+    "    ██╗    ██╗███████╗ ·   ██████╗",
+    "    ██║    ██║██╔════╝   ██╔^ ^ ██╗",
+    "    ██║ █╗ ██║█████╗     ██║• • ██║",
+    "    ██║███╗██║██╔══╝     ██║    ██║",
+    "    ╚███╔███╔╝███████╗ · ╚██████╔╝",
+    "     ╚══╝╚══╝ ╚══════╝    ╚═════╝",
+)
+
+_LOGO_COLOR_PALETTE: tuple[str, ...] = (
+    "bright_white",
+    "bright_cyan",
+    "bright_magenta",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+)
+
+_FRAME_COLOR_PALETTE: tuple[str, ...] = (
+    "bright_cyan",
+    "bright_magenta",
+    "bright_green",
+    "bright_yellow",
+    "bright_blue",
+)
+
+_TITLE_COLOR_PALETTE: tuple[str, ...] = (
+    "light_pink1",
+    "bright_white",
+    "bright_cyan",
+    "bright_magenta",
+    "bright_yellow",
+)
+
+_GREETING_COLOR_PALETTE: tuple[str, ...] = (
+    "bright_white",
+    "grey70",
+    "bright_cyan",
+    "light_pink1",
+    "bright_yellow",
 )
 
 
+def _random_logo_style() -> str:
+    return f"bold {random.choice(_LOGO_COLOR_PALETTE)}"
+
+
+def _random_frame_style() -> str:
+    return f"bold {random.choice(_FRAME_COLOR_PALETTE)}"
+
+
+def _random_title_style() -> str:
+    return f"bold {random.choice(_TITLE_COLOR_PALETTE)}"
+
+
+def _random_greeting_style() -> str:
+    return f"bold {random.choice(_GREETING_COLOR_PALETTE)}"
+
+
+def _leading_logo_padding(lines: tuple[str, ...]) -> str:
+    prefixes = [len(line) - len(line.lstrip(" ")) for line in lines if line.strip()]
+    if not prefixes:
+        return ""
+    return " " * min(prefixes)
+
+
 def render_brand_mark(*, accent_color: str = "light_pink1") -> Text:
-    return Text("\n".join(DEFAULT_LOGO_LINES), style=f"bold {accent_color}")
+    del accent_color
+    return Text("\n".join(DEFAULT_LOGO_LINES), style=_random_logo_style())
 
 
 @dataclass(slots=True)
@@ -158,6 +219,7 @@ class WelcomeCardModel:
     log_path: str
     tips_title: str
     tips_body: str
+    greeting: str = "Ready when you are."
 
 
 class WelcomeCardRenderer:
@@ -179,11 +241,13 @@ class WelcomeCardRenderer:
         return max(lower, min(value, upper))
 
     def _preferred_panel_width(self, model: WelcomeCardModel, *, terminal_width: int) -> int:
+        logo_padding = _leading_logo_padding(self._logo_lines)
+        greeting_text = f"{logo_padding}{model.greeting}"
+        cwd_text = f"{logo_padding}{model.cwd}"
         left_candidates = [
-            len("Hello User!"),
+            len(greeting_text),
             *(len(line) for line in self._logo_lines),
-            min(len(model.cwd), 56),
-            min(len(model.log_path), 56),
+            min(len(cwd_text), 56),
         ]
         right_candidates = [
             len(model.tips_title),
@@ -200,17 +264,21 @@ class WelcomeCardRenderer:
         return self._clamp(preferred, lower, upper)
 
     def render(self, model: WelcomeCardModel, *, terminal_width: int) -> Panel:
+        frame_style = _random_frame_style()
+        title_style = _random_title_style()
+        logo_style = _random_logo_style()
+        greeting_style = _random_greeting_style()
+        logo_padding = _leading_logo_padding(self._logo_lines)
         left_group = Group(
-            Text("Hello User!", style="bold white"),
+            Text(f"{logo_padding}{model.greeting}", style=greeting_style),
             Text(""),
-            Text("\n".join(self._logo_lines), style=f"bold {self._accent_color}"),
+            Text("\n".join(self._logo_lines), style=logo_style),
             Text(""),
-            Text(model.cwd, style="grey70", overflow="fold", no_wrap=False),
-            Text(model.log_path, style="grey58", overflow="fold", no_wrap=False),
+            Text(f"{logo_padding}{model.cwd}", style="grey70", overflow="fold", no_wrap=False),
         )
 
         right_group: RenderableType = Group(
-            Text(model.tips_title, style=f"bold {self._accent_color}"),
+            Text(model.tips_title, style=title_style),
             Text(model.tips_body, style="white"),
         )
 
@@ -220,16 +288,16 @@ class WelcomeCardRenderer:
         layout.add_column(ratio=4)
         layout.add_row(
             Align.left(left_group, vertical="middle"),
-            Text("│", style=self._brand_color),
+            Text("│", style=frame_style),
             right_group,
         )
 
         panel_width = self._preferred_panel_width(model, terminal_width=terminal_width)
-        title = f"[{self._accent_color} bold]{model.app_name} CLI[/{self._accent_color} bold]"
+        title = f"[{title_style}]{model.app_name} CLI[/{title_style}]"
         return Panel(
             layout,
             box=box.ROUNDED,
-            border_style=f"bold {self._brand_color}",
+            border_style=frame_style,
             title=title,
             title_align="left",
             width=panel_width,

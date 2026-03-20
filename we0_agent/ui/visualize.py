@@ -1630,18 +1630,20 @@ class LiveView:
         input_frame = self._input_frame_renderer()
         badge_style, badge_text = get_current_prompt_badge()
         compact_team_toolbar = self._render_team_compact_toolbar()
-        parts: list[RenderableType] = [
-            self._formatted_text_to_renderable(input_frame.render_top_border_formatted(width))
-        ]
+        parts: list[RenderableType] = []
         if compact_team_toolbar:
+            parts.append(self._formatted_text_to_renderable(input_frame.render_top_border_formatted(width)))
             parts.append(self._formatted_text_to_renderable(_render_footer_box_row(
                 width=width,
                 right_text=format_input_footer_status(),
                 left_fragments=compact_team_toolbar,
             )))
         else:
-            footer_text = _right_align_status_line(format_input_footer_status(), width)
-            parts.append(Text(footer_text, style="grey50"))
+            parts.append(self._formatted_text_to_renderable(input_frame.render_header_line(
+                width=width,
+                right_text=format_input_footer_status(),
+                right_style="fg:#6b7280",
+            )))
         if badge_text:
             parts.append(Text(badge_text, style=self._rich_style(badge_style)))
         return Group(*parts)

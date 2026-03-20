@@ -1682,6 +1682,9 @@ class CustomPromptSession:
             if self._advance_inline_manual_completion(event.current_buffer, 1):
                 event.app.invalidate()
                 return
+            if self._handle_file_mention_tab_completion(event.current_buffer):
+                event.app.invalidate()
+                return
             if self._manual_completions:
                 if self._apply_single_manual_completion(event.current_buffer):
                     event.app.invalidate()
@@ -2865,6 +2868,19 @@ class CustomPromptSession:
         return not prefix.strip() and token.startswith("/")
 
     @staticmethod
+    def _is_inline_file_completion_context(buffer: Buffer) -> bool:
+        document = buffer.document
+        if document.text_after_cursor.strip():
+            return False
+        return LocalFileMentionCompleter._extract_fragment(document.text_before_cursor) is not None
+
+    def _is_inline_manual_completion_context(self, buffer: Buffer) -> bool:
+        return (
+            self._is_inline_command_completion_context(buffer)
+            or self._is_inline_file_completion_context(buffer)
+        )
+
+    @staticmethod
     def _document_with_completion(base_document: Document, completion: Completion) -> Document:
         replace_start = max(0, base_document.cursor_position + completion.start_position)
         new_text = (
@@ -2902,11 +2918,14 @@ class CustomPromptSession:
         self._sync_manual_completions(buffer)
         if len(self._manual_completions) <= 1:
             return False
-        if not self._is_inline_command_completion_context(buffer):
+        if not self._is_inline_manual_completion_context(buffer):
             return False
         self._inline_completion_active = True
         self._inline_completion_base_document = buffer.document
-        self._manual_completion_index = 0
+        self._manual_completion_index = max(
+            0,
+            min(self._manual_completion_index, len(self._manual_completions) - 1),
+        )
         return self._set_inline_manual_completion(buffer)
 
     def _advance_inline_manual_completion(self, buffer: Buffer, delta: int) -> bool:
@@ -2931,6 +2950,14 @@ class CustomPromptSession:
         self._manual_completion_index = 0
         self._apply_manual_completion(buffer)
         return True
+
+    def _handle_file_mention_tab_completion(self, buffer: Buffer) -> bool:
+        if not self._is_inline_file_completion_context(buffer):
+            return False
+        self._sync_manual_completions(buffer)
+        if self._apply_single_manual_completion(buffer):
+            return True
+        return self._begin_inline_manual_completion(buffer)
 
     def _activate_line_selector(self, buffer: Buffer) -> bool:
         before = buffer.text[:buffer.cursor_position]
@@ -3407,12 +3434,12 @@ class CustomPromptSession:
         input_frame = self._input_frame_renderer()
         left_style, left_text = self._status_badge()
         editor_style, editor_text = self._editor_mode_badge()
-        parts: list[tuple[str, str]] = []
         compact_team_toolbar = self._render_team_compact_toolbar(width)
-        parts.extend(
-            _formatted_fragments(input_frame.render_top_border_formatted(width))
-        )
+        parts: list[tuple[str, str]] = []
         if compact_team_toolbar:
+            parts.extend(
+                _formatted_fragments(input_frame.render_top_border_formatted(width))
+            )
             parts.append(("", "\n"))
             parts.extend(_formatted_fragments(_render_footer_box_row(
                 width=width,
@@ -3420,10 +3447,11 @@ class CustomPromptSession:
                 left_fragments=compact_team_toolbar,
             )))
         else:
-            footer_status = _right_align_status_line(format_input_footer_status(), width)
-            if footer_status:
-                parts.append(("", "\n"))
-                parts.append(("fg:#6b7280", footer_status))
+            parts.extend(_formatted_fragments(input_frame.render_header_line(
+                width=width,
+                right_text=format_input_footer_status(),
+                right_style="fg:#6b7280",
+            )))
 
         if left_text:
             parts.append(("", "\n"))
