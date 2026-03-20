@@ -63,6 +63,13 @@ class IMOutboundMessage(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
+class IMSendResult(BaseModel):
+    """Normalized outbound delivery metadata returned by IM channels."""
+
+    message_ids: List[str] = Field(default_factory=list)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
 class IMConversationBinding(BaseModel):
     """Persistent binding from IM conversation to project/session."""
 
@@ -119,6 +126,7 @@ class IMPendingQuestion(BaseModel):
     requester_name: str | None = None
     expires_at: float | None = None
     questions: List[Dict[str, Any]]
+    prompt_message_ids: List[str] = Field(default_factory=list)
 
 
 class IMPendingPermission(BaseModel):
@@ -136,6 +144,7 @@ class IMPendingPermission(BaseModel):
     message: Optional[str] = None
     always: List[str] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    prompt_message_ids: List[str] = Field(default_factory=list)
 
 
 IMPendingRequest = IMPendingQuestion | IMPendingPermission

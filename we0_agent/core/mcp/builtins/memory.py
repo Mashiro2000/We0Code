@@ -9,6 +9,7 @@ from textwrap import dedent
 
 from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
+from loguru import logger
 from mcp.types import TextContent
 
 from we0_agent.core.mcp.context import ToolContext
@@ -23,7 +24,14 @@ mcp = FastMCP()
 async def _is_incognito(ctx: ToolContext | None) -> bool:
     if ctx is None:
         return False
-    row = await Session.get(ctx.tool_session_id)
+    try:
+        row = await Session.get(ctx.tool_session_id)
+    except LookupError:
+        logger.debug("[MemoryTool] skipped incognito lookup without Instance context")
+        return False
+    except Exception as exc:
+        logger.debug("[MemoryTool] incognito lookup failed: {}", exc)
+        return False
     return bool(row and getattr(row, "is_incognito", False))
 
 

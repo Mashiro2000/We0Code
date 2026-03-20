@@ -16,12 +16,15 @@ from we0_agent.core.plugins.types import (
     LLMHeadersHookOutput,
     LLMParamsHookInput,
     LLMParamsHookOutput,
+    LLMResponseHookInput,
+    LLMResponseHookOutput,
     Plugin,
     PluginInstance,
     PluginContext,
     SUPPORTED_HOOK_NAMES,
     SupportsLLMHeadersHook,
     SupportsLLMParamsHook,
+    SupportsLLMResponseHook,
     SupportsToolExecuteAfterHook,
     SupportsToolExecuteBeforeHook,
     ToolExecuteAfterHookInput,
@@ -86,6 +89,15 @@ class PluginManager:
     @staticmethod
     @overload
     async def trigger(
+            name: Literal["llm.response"],
+            _input: LLMResponseHookInput,
+            output: LLMResponseHookOutput,
+    ) -> LLMResponseHookOutput:
+        ...
+
+    @staticmethod
+    @overload
+    async def trigger(
             name: Literal["tool.execute.before"],
             _input: ToolExecuteBeforeHookInput,
             output: ToolExecuteBeforeHookOutput,
@@ -114,6 +126,10 @@ class PluginManager:
                 for plugin in plugins:
                     if isinstance(plugin, SupportsLLMHeadersHook):
                         await PluginManager._run_hook(plugin.llm_headers(_input, output))
+            case "llm.response":
+                for plugin in plugins:
+                    if isinstance(plugin, SupportsLLMResponseHook):
+                        await PluginManager._run_hook(plugin.llm_response(_input, output))
             case "tool.execute.before":
                 for plugin in plugins:
                     if isinstance(plugin, SupportsToolExecuteBeforeHook):
@@ -187,6 +203,7 @@ class PluginManager:
         if (
                 isinstance(plugin, SupportsLLMParamsHook)
                 or isinstance(plugin, SupportsLLMHeadersHook)
+                or isinstance(plugin, SupportsLLMResponseHook)
                 or isinstance(plugin, SupportsToolExecuteBeforeHook)
                 or isinstance(plugin, SupportsToolExecuteAfterHook)
         ):

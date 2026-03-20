@@ -9,6 +9,8 @@ from we0_agent.common.domain.entities.bus_message import SessionErrorPayload
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError, QuestionRejectedError
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import LLMResponseHookInput, LLMResponseHookOutput
 from we0_agent.core.session import llm
 from we0_agent.core.session.llm import (
     EventError,
@@ -129,6 +131,31 @@ class SessionProcessor:
 
     def part_from_tool_call(self, tool_call_id: str) -> Optional[ToolPart]:
         return self.tool_calls.get(tool_call_id)
+
+    async def _emit_llm_response_hook(self) -> None:
+        tokens = self._assistant_message.tokens
+        cache = tokens.cache
+        await PluginManager.trigger(
+            "llm.response",
+            LLMResponseHookInput(
+                session_id=self._session_id,
+                message_id=self._assistant_message.id,
+                provider_id=self._assistant_message.provider_id,
+                model_id=self._assistant_message.model_id,
+                agent=self._assistant_message.agent,
+                finish_reason=self._assistant_message.finish,
+                error=self._assistant_message.error,
+            ),
+            LLMResponseHookOutput(
+                total_tokens=tokens.total,
+                input_tokens=int(tokens.input or 0),
+                output_tokens=int(tokens.output or 0),
+                reasoning_tokens=int(tokens.reasoning or 0),
+                cache_read_tokens=int(cache.read or 0),
+                cache_write_tokens=int(cache.write or 0),
+                cost=float(self._assistant_message.cost or 0.0),
+            ),
+        )
 
     async def process(self, stream_input: StreamInput) -> Literal["compact", "stop", "continue"]:
         logger.info("process")
@@ -494,6 +521,7 @@ class SessionProcessor:
 
             self._assistant_message.time.completed = _now()
             await Session.update_message(self._assistant_message)
+            await self._emit_llm_response_hook()
 
             if self._needs_compaction:
                 return "compact"

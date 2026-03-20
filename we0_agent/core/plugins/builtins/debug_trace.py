@@ -9,9 +9,12 @@ from we0_agent.core.plugins.types import (
     LLMHeadersHookOutput,
     LLMParamsHookInput,
     LLMParamsHookOutput,
+    LLMResponseHookInput,
+    LLMResponseHookOutput,
     PluginContext,
     SupportsLLMHeadersHook,
     SupportsLLMParamsHook,
+    SupportsLLMResponseHook,
     SupportsToolExecuteAfterHook,
     SupportsToolExecuteBeforeHook,
     ToolExecuteAfterHookInput,
@@ -98,6 +101,7 @@ def _image_block_summaries(messages: list[dict[str, Any]]) -> list[dict[str, Any
 class DebugTracePlugin(
     SupportsLLMParamsHook,
     SupportsLLMHeadersHook,
+    SupportsLLMResponseHook,
     SupportsToolExecuteBeforeHook,
     SupportsToolExecuteAfterHook,
 ):
@@ -150,6 +154,26 @@ class DebugTracePlugin(
             input.model_id,
             input.agent,
             sorted(output.headers.keys()),
+        )
+
+    async def llm_response(self, input: LLMResponseHookInput, output: LLMResponseHookOutput) -> None:
+        logger.debug(
+            "{} llm.response session={} message={} provider={}/{} agent={} finish={} error={} tokens(total={} input={} output={} reasoning={} cache_read={} cache_write={}) cost={}",
+            self._prefix,
+            input.session_id,
+            input.message_id,
+            input.provider_id,
+            input.model_id,
+            input.agent,
+            input.finish_reason,
+            type(input.error).__name__ if input.error is not None else None,
+            output.total_tokens,
+            output.input_tokens,
+            output.output_tokens,
+            output.reasoning_tokens,
+            output.cache_read_tokens,
+            output.cache_write_tokens,
+            output.cost,
         )
 
     async def tool_execute_before(

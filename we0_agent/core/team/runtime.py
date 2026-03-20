@@ -136,6 +136,59 @@ class TeamRuntimeStore:
 
 class TeamRuntimeRecovery:
     @staticmethod
+    def _lead_unread_sender(team_name: str, unread: list) -> str:
+        senders = {
+            str(message.from_agent).strip()
+            for message in unread
+            if str(message.from_agent).strip() and str(message.from_agent).strip() != "team-lead"
+        }
+        if len(senders) == 1:
+            return next(iter(senders))
+        logger.info(
+            "[TeamRuntime] multiple unread teammate senders recovered -> team={} count={}",
+            team_name,
+            len(unread),
+        )
+        return "multiple teammates"
+
+    @staticmethod
+    async def _apply_unread_lead_protocol_effects(team_name: str):
+        unread = await InboxStorage.read_unread("team-lead", team_name)
+        if not unread:
+            return []
+
+        from we0_agent.core.team.mailbox import TeamMailbox
+
+        await TeamMailbox.apply_lead_protocol_effects(team_name, unread)
+        return unread
+
+    @staticmethod
+    async def _enqueue_unread_lead_delivery(
+            session_id: str,
+            team_name: str,
+            unread: list,
+    ) -> None:
+        if not unread:
+            return
+
+        from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
+
+        await team_message_dispatcher.push_or_resume(
+            session_id,
+            TeamMessageNotification(
+                sender=TeamRuntimeRecovery._lead_unread_sender(team_name, unread),
+                team_name=team_name,
+                count=len(unread),
+            ),
+        )
+        logger.info(
+            "[TeamRuntime] queued unread teammate delivery after recovery -> team={} session={} count={}",
+            team_name,
+            session_id,
+            len(unread),
+        )
+
+    @staticmethod
     async def _drop_stale_teammate(
             team_name: str,
             agent_name: str,
@@ -190,6 +243,12 @@ class TeamRuntimeRecovery:
         )
         await TeamRuntimeStore.set_lead_session(state.team_name, session_id)
 
+        unread_lead_messages = await TeamRuntimeRecovery._apply_unread_lead_protocol_effects(
+            state.team_name
+        )
+        state = await TeamRuntimeStore.read(state.team_name) or state
+        config = await TeamConfigStore.read(state.team_name) or config
+
         configured_names = {member.name for member in config.members}
         for member in state.teammates:
             if member.agent_name not in configured_names:
@@ -236,6 +295,12 @@ class TeamRuntimeRecovery:
                 name=f"teammate:{state.team_name}:{member.agent_name}",
             )
             teammate_manager.set_loop_task(member.session_id, loop_task)
+
+        await TeamRuntimeRecovery._enqueue_unread_lead_delivery(
+            session_id,
+            state.team_name,
+            unread_lead_messages,
+        )
 
         logger.info(
             "[TeamRuntime] recovered team={} lead_session={} teammates={}",

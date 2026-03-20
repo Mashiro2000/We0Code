@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
 from loguru import logger
 
@@ -13,7 +13,7 @@ from we0_agent.core.im.recent_group_context import RecentGroupInteractionsServic
 from we0_agent.core.im.store import IMBindingStore
 from we0_agent.core.memory.retrieval import MemoryRetrieval
 from we0_agent.core.selfie.service import SelfieService
-from we0_agent.core.session.message import TextPart, UserMessage
+from we0_agent.core.session.message import AssistantMessage, TextPart, UserMessage
 from we0_agent.core.session.prompt_registry import prompts
 from we0_agent.core.session.session import Session
 from we0_agent.core.skills.skills_scanner import skill_scanner
@@ -23,7 +23,7 @@ from we0_agent.core.storage.group_rules_storage import GroupRulesStorage
 from we0_agent.core.storage.people_storage import PeopleStorage
 from we0_agent.core.storage.travel_storage import TravelStorage
 from we0_agent.core.storage.user_profile_storage import UserProfileDocument, UserProfileStorage
-from .base import BaseContextBuilder, SemanticMemoryPayload, aread, fatigue_level
+from .base import BaseContextBuilder, SelectionCandidate, SemanticMemoryPayload, aread, fatigue_level
 from .channels import ChannelPromptRegistry
 
 PK = Constants.PromptKeys
@@ -93,10 +93,14 @@ class IMContextBuilder(BaseContextBuilder):
             return None
         return SemanticMemoryPayload(text=context, memories=memories)
 
-    async def analyze_tools(self, user_text: str, available_tools: List[str]) -> Optional[List[str]]:
+    async def analyze_tools(
+        self,
+        user_text: str,
+        available_tools: List[SelectionCandidate],
+    ) -> Optional[List[str]]:
         selected = await self._analyze_name_selection(
             user_text=user_text,
-            available_names=available_tools,
+            candidates=available_tools,
             system_prompt=prompts.get(PK.ALMA_TOOL_SELECTION),
             heading="Available tools",
             result_key="tools",
@@ -115,8 +119,8 @@ class IMContextBuilder(BaseContextBuilder):
 
         selected = await self._analyze_name_selection(
             user_text=user_text,
-            available_names=[
-                f"{skill.name}: {skill.description}"
+            candidates=[
+                SelectionCandidate(name=skill.name, description=skill.description)
                 for skill in available
             ],
             system_prompt=prompts.get(PK.ALMA_SKILL_SELECTION),
@@ -317,19 +321,89 @@ class IMContextBuilder(BaseContextBuilder):
             self,
             *,
             user_text: str,
-            available_names: List[str],
+            candidates: List[SelectionCandidate],
             system_prompt: str,
             heading: str,
             result_key: str,
     ) -> Optional[List[str]]:
-        if not user_text.strip() or not available_names:
+        if not user_text.strip() or not candidates:
             return None
-        names_desc = "\n".join(f"- {name}" for name in available_names)
+        context = await self._recent_conversation_context(current_user_text=user_text)
+        names_desc = "\n".join(candidate.render() for candidate in candidates)
+        if context:
+            context_text = "\n\n".join(
+                f"{item['role']}: {item['text']}"
+                for item in context
+            )
+            prompt_body = (
+                f"{heading}:\n{names_desc}\n\n"
+                f"Previous conversation context:\n{context_text}\n\n"
+                f'Current user message: "{user_text[:500]}"\n\n'
+                f"Analyze the current user message (considering the conversation context) "
+                f"and return the appropriate {result_key} as JSON."
+            )
+        else:
+            prompt_body = (
+                f"{heading}:\n{names_desc}\n\n"
+                f'User message: "{user_text[:500]}"\n\n'
+                f"Analyze this message and return the appropriate {result_key} as JSON."
+            )
         return await self._run_fast_json_analysis(
             system_prompt=system_prompt,
-            user_prompt=f"{heading}:\n{names_desc}\n\nUser message: \"{user_text[:500]}\"",
+            user_prompt=prompt_body,
             result_key=result_key,
         )
+
+    async def _recent_conversation_context(self, *, current_user_text: str, limit: int = 4) -> List[dict[str, str]]:
+        try:
+            messages = await Session.stream_messages(self.session_id)
+        except Exception as exc:
+            logger.debug("[ContextBuilder] failed to load conversation context: {}", exc)
+            return []
+
+        visible: List[dict[str, str]] = []
+        current_text = current_user_text.strip()
+        current_skipped = False
+
+        for message in reversed(messages):
+            role = self._message_role(message.info)
+            if role is None:
+                continue
+            text = self._visible_message_text(message.parts)
+            if not text:
+                continue
+            if not current_skipped and role == "user" and current_text and text == current_text:
+                current_skipped = True
+                continue
+            visible.append({"role": role, "text": text})
+            if len(visible) >= limit:
+                break
+
+        visible.reverse()
+        return visible
+
+    @staticmethod
+    def _message_role(info: object) -> str | None:
+        if isinstance(info, UserMessage):
+            return "user"
+        if isinstance(info, AssistantMessage):
+            return "assistant"
+        return None
+
+    @staticmethod
+    def _visible_message_text(parts: Sequence[object]) -> str:
+        fragments: List[str] = []
+        for part in parts:
+            if not isinstance(part, TextPart):
+                continue
+            if part.synthetic or part.ignored:
+                continue
+            text = part.text.strip()
+            if text:
+                fragments.append(text)
+        if not fragments:
+            return ""
+        return " ".join(fragments)[:500]
 
     async def _load_emotion_state(self) -> EmotionBlend:
         context_key = await self._resolve_emotion_context_key()

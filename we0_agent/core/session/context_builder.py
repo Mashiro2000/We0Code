@@ -6,7 +6,11 @@ from typing import List, Optional
 from pydantic import BaseModel, PrivateAttr
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
-from we0_agent.core.session.context_builders.base import BaseContextBuilder, SemanticMemoryPayload
+from we0_agent.core.session.context_builders.base import (
+    BaseContextBuilder,
+    SelectionCandidate,
+    SemanticMemoryPayload,
+)
 from we0_agent.core.session.context_builders.im import IMContextBuilder
 from we0_agent.core.session.context_builders.tui import TUIContextBuilder
 
@@ -44,7 +48,11 @@ class ContextBuilder(BaseModel):
     async def build_semantic_memory(self, user_text: str) -> Optional[SemanticMemoryPayload]:
         return await self._delegate.build_semantic_memory(user_text)
 
-    async def analyze_tools(self, user_text: str, available_tools: List[str]) -> Optional[List[str]]:
+    async def analyze_tools(
+        self,
+        user_text: str,
+        available_tools: List[SelectionCandidate],
+    ) -> Optional[List[str]]:
         return await self._delegate.analyze_tools(user_text, available_tools)
 
     async def analyze_skills(self, user_text: str) -> Optional[List[str]]:

@@ -428,13 +428,20 @@ async def send_message(
         await InboxStorage.append(recipient, team_name, inbox_msg)
         recipient_info = teammate_manager.get_by_name(team_name, recipient)
         if recipient_info is not None:
-            await team_message_dispatcher.push_or_resume(
-                recipient_info.session_id,
-                TeamMessageNotification(
-                    sender=from_agent,
-                    team_name=team_name,
-                ),
-            )
+            if recipient_info.is_lead:
+                # Team lead runs on the main SessionPrompt loop, so inbox delivery must
+                # create a fresh turn when they are idle.
+                await team_message_dispatcher.push_or_resume(
+                    recipient_info.session_id,
+                    TeamMessageNotification(
+                        sender=from_agent,
+                        team_name=team_name,
+                    ),
+                )
+            else:
+                # In-process teammates have their own mailbox loop; wake that loop
+                # directly instead of injecting a competing SessionPrompt turn.
+                teammate_manager.notify_message(recipient_info.session_id)
         sent_to.append(recipient)
 
     await ctx.tool_metadata(title=f"Message sent to {', '.join(sent_to)}")

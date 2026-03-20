@@ -490,8 +490,10 @@ class TeamPanel:
             return None
         active = TeamPanel.active_member(snapshot, active_session_id)
         active_name = active.agent_name if active is not None else None
+        if active_name and active_name in keys and active_name != TeamPanel.HIDE_SELECTION:
+            return active_name
         for key in keys:
-            if key not in {active_name, TeamPanel.HIDE_SELECTION}:
+            if key != TeamPanel.HIDE_SELECTION:
                 return key
         return keys[0]
 

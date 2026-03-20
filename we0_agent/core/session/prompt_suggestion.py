@@ -352,6 +352,14 @@ async def fetch_prompt_suggestion(
         cache_strategy="off",
     )
 
+    logger.debug(
+        "[prompt_suggestion] requesting session_id={} provider={} model={} history_msgs={}",
+        session_id,
+        last_assistant.provider_id,
+        last_assistant.model_id,
+        len(request_messages),
+    )
+
     response_text = ""
     generation_request_id: str | None = None
     async for event in full_stream(stream_input):
@@ -361,6 +369,13 @@ async def fetch_prompt_suggestion(
             response_text += event.text
 
     suggestion = response_text.strip()
+    logger.debug(
+        "[prompt_suggestion] llm_raw session_id={} raw={!r} len={}",
+        session_id,
+        suggestion,
+        len(suggestion),
+    )
+
     invalid, reason = is_suggestion_invalid(suggestion)
     if invalid:
         logger.debug(
@@ -371,6 +386,11 @@ async def fetch_prompt_suggestion(
         )
         return None
 
+    logger.debug(
+        "[prompt_suggestion] accepted session_id={} suggestion={!r}",
+        session_id,
+        suggestion,
+    )
     return PromptSuggestionResult(
         suggestion=suggestion,
         generation_request_id=generation_request_id,
@@ -394,9 +414,13 @@ async def trigger_prompt_suggestion(
 
     try:
         if current_abort.is_set():
+            logger.debug("[prompt_suggestion] aborted before fetch session_id={}", session_id)
             return
         result = await fetch_prompt_suggestion(session_id, history, abort=current_abort)
-        if current_abort.is_set() or result is None or not result.suggestion:
+        if current_abort.is_set():
+            logger.debug("[prompt_suggestion] aborted after fetch session_id={}", session_id)
+            return
+        if result is None or not result.suggestion:
             return
         state = runtime.suggestions.get(session_id)
         if state is None or state.prompt_id != prompt_id or runtime.aborts.get(session_id) is not current_abort:
@@ -412,16 +436,22 @@ async def trigger_prompt_suggestion(
             prompt_id=prompt_id,
             generation_request_id=result.generation_request_id,
         )
+        logger.debug(
+            "[prompt_suggestion] stored session_id={} suggestion={!r}",
+            session_id,
+            result.suggestion,
+        )
     except InferenceAbortedError:
-        pass
+        logger.debug("[prompt_suggestion] aborted (InferenceAbortedError) session_id={}", session_id)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.debug(
-            "[prompt_suggestion] generation failed session_id={} error={} {}",
+        logger.warning(
+            "[prompt_suggestion] generation failed session_id={} error={}: {}",
             session_id,
             type(exc).__name__,
             exc,
+            exc_info=True,
         )
     finally:
         current = runtime.aborts.get(session_id)

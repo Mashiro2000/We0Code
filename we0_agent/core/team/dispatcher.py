@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from typing import TYPE_CHECKING
+
 from loguru import logger
 from pydantic import BaseModel
 
@@ -9,6 +12,10 @@ from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.message import MessageModel, TextPart, TimeCreated, UserMessage
 from we0_agent.core.session.processor import ascending_id, _now
 from we0_agent.core.session.session import Session
+from we0_agent.core.session.status import SessionStatus
+
+if TYPE_CHECKING:
+    from we0_agent.core.storage.inbox_storage import InboxMessage
 
 
 class TeamMessageNotification(BaseModel):
@@ -29,18 +36,10 @@ class TeamMessageNotification(BaseModel):
             count=self.count + other.count,
         )
 
-    def wake_text(self) -> str:
-        sender_text = self.sender
-        plural = "message" if self.count == 1 else "messages"
-        return (
-            f"You received {self.count} teammate {plural} from {sender_text} "
-            f"in team '{self.team_name}'. Review the injected teammate messages and respond if needed."
-        )
-
-
 class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
     def __init__(self) -> None:
         super().__init__("TeamMessage")
+        self._lead_watchers: dict[str, asyncio.Task[None]] = {}
 
     def push(self, session_id: str, payload: TeamMessageNotification) -> None:
         existing = self._pending.get(session_id, [])
@@ -56,19 +55,100 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
         super().push(session_id, payload)
 
     async def dispatch_now(self, session_id: str, payload: TeamMessageNotification) -> None:
-        await self.inject_as_user_message(session_id, payload)
+        await self.inject_as_user_turn(session_id, payload)
 
     @staticmethod
-    async def inject_as_user_message(
+    def _sender_from_unread(unread: list["InboxMessage"]) -> str:
+        senders = {
+            str(getattr(message, "from_agent", "")).strip()
+            for message in unread
+            if str(getattr(message, "from_agent", "")).strip() and str(getattr(message, "from_agent", "")).strip() != "team-lead"
+        }
+        if len(senders) == 1:
+            return next(iter(senders))
+        return "multiple teammates"
+
+    async def _watch_lead_inbox(self, session_id: str, poll_interval_seconds: float) -> None:
+        from we0_agent.core.storage.inbox_storage import InboxStorage
+        from we0_agent.core.team.teammate_manager import teammate_manager
+
+        try:
+            while True:
+                await asyncio.sleep(max(poll_interval_seconds, 0.05))
+
+                info = teammate_manager.get_by_session(session_id)
+                if info is None or not info.is_lead:
+                    return
+                if SessionStatus.get(session_id).type == "busy":
+                    continue
+                if self.has_pending(session_id):
+                    continue
+
+                unread = await InboxStorage.read_unread(info.agent_name, info.team_name)
+                if not unread:
+                    continue
+
+                await self.push_or_resume(
+                    session_id,
+                    TeamMessageNotification(
+                        sender=self._sender_from_unread(unread),
+                        team_name=info.team_name,
+                        count=len(unread),
+                    ),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("[TeamMessage] lead idle watcher crashed -> session={}", session_id)
+        finally:
+            current = self._lead_watchers.get(session_id)
+            if current is asyncio.current_task():
+                self._lead_watchers.pop(session_id, None)
+
+    def ensure_lead_idle_watch(
+            self,
+            session_id: str,
+            *,
+            poll_interval_seconds: float = 0.5,
+    ) -> None:
+        task = self._lead_watchers.get(session_id)
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._lead_watchers[session_id] = loop.create_task(
+            self._watch_lead_inbox(session_id, poll_interval_seconds)
+        )
+
+    def stop_lead_idle_watch(self, session_id: str) -> None:
+        task = self._lead_watchers.pop(session_id, None)
+        if task is not None:
+            task.cancel()
+
+    @staticmethod
+    async def inject_as_user_turn(
             session_id: str,
             payload: TeamMessageNotification,
     ) -> None:
         logger.info(
-            "[TeamMessage] session idle, injecting wake message -> session={} team={} count={}",
+            "[TeamMessage] session idle, injecting teammate turn -> session={} team={} count={}",
             session_id,
             payload.team_name,
             payload.count,
         )
+
+        from we0_agent.core.team.mailbox import TeamMailbox
+
+        attachment = await TeamMailbox.unread_attachment(session_id)
+        if not attachment:
+            logger.info(
+                "[TeamMessage] no unread attachment to inject -> session={} team={}",
+                session_id,
+                payload.team_name,
+            )
+            return
 
         try:
             model = await Session.get_last_model(session_id)
@@ -88,11 +168,13 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
             agent=agent_name,
             model=model,
         )
-        part = TextPart(
+
+        await Session.update_message(info)
+        await Session.update_part(TextPart(
             id=ascending_id("part"),
             message_id=msg_id,
             session_id=session_id,
-            text=payload.wake_text(),
+            text=attachment,
             synthetic=True,
             metadata={
                 "source": "team_message",
@@ -100,10 +182,7 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
                 "sender": payload.sender,
                 "count": payload.count,
             },
-        )
-
-        await Session.update_message(info)
-        await Session.update_part(part)
+        ))
 
         from we0_agent.common.domain.entities.loop_input import LoopInput
         from we0_agent.core.session.prompt import SessionPrompt

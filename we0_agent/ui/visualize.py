@@ -1786,6 +1786,38 @@ class LiveView:
         self._team_panel_selection_active = False
         self._team_panel_selected_name = None
 
+    async def _deleted_teammate_fallback_session_id(
+            self,
+            previous_snapshot: TeamPanelSnapshot,
+    ) -> str | None:
+        session_id = (self._session_id or "").strip()
+        if not session_id:
+            return None
+        if teammate_manager.get_by_session(session_id) is not None:
+            return None
+
+        previous_active = TeamPanel.active_member(previous_snapshot, session_id)
+        if previous_active is None or previous_active.session_id != session_id or previous_active.is_lead:
+            return None
+
+        for member in previous_snapshot.members:
+            if member.is_lead and member.session_id and member.session_id != session_id:
+                return member.session_id
+
+        row = await Session.get(session_id)
+        parent_id = str(getattr(row, "parent_id", "") or "").strip() if row is not None else ""
+        return parent_id or None
+
+    async def _maybe_switch_from_deleted_teammate(
+            self,
+            previous_snapshot: TeamPanelSnapshot,
+    ) -> bool:
+        target_session_id = await self._deleted_teammate_fallback_session_id(previous_snapshot)
+        if not target_session_id:
+            return False
+        await self._switch_live_session(target_session_id)
+        return True
+
     def _ensure_team_panel_selection(self) -> None:
         if not self._team_panel_snapshot.available:
             self._team_panel_selected_name = None
@@ -2066,6 +2098,9 @@ class LiveView:
                     previous_selected = self._team_panel_selected_name
                     previous_active = self._team_panel_selection_active
                     await self._refresh_team_panel()
+                    if await self._maybe_switch_from_deleted_teammate(previous_team):
+                        self._need_recompose = True
+                        continue
                     if (
                             self._team_panel_snapshot != previous_team
                             or self._team_panel_selected_name != previous_selected

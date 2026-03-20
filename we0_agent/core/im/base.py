@@ -6,7 +6,7 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from we0_agent.core.im.background_tasks import BackgroundTaskTracker
-from we0_agent.core.im.models import IMHandleResult, IMInboundMessage, IMOutboundMessage
+from we0_agent.core.im.models import IMConversationRef, IMHandleResult, IMInboundMessage, IMOutboundMessage, IMSendResult
 
 if TYPE_CHECKING:
     from we0_agent.core.im.service import IMService
@@ -43,8 +43,16 @@ class BaseIMChannel(ABC):
         """Stop the IM adapter and release resources."""
 
     @abstractmethod
-    async def send(self, message: IMOutboundMessage) -> None:
+    async def send(self, message: IMOutboundMessage) -> IMSendResult:
         """Send one normalized outbound message to the platform."""
+
+    async def delete_messages(
+            self,
+            conversation: IMConversationRef,
+            message_ids: list[str],
+    ) -> int:
+        """Delete previously sent platform messages when supported."""
+        return 0
 
     @property
     def is_running(self) -> bool:

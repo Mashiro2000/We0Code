@@ -1796,6 +1796,10 @@ class CustomPromptSession:
                 self._set_image_strip_active(False)
                 event.app.invalidate()
                 return
+            if self._queue_idle_teammate_return():
+                self._clear_pending_escape(disarm_ctrl_c=True)
+                event.app.exit(result=_SWITCH_TEAM_SESSION)
+                return
             self._disarm_ctrl_c_exit()
             if self._consume_pending_escape():
                 self._open_rewind_picker(event)
@@ -2111,6 +2115,26 @@ class CustomPromptSession:
             return teammate.lead_session_id
         return session_id
 
+    def _teammate_parent_session_id(self) -> str | None:
+        if self._mode != PromptMode.AGENT:
+            return None
+        session_id = self._session_id_provider()
+        if not session_id:
+            return None
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is None or not teammate.lead_session_id:
+            return None
+        if teammate.lead_session_id == session_id:
+            return None
+        return teammate.lead_session_id
+
+    def _queue_idle_teammate_return(self) -> bool:
+        target_session_id = self._teammate_parent_session_id()
+        if not target_session_id:
+            return False
+        self._pending_team_switch_session_id = target_session_id
+        return True
+
     async def _refresh_prompt_permission_panel(self) -> None:
         session_id = self._permission_overlay_session_id()
         if not session_id or self._mode != PromptMode.AGENT:
@@ -2155,11 +2179,50 @@ class CustomPromptSession:
         if self._mode != PromptMode.AGENT:
             self._clear_team_panel()
             return
+        previous_snapshot = self._team_panel_snapshot
         self._team_panel_snapshot = await self._team_panel_store.refresh(self._session_id_provider())
+        fallback_session_id = await self._deleted_teammate_fallback_session_id(previous_snapshot)
+        if fallback_session_id:
+            self._queue_deleted_teammate_fallback(fallback_session_id)
+            return
         if not self._team_panel_snapshot.available:
             self._clear_team_panel()
             return
         self._ensure_team_panel_selection()
+
+    async def _deleted_teammate_fallback_session_id(
+            self,
+            previous_snapshot: TeamPanelSnapshot,
+    ) -> str | None:
+        session_id = (self._session_id_provider() or "").strip()
+        if not session_id:
+            return None
+        if teammate_manager.get_by_session(session_id) is not None:
+            return None
+
+        previous_active = TeamPanel.active_member(previous_snapshot, session_id)
+        if previous_active is None or previous_active.session_id != session_id or previous_active.is_lead:
+            return None
+
+        for member in previous_snapshot.members:
+            if member.is_lead and member.session_id and member.session_id != session_id:
+                return member.session_id
+
+        row = await Session.get(session_id)
+        parent_id = str(getattr(row, "parent_id", "") or "").strip() if row is not None else ""
+        return parent_id or None
+
+    def _queue_deleted_teammate_fallback(self, target_session_id: str) -> None:
+        normalized_target = (target_session_id or "").strip()
+        if not normalized_target:
+            return
+        self._team_panel_snapshot = TeamPanelSnapshot()
+        self._team_panel_selection_active = False
+        self._team_panel_selected_name = None
+        self._pending_team_switch_session_id = normalized_target
+        app = get_app_or_none()
+        if app is not None:
+            app.exit(result=_SWITCH_TEAM_SESSION)
 
     def _clear_team_panel(self) -> None:
         self._team_panel_snapshot = TeamPanelSnapshot()
@@ -2237,6 +2300,22 @@ class CustomPromptSession:
 
     def _perform_team_panel_action(self) -> bool:
         return self._activate_team_panel_selection()
+
+    def _consume_pending_team_switch_input(self) -> UserInput | None:
+        target_session_id = self._pending_team_switch_session_id
+        if not target_session_id:
+            return None
+        self._pending_team_switch_session_id = None
+        self._team_panel_selection_active = False
+        self._set_buffer_text(self._session.default_buffer, "")
+        self._sync_manual_completions(self._session.default_buffer)
+        self._clear_pending_images()
+        return UserInput(
+            mode=self._mode,
+            command="",
+            status=self._status,
+            switch_session_id=target_session_id,
+        )
 
     async def _send_team_panel_plain_message(self, *, recipient: str, text: str, summary: str) -> None:
         session_id = self._session_id_provider()
@@ -3012,6 +3091,9 @@ class CustomPromptSession:
         self._restore_external_draft(self._session.default_buffer)
         self._seed_auto_suggestion(self._session.default_buffer)
         default_text = self._session.default_buffer.text
+        pending_switch = self._consume_pending_team_switch_input()
+        if pending_switch is not None:
+            return pending_switch
 
         while True:
             if self._task_panel_controller.is_open:
@@ -3036,19 +3118,9 @@ class CustomPromptSession:
                 )
                 continue
             if result is _SWITCH_TEAM_SESSION:
-                target_session_id = self._pending_team_switch_session_id
-                self._pending_team_switch_session_id = None
-                self._team_panel_selection_active = False
-                self._set_buffer_text(self._session.default_buffer, "")
-                self._sync_manual_completions(self._session.default_buffer)
-                self._clear_pending_images()
-                if target_session_id:
-                    return UserInput(
-                        mode=self._mode,
-                        command="",
-                        status=self._status,
-                        switch_session_id=target_session_id,
-                    )
+                pending_switch = self._consume_pending_team_switch_input()
+                if pending_switch is not None:
+                    return pending_switch
                 continue
             command = str(result).strip()
             command = command.replace("\x00", "")
@@ -3229,7 +3301,7 @@ class CustomPromptSession:
             path_obj = self._resolve_mention_path(mention_path)
             if path_obj is not None and path_obj.is_file():
                 _add_runtime_tip(
-                    "Did you know? Press Shift+Tab to add a line range, or keep typing.",
+                    "Did you know? Press Ctrl+X to add a #L line selector, or keep typing.",
                     style="fg:#93c5fd",
                     priority=20,
                 )

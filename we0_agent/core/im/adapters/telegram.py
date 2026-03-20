@@ -12,7 +12,14 @@ from loguru import logger
 
 from we0_agent.core.im.base import BaseIMChannel
 from we0_agent.core.im.config import TelegramIMConfig
-from we0_agent.core.im.models import IMAction, IMAttachment, IMConversationRef, IMInboundMessage, IMOutboundMessage
+from we0_agent.core.im.models import (
+    IMAction,
+    IMAttachment,
+    IMConversationRef,
+    IMInboundMessage,
+    IMOutboundMessage,
+    IMSendResult,
+)
 from we0_agent.core.im.telegram_commands import TelegramCommandSpec
 
 if TYPE_CHECKING:
@@ -89,8 +96,9 @@ class TelegramIMChannel(BaseIMChannel):
         self._bot_user_id = None
         self._bot_username = None
 
-    async def send(self, message: IMOutboundMessage) -> None:
+    async def send(self, message: IMOutboundMessage) -> IMSendResult:
         metadata = dict(message.metadata or {})
+        sent_message_ids: list[str] = []
         await self._send_chat_action(
             message.conversation,
             action=str(metadata.get("telegram_chat_action") or "").strip() or None,
@@ -121,18 +129,38 @@ class TelegramIMChannel(BaseIMChannel):
                     markup = self._build_reply_markup(message.actions)
                     if markup:
                         payload["reply_markup"] = markup
-                await self._call("sendMessage", payload)
+                result = await self._call("sendMessage", payload)
+                _append_message_id(sent_message_ids, result)
 
         if message.attachments:
-            await self._send_attachments(
+            sent_message_ids.extend(await self._send_attachments(
                 message.conversation,
                 attachments=message.attachments,
                 reply_to_message_id=message.reply_to_message_id if not text else None,
-            )
-            return
+            ))
+            return IMSendResult(message_ids=sent_message_ids)
 
         if not text:
-            return
+            return IMSendResult(message_ids=sent_message_ids)
+
+        return IMSendResult(message_ids=sent_message_ids)
+
+    async def delete_messages(
+            self,
+            conversation: IMConversationRef,
+            message_ids: list[str],
+    ) -> int:
+        deleted = 0
+        for message_id in _unique_message_ids(message_ids):
+            try:
+                await self._call("deleteMessage", {
+                    "chat_id": _telegram_scalar(conversation.chat_id),
+                    "message_id": _telegram_scalar(message_id),
+                })
+                deleted += 1
+            except Exception as exc:
+                logger.debug(f"Telegram delete message failed: {exc}")
+        return deleted
 
     async def _send_chat_action(
             self,
@@ -199,13 +227,17 @@ class TelegramIMChannel(BaseIMChannel):
             *,
             attachments: list[IMAttachment],
             reply_to_message_id: str | None,
-    ) -> None:
+    ) -> list[str]:
+        message_ids: list[str] = []
         for index, attachment in enumerate(attachments):
-            await self._send_attachment(
+            message_id = await self._send_attachment(
                 conversation,
                 attachment=attachment,
                 reply_to_message_id=reply_to_message_id if index == 0 else None,
             )
+            if message_id:
+                message_ids.append(message_id)
+        return message_ids
 
     async def _send_attachment(
             self,
@@ -213,7 +245,7 @@ class TelegramIMChannel(BaseIMChannel):
             *,
             attachment: IMAttachment,
             reply_to_message_id: str | None,
-    ) -> None:
+    ) -> str | None:
         path = Path(attachment.path).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"attachment not found: {path}")
@@ -227,13 +259,14 @@ class TelegramIMChannel(BaseIMChannel):
         if reply_to_message_id:
             payload["reply_to_message_id"] = _telegram_scalar(reply_to_message_id)
 
-        await self._call_upload(
+        result = await self._call_upload(
             method,
             payload=payload,
             field_name=field_name,
             attachment=attachment,
             path=path,
         )
+        return _extract_message_id(result)
 
     async def _call_upload(
             self,
@@ -801,6 +834,33 @@ def _chunk_text(text: str, *, limit: int) -> list[str]:
         chunks.append(remaining[:split_at].rstrip())
         remaining = remaining[split_at:].lstrip()
     return chunks
+
+
+def _append_message_id(message_ids: list[str], result: Any) -> None:
+    message_id = _extract_message_id(result)
+    if message_id:
+        message_ids.append(message_id)
+
+
+def _extract_message_id(result: Any) -> str | None:
+    if not isinstance(result, dict):
+        return None
+    message_id = result.get("message_id")
+    if message_id in (None, ""):
+        return None
+    return str(message_id)
+
+
+def _unique_message_ids(message_ids: list[str]) -> list[str]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for message_id in message_ids:
+        text = str(message_id).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        unique.append(text)
+    return unique
 
 
 def _telegram_scalar(value: str) -> int | str:

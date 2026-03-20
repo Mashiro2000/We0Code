@@ -9,7 +9,6 @@ from loguru import logger
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.core.session.helper.loop_helper import PromptInput
 from we0_agent.core.session.message import MessageModel, TextPart
-from we0_agent.core.storage.inbox_storage import InboxStorage
 from we0_agent.core.team.mailbox import TeamMailbox
 from we0_agent.core.team.runtime import TeamRuntimeStore
 from we0_agent.core.team.team_config import TeamConfigStore
@@ -59,7 +58,7 @@ async def run_teammate_loop(
         mode: AgentMode,
         source: Optional[ChannelSource],
         user_id: Optional[str],
-        poll_interval_seconds: float = 1.0,
+        poll_interval_seconds: float = 0.5,
 ) -> None:
     logger.info(
         "[TeammateLoop] start session={} team={} agent={} mode={} source={}",
@@ -90,12 +89,12 @@ async def run_teammate_loop(
                 logger.info("[TeammateLoop] stop requested session={}", session_id)
                 break
 
-            unread = await InboxStorage.read_unread(agent_name, team_name)
-            if not unread:
-                await asyncio.sleep(poll_interval_seconds)
+            next_message = await TeamMailbox.claim_next_teammate_message(session_id)
+            if next_message is None:
+                await teammate_manager.wait_for_message(session_id, poll_interval_seconds)
                 continue
 
-            wake_prompt = TeamMailbox.build_wake_prompt(session_id, unread)
+            wake_prompt = TeamMailbox.build_wake_prompt(session_id, [next_message])
             turn_result = await _run_turn(
                 session_id=session_id,
                 prompt=wake_prompt.prompt,

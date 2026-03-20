@@ -5,14 +5,13 @@ import json
 import platform
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, cast
 
 import aiofiles
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
 from we0_agent.core.memory.service import MemoryEntry
@@ -27,12 +26,27 @@ from we0_agent.core.storage.user_profile_storage import UserProfileStorage
 PK = Constants.PromptKeys
 
 
-@dataclass(slots=True)
-class SemanticMemoryPayload:
+class SemanticMemoryPayload(BaseModel):
     """Structured semantic-memory injection payload."""
+
+    model_config = ConfigDict(frozen=True)
 
     text: str
     memories: List[MemoryEntry]
+
+
+class SelectionCandidate(BaseModel):
+    """One tool/skill candidate shown to the fast selection model."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    description: str = ""
+
+    def render(self) -> str:
+        if self.description:
+            return f"- {self.name}: {self.description}"
+        return f"- {self.name}"
 
 
 async def aread(path: Path) -> Optional[str]:
@@ -89,7 +103,11 @@ class BaseContextBuilder(BaseModel, ABC):
     async def build_semantic_memory(self, user_text: str) -> Optional[SemanticMemoryPayload]:
         return None
 
-    async def analyze_tools(self, user_text: str, available_tools: List[str]) -> Optional[List[str]]:
+    async def analyze_tools(
+        self,
+        user_text: str,
+        available_tools: List[SelectionCandidate],
+    ) -> Optional[List[str]]:
         return None
 
     async def analyze_skills(self, user_text: str) -> Optional[List[str]]:

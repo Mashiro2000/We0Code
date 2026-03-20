@@ -10,6 +10,7 @@ from we0_agent.core.project.project import ProjectInfo
 HookName = Literal[
     "llm.params",
     "llm.headers",
+    "llm.response",
     "tool.execute.before",
     "tool.execute.after",
 ]
@@ -69,6 +70,28 @@ class LLMHeadersHookOutput(BaseModel):
     headers: Dict[str, str] = Field(default_factory=dict)
 
 
+class LLMResponseHookInput(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    session_id: str
+    message_id: str
+    provider_id: str
+    model_id: str
+    agent: Optional[str] = None
+    finish_reason: Optional[str] = None
+    error: Optional[Any] = None
+
+
+class LLMResponseHookOutput(BaseModel):
+    total_tokens: Optional[int] = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost: float = 0.0
+
+
 class ToolExecuteBeforeHookInput(BaseModel):
     session_id: str
     message_id: str
@@ -117,6 +140,11 @@ class SupportsLLMHeadersHook(Protocol):
 
 
 @runtime_checkable
+class SupportsLLMResponseHook(Protocol):
+    def llm_response(self, input: LLMResponseHookInput, output: LLMResponseHookOutput) -> HookResult: ...
+
+
+@runtime_checkable
 class SupportsToolExecuteBeforeHook(Protocol):
     def tool_execute_before(
             self,
@@ -137,6 +165,7 @@ class SupportsToolExecuteAfterHook(Protocol):
 PluginInstance: TypeAlias = (
         SupportsLLMParamsHook
         | SupportsLLMHeadersHook
+        | SupportsLLMResponseHook
         | SupportsToolExecuteBeforeHook
         | SupportsToolExecuteAfterHook
 )

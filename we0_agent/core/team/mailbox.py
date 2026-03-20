@@ -15,6 +15,8 @@ from we0_agent.core.session.message import AssistantMessage, ToolPart, ToolState
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.storage.inbox_storage import InboxMessage, InboxStorage
 from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
+from we0_agent.core.team.runtime import TeamRuntimeStore
+from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.team.teammate_manager import teammate_manager
 
 
@@ -48,17 +50,212 @@ class TeamMailbox:
         return payload if isinstance(payload, dict) else None
 
     @staticmethod
+    def _request_id(payload: dict[str, Any]) -> Optional[str]:
+        raw = payload.get("requestId")
+        if raw is None:
+            raw = payload.get("request_id")
+        if raw is None:
+            return None
+        value = str(raw).strip()
+        return value or None
+
+    @staticmethod
+    def _render_permission_updates(updates_raw: Any) -> list[str]:
+        if not isinstance(updates_raw, list):
+            return []
+
+        rendered: list[str] = []
+        for update in updates_raw:
+            if not isinstance(update, dict):
+                continue
+            update_type = str(update.get("type") or "").strip()
+            if update_type == "setMode":
+                mode = str(update.get("mode") or "").strip()
+                if mode:
+                    rendered.append(f"set mode to {mode}")
+                continue
+
+            rules = update.get("rules")
+            if not isinstance(rules, list):
+                continue
+            behavior = str(update.get("behavior") or "").strip()
+            for rule in rules:
+                if not isinstance(rule, dict):
+                    continue
+                tool_name = str(rule.get("toolName") or "").strip()
+                if not tool_name:
+                    continue
+                pattern = str(rule.get("ruleContent") or "").strip() or "*"
+                detail = f"{update_type} {tool_name} ({pattern})"
+                if behavior:
+                    detail += f" -> {behavior}"
+                rendered.append(detail)
+        return rendered
+
+    @staticmethod
+    def render_protocol_message(message: InboxMessage) -> Optional[tuple[str, Optional[str]]]:
+        payload = TeamMailbox.parse_protocol_message(message.text)
+        if not payload:
+            return None
+
+        message_type = str(payload.get("type") or "").strip()
+        request_id = TeamMailbox._request_id(payload)
+
+        if message_type == "idle_notification":
+            lines = ["Idle and available for more work."]
+            completed_task_id = payload.get("completedTaskId")
+            if completed_task_id is not None:
+                status = str(payload.get("completedStatus") or "completed").strip() or "completed"
+                lines.append(f"Completed task #{completed_task_id} ({status}).")
+            summary = str(payload.get("summary") or "").strip()
+            if summary:
+                lines.append(f"Peer DM summary: {summary}")
+            failure_reason = str(payload.get("failureReason") or "").strip()
+            if failure_reason:
+                lines.append(f"Turn ended with an error: {failure_reason}")
+            return "\n".join(lines), "Idle notification"
+
+        if message_type == "shutdown_request":
+            lines = ["Shutdown requested."]
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            reason = str(payload.get("reason") or "").strip()
+            if reason:
+                lines.append(f"Reason: {reason}")
+            lines.append(
+                'Respond with SendMessage using `{"type":"shutdown_response","request_id":"...","approve":true|false}`.'
+            )
+            return "\n".join(lines), "Shutdown requested"
+
+        if message_type == "shutdown_approved":
+            lines = ["Shutdown approved. The teammate confirmed they are exiting."]
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            return "\n".join(lines), "Shutdown approved"
+
+        if message_type == "shutdown_rejected":
+            lines = ["Shutdown rejected."]
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            reason = str(payload.get("reason") or "").strip()
+            if reason:
+                lines.append(f"Reason: {reason}")
+            return "\n".join(lines), "Shutdown rejected"
+
+        if message_type == "plan_approval_request":
+            lines = ["Plan approval requested."]
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            plan_file_path = str(payload.get("planFilePath") or "").strip()
+            if plan_file_path:
+                lines.append(f"plan_file: {plan_file_path}")
+            lines.append(
+                'Respond with SendMessage using `{"type":"plan_approval_response","request_id":"...","approve":true|false}`.'
+            )
+            plan_content = str(payload.get("planContent") or "").strip()
+            if plan_content:
+                lines.extend(["", "<plan>", plan_content, "</plan>"])
+            return "\n".join(lines), "Plan approval request"
+
+        if message_type == "plan_approval_response":
+            approved = bool(payload.get("approved"))
+            lines = ["Plan approval granted." if approved else "Plan approval rejected."]
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            permission_mode = str(payload.get("permissionMode") or "").strip()
+            if permission_mode:
+                lines.append(f"permission_mode: {permission_mode}")
+            feedback = str(payload.get("feedback") or "").strip()
+            if feedback:
+                lines.append(f"Feedback: {feedback}")
+            return "\n".join(lines), "Plan approval response"
+
+        if message_type == "mode_set_request":
+            mode = str(payload.get("mode") or "").strip()
+            lines = ["Mode switch requested."]
+            if mode:
+                lines.append(f"mode: {mode}")
+            return "\n".join(lines), "Mode switch request"
+
+        if message_type == "team_permission_update":
+            lines = ["Permissions updated."]
+            for item in TeamMailbox._render_permission_updates(
+                    payload.get("permissionUpdates", payload.get("updates"))
+            ):
+                lines.append(f"- {item}")
+            return "\n".join(lines), "Permission update"
+
+        if message_type == "permission_request":
+            lines = ["Permission request from teammate."]
+            request_id = TeamMailbox._request_id(payload)
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").strip()
+            if tool_name:
+                lines.append(f"tool: {tool_name}")
+            description = str(payload.get("description") or "").strip()
+            if description:
+                lines.append(f"Description: {description}")
+            return "\n".join(lines), "Permission request"
+
+        if message_type == "permission_response":
+            subtype = str(payload.get("subtype") or "").strip()
+            lines = ["Permission response received."]
+            if subtype:
+                lines.append(f"subtype: {subtype}")
+            error = str(payload.get("error") or "").strip()
+            if error:
+                lines.append(f"Error: {error}")
+            return "\n".join(lines), "Permission response"
+
+        if message_type == "sandbox_permission_request":
+            lines = ["Network access request from teammate."]
+            request_id = TeamMailbox._request_id(payload)
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            worker_name = str(payload.get("workerName") or "").strip()
+            if worker_name:
+                lines.append(f"worker: {worker_name}")
+            host_pattern = payload.get("hostPattern")
+            if isinstance(host_pattern, dict):
+                host = str(host_pattern.get("host") or "").strip()
+                if host:
+                    lines.append(f"host: {host}")
+            return "\n".join(lines), "Network access request"
+
+        if message_type == "sandbox_permission_response":
+            lines = ["Network access response received."]
+            request_id = TeamMailbox._request_id(payload)
+            if request_id:
+                lines.append(f"request_id: {request_id}")
+            host = str(payload.get("host") or "").strip()
+            if host:
+                lines.append(f"host: {host}")
+            if "allow" in payload:
+                lines.append(f"allowed: {bool(payload.get('allow'))}")
+            return "\n".join(lines), "Network access response"
+
+        return None
+
+    @staticmethod
     def render_messages(messages: list[InboxMessage]) -> str:
         rendered: list[str] = []
         for message in messages:
+            text = message.text
+            summary = message.summary
+            rendered_protocol = TeamMailbox.render_protocol_message(message)
+            if rendered_protocol is not None:
+                text, rendered_summary = rendered_protocol
+                if rendered_summary and not summary:
+                    summary = rendered_summary
             attrs = [f'teammate_id="{escape(message.from_agent, quote=True)}"']
             if message.color:
                 attrs.append(f'color="{escape(message.color, quote=True)}"')
-            if message.summary:
-                attrs.append(f'summary="{escape(message.summary, quote=True)}"')
+            if summary:
+                attrs.append(f'summary="{escape(summary, quote=True)}"')
             rendered.append(
                 f"<teammate-message {' '.join(attrs)}>\n"
-                f"{message.text}\n"
+                f"{text}\n"
                 f"</teammate-message>"
             )
         return "\n\n".join(rendered)
@@ -291,6 +488,13 @@ class TeamMailbox:
 
     @staticmethod
     async def apply_protocol_effects(session_id: str, messages: list[InboxMessage]) -> None:
+        info = teammate_manager.get_by_session(session_id)
+        if info is None:
+            return
+        if info.is_lead:
+            await TeamMailbox.apply_lead_protocol_effects(info.team_name, messages)
+            return
+
         teammate = teammate_manager.get_teammate(session_id)
         if teammate is None:
             return
@@ -325,10 +529,68 @@ class TeamMailbox:
             await Session.set_permission(session_id, next_rules)
 
     @staticmethod
+    async def apply_lead_protocol_effects(team_name: str, messages: list[InboxMessage]) -> None:
+        removed_names: set[str] = set()
+        for message in messages:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if not payload:
+                continue
+            if payload.get("type") != "shutdown_approved":
+                continue
+            agent_name = str(payload.get("from") or message.from_agent or "").strip()
+            if not agent_name or agent_name == "team-lead" or agent_name in removed_names:
+                continue
+            await TeamRuntimeStore.remove_teammate(team_name, agent_name)
+            await TeamConfigStore.remove_member(team_name, agent_name)
+            removed_names.add(agent_name)
+
+    @staticmethod
+    def _select_next_teammate_message(unread: list[InboxMessage]) -> Optional[InboxMessage]:
+        for message in unread:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            if payload and payload.get("type") == "shutdown_request":
+                return message
+
+        for message in unread:
+            if message.from_agent == "team-lead":
+                return message
+
+        return unread[0] if unread else None
+
+    @staticmethod
+    async def claim_next_teammate_message(session_id: str) -> Optional[InboxMessage]:
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is None:
+            return None
+
+        claimed = teammate_manager.peek_claimed_message(session_id)
+        if claimed is not None:
+            return claimed
+
+        unread = await InboxStorage.read_unread(teammate.agent_name, teammate.team_name)
+        next_message = TeamMailbox._select_next_teammate_message(unread)
+        if next_message is None:
+            return None
+
+        teammate_manager.set_claimed_message(session_id, next_message)
+        await InboxStorage.mark_read(teammate.agent_name, teammate.team_name, {next_message.id})
+        await TeamMailbox.apply_protocol_effects(session_id, [next_message])
+        return next_message
+
+    @staticmethod
     async def unread_attachment(session_id: str) -> Optional[str]:
         info = teammate_manager.get_by_session(session_id)
         if info is None:
             return None
+
+        if not info.is_lead:
+            claimed = teammate_manager.pop_claimed_message(session_id)
+            if claimed is None:
+                claimed = await TeamMailbox.claim_next_teammate_message(session_id)
+                if claimed is None:
+                    return None
+                teammate_manager.pop_claimed_message(session_id)
+            return TeamMailbox.render_messages([claimed])
 
         unread = await InboxStorage.read_unread(info.agent_name, info.team_name)
         if not unread:

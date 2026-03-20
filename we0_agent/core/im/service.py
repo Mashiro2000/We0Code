@@ -25,6 +25,7 @@ from we0_agent.core.im.models import (
     IMPendingPermission,
     IMPendingQuestion,
     IMRoute,
+    IMSendResult,
 )
 from we0_agent.core.im.render import (
     build_permission_actions,
@@ -398,29 +399,32 @@ class IMService:
                 return IMHandleResult(mode="invalid_reply", response_text=text)
             if isinstance(pending, IMPendingQuestion):
                 if should_reject_question_reply(message.text):
-                    self._resolve_pending(conversation_key)
+                    resolved = self._resolve_pending(conversation_key)
                     await self._runtime.reject_question(
                         pending.request_id,
                         pending.project_dir,
                     )
+                    await self._delete_pending_prompt(channel, message.conversation, resolved)
                     return IMHandleResult(mode="question_reply")
                 answers = parse_question_reply(pending, message.text)
-                self._resolve_pending(conversation_key)
+                resolved = self._resolve_pending(conversation_key)
                 await self._runtime.reply_question(
                     pending.request_id,
                     answers,
                     pending.project_dir,
                 )
+                await self._delete_pending_prompt(channel, message.conversation, resolved)
                 return IMHandleResult(mode="question_reply")
 
             reply, note = parse_permission_reply(message.text)
-            self._resolve_pending(conversation_key)
+            resolved = self._resolve_pending(conversation_key)
             await self._runtime.reply_permission(
                 pending.request_id,
                 reply,
                 note,
                 pending.project_dir,
             )
+            await self._delete_pending_prompt(channel, message.conversation, resolved)
             return IMHandleResult(mode="permission_reply")
         except ValueError as exc:
             if isinstance(pending, IMPendingQuestion):
@@ -432,12 +436,13 @@ class IMService:
                 prompt = format_permission_prompt(prompt_payload)
                 actions = build_permission_actions(prompt_payload)
             text = f"{exc}\n\n{prompt}"
-            await channel.send(IMOutboundMessage(
+            result = await channel.send(IMOutboundMessage(
                 conversation=message.conversation,
                 text=text,
                 actions=actions,
                 reply_to_message_id=message.message_id,
             ))
+            self._remember_pending_prompt_delivery(pending, result)
             return IMHandleResult(mode="invalid_reply", response_text=text)
 
     def _ensure_bus_subscriptions(self) -> None:
@@ -502,13 +507,14 @@ class IMService:
             questions=[question.model_dump(mode="json") for question in payload.questions],
         )
         self._set_pending(target.conversation.key(), pending, channel, target)
-        await channel.send(IMOutboundMessage(
+        result = await channel.send(IMOutboundMessage(
             conversation=target.conversation,
             text=format_question_prompt(payload),
             actions=build_question_actions(payload),
             reply_to_message_id=target.reply_to_message_id,
             metadata={"session_id": target.session_id, "request_id": payload.id},
         ))
+        self._remember_pending_prompt_delivery(pending, result, replace=True)
 
     async def _on_permission_asked(
             self,
@@ -532,13 +538,14 @@ class IMService:
             metadata=dict(payload.metadata),
         )
         self._set_pending(target.conversation.key(), pending, channel, target)
-        await channel.send(IMOutboundMessage(
+        result = await channel.send(IMOutboundMessage(
             conversation=target.conversation,
             text=format_permission_prompt(payload),
             actions=build_permission_actions(payload),
             reply_to_message_id=target.reply_to_message_id,
             metadata={"session_id": target.session_id, "request_id": payload.id},
         ))
+        self._remember_pending_prompt_delivery(pending, result, replace=True)
 
     async def _on_message_updated(
             self,
@@ -778,6 +785,39 @@ class IMService:
         except asyncio.CancelledError:
             raise
 
+    def _remember_pending_prompt_delivery(
+            self,
+            pending: IMPendingQuestion | IMPendingPermission,
+            result: IMSendResult,
+            *,
+            replace: bool = False,
+    ) -> None:
+        message_ids = _merge_message_ids(
+            [],
+            result.message_ids,
+        ) if replace else _merge_message_ids(
+            pending.prompt_message_ids,
+            result.message_ids,
+        )
+        pending.prompt_message_ids = message_ids
+
+    async def _delete_pending_prompt(
+            self,
+            channel: BaseIMChannel,
+            conversation: IMConversationRef,
+            pending: IMPendingQuestion | IMPendingPermission | None,
+    ) -> None:
+        if pending is None or not pending.prompt_message_ids:
+            return
+        try:
+            await channel.delete_messages(conversation, pending.prompt_message_ids)
+        except Exception:
+            logger.opt(exception=True).debug(
+                "Failed to delete IM pending prompt messages conversation={} request_id={}",
+                conversation.key(),
+                pending.request_id,
+            )
+
 
 def _pending_question_payload(pending: IMPendingQuestion) -> QuestionAskedPayload:
     return QuestionAskedPayload(
@@ -842,3 +882,15 @@ def _pending_timeout_text(pending: IMPendingQuestion | IMPendingPermission) -> s
     if isinstance(pending, IMPendingQuestion):
         return f"Question request for {label} timed out and was rejected."
     return f"Permission request for {label} timed out and was rejected."
+
+
+def _merge_message_ids(existing: list[str], new: list[str]) -> list[str]:
+    seen: set[str] = set()
+    merged: list[str] = []
+    for message_id in [*existing, *new]:
+        text = str(message_id).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        merged.append(text)
+    return merged

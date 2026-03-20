@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import unescape
 import re
 
 from rich.console import Group, RenderableType
@@ -160,6 +161,55 @@ def _render_user_message(text: str) -> RenderableType:
     return Group(*rendered)
 
 
+_TEAM_MESSAGE_BLOCK_RE = re.compile(
+    r"<teammate-message(?P<attrs>[^>]*)>\s*(?P<body>.*?)\s*</teammate-message>",
+    re.DOTALL,
+)
+_TEAM_MESSAGE_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+def _parse_teammate_message_attrs(raw: str) -> dict[str, str]:
+    return {
+        key: unescape(value)
+        for key, value in _TEAM_MESSAGE_ATTR_RE.findall(raw)
+    }
+
+
+def _markdown_block_quote(text: str) -> str:
+    lines = text.splitlines() or [""]
+    return "\n".join(
+        f"> {line}" if line else ">"
+        for line in lines
+    )
+
+
+def _render_teammate_messages(raw_text: str) -> RenderableType:
+    matches = list(_TEAM_MESSAGE_BLOCK_RE.finditer(raw_text))
+    if not matches:
+        return render_markdown(raw_text, prefix="⎿ ")
+
+    rendered: list[RenderableType] = []
+    for index, match in enumerate(matches):
+        attrs = _parse_teammate_message_attrs(match.group("attrs"))
+        teammate_id = attrs.get("teammate_id", "teammate").strip() or "teammate"
+        summary = attrs.get("summary", "").strip()
+        color = attrs.get("color", "").strip() or "#60a5fa"
+        header = Text()
+        header.append(f"@{teammate_id}", style=f"bold {color}")
+        header.append("❯", style="bold white")
+        if summary:
+            header.append(f" {summary}", style="white")
+        rendered.append(header)
+
+        body = match.group("body").strip("\n")
+        if body:
+            rendered.append(render_markdown(_markdown_block_quote(body)))
+        if index != len(matches) - 1:
+            rendered.append(Text(""))
+
+    return Group(*rendered)
+
+
 def _user_image_label(part: FilePart, index: int) -> str:
     filename = (part.filename or "").strip()
     match = re.fullmatch(r"pasted-image-(\d+)(?:\.[^.]+)?", filename)
@@ -196,6 +246,20 @@ def render_session_transcript(
 
     for mwp in visible:
         if isinstance(mwp.info, UserMessage):
+            teammate_parts = [
+                part
+                for part in mwp.parts
+                if (
+                    isinstance(part, TextPart)
+                    and part.synthetic
+                    and not part.ignored
+                    and part.text.strip()
+                    and (part.metadata or {}).get("source") == "team_message"
+                )
+            ]
+            for teammate_part in teammate_parts:
+                _append(_render_teammate_messages(teammate_part.text.strip()))
+
             texts = [
                 part.text.strip()
                 for part in mwp.parts

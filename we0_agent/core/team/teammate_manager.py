@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from loguru import logger
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from we0_agent.core.storage.inbox_storage import InboxMessage
 
 
 class TeamSessionInfo(BaseModel):
@@ -35,6 +38,8 @@ class TeammateManager:
         self._leads: Dict[str, TeamLeadInfo] = {}
         self._stop_requests: set[str] = set()
         self._loop_tasks: Dict[str, asyncio.Task[None]] = {}
+        self._mail_events: Dict[str, asyncio.Event] = {}
+        self._claimed_messages: Dict[str, InboxMessage] = {}
 
     def register_lead(
             self,
@@ -52,6 +57,7 @@ class TeammateManager:
         self._leads[team_name] = info
         self._by_session[session_id] = info
         self._by_name[(team_name, agent_name)] = info
+        self._mail_events.setdefault(session_id, asyncio.Event())
         for teammate in self.list_team(team_name):
             teammate.lead_session_id = session_id
             self._by_session[teammate.session_id] = teammate
@@ -80,6 +86,7 @@ class TeammateManager:
         )
         self._by_session[session_id] = info
         self._by_name[(team_name, agent_name)] = info
+        self._mail_events.setdefault(session_id, asyncio.Event())
         logger.info(f"[TeammateManager] registered teammate={agent_name} team={team_name} session={session_id}")
         return info
 
@@ -89,8 +96,13 @@ class TeammateManager:
             return
         self._stop_requests.discard(session_id)
         self._loop_tasks.pop(session_id, None)
+        self._mail_events.pop(session_id, None)
+        self._claimed_messages.pop(session_id, None)
         self._by_name.pop((info.team_name, info.agent_name), None)
         if info.is_lead:
+            from we0_agent.core.team.dispatcher import team_message_dispatcher
+
+            team_message_dispatcher.stop_lead_idle_watch(session_id)
             self._leads.pop(info.team_name, None)
             for teammate in self.list_team(info.team_name):
                 teammate.lead_session_id = ""
@@ -153,6 +165,38 @@ class TeammateManager:
 
     def get_loop_task(self, session_id: str) -> Optional[asyncio.Task[None]]:
         return self._loop_tasks.get(session_id)
+
+    def set_claimed_message(self, session_id: str, message: "InboxMessage") -> None:
+        self._claimed_messages[session_id] = message
+
+    def peek_claimed_message(self, session_id: str) -> Optional["InboxMessage"]:
+        return self._claimed_messages.get(session_id)
+
+    def pop_claimed_message(self, session_id: str) -> Optional["InboxMessage"]:
+        return self._claimed_messages.pop(session_id, None)
+
+    def clear_claimed_message(self, session_id: str) -> None:
+        self._claimed_messages.pop(session_id, None)
+
+    def notify_message(self, session_id: str) -> None:
+        event = self._mail_events.get(session_id)
+        if event is not None:
+            event.set()
+
+    async def wait_for_message(self, session_id: str, timeout: float) -> bool:
+        event = self._mail_events.get(session_id)
+        if event is None:
+            await asyncio.sleep(timeout)
+            return False
+        if event.is_set():
+            event.clear()
+            return True
+        try:
+            await asyncio.wait_for(event.wait(), timeout=max(timeout, 0.0))
+        except asyncio.TimeoutError:
+            return False
+        event.clear()
+        return True
 
 
 teammate_manager = TeammateManager()

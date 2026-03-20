@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, cast
 
 from fastmcp.server.context import set_context
@@ -57,6 +58,8 @@ class ResolvedTools(BaseModel):
 
 class ToolResolver:
 
+    _SELECTION_DESC_MAX_LEN = 200
+
     @staticmethod
     def filter_tools_for_context(
             tools: List[Any],
@@ -81,6 +84,30 @@ class ToolResolver:
             mode=mode,
             source=source,
         )
+
+    @staticmethod
+    async def list_available_tools(
+            *,
+            session_id: str,
+            mode: AgentMode,
+            source: Optional[ChannelSource] = None,
+    ) -> List[Any]:
+        return ToolResolver.filter_tools_for_mode(
+            await MCPServerManager.get_tools(session_id=session_id),
+            mode=mode,
+            source=source,
+        )
+
+    @staticmethod
+    def selection_description(tool: Any) -> str:
+        raw = str(getattr(tool, "description", "") or "").strip()
+        if not raw:
+            return ""
+        first_block = raw.split("\n\n", 1)[0]
+        normalized = re.sub(r"\s+", " ", first_block).strip()
+        if len(normalized) <= ToolResolver._SELECTION_DESC_MAX_LEN:
+            return normalized
+        return normalized[: ToolResolver._SELECTION_DESC_MAX_LEN - 3].rstrip() + "..."
 
     @staticmethod
     def _resolve_tool_access(tool: Any) -> ToolAccess:

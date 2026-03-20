@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+import re
 from typing import Any
 
 import acp
@@ -69,6 +70,31 @@ from .types import ClientSessionUpdate
 from .usage import build_prompt_usage
 
 LIST_SESSIONS_PAGE_SIZE = 50
+
+_TEAM_MESSAGE_BLOCK_RE = re.compile(
+    r"<teammate-message(?P<attrs>[^>]*)>\s*(?P<body>.*?)\s*</teammate-message>",
+    re.DOTALL,
+)
+_TEAM_MESSAGE_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+
+
+def _render_team_message_blocks(raw_text: str) -> list[str]:
+    matches = list(_TEAM_MESSAGE_BLOCK_RE.finditer(raw_text))
+    if not matches:
+        text = raw_text.strip()
+        return [text] if text else []
+
+    rendered: list[str] = []
+    for match in matches:
+        attrs = dict(_TEAM_MESSAGE_ATTR_RE.findall(match.group("attrs")))
+        teammate_id = attrs.get("teammate_id", "teammate").strip() or "teammate"
+        summary = attrs.get("summary", "").strip()
+        header = f"@{teammate_id}"
+        if summary:
+            header += f" · {summary}"
+        body = match.group("body").strip()
+        rendered.append("\n".join(part for part in [header, body] if part))
+    return rendered
 
 
 class ACPServer(acp.Agent):
@@ -691,10 +717,21 @@ class ACPServer(acp.Agent):
         if isinstance(info, UserMessage):
             for part in message.parts:
                 if isinstance(part, TextPart):
-                    if part.synthetic or part.ignored or not part.text:
+                    if part.ignored or not part.text:
                         continue
-                    await self._send_session_update(session.session_id,
-                                                    acp.update_user_message(acp.text_block(part.text)))
+                    if part.synthetic:
+                        if (part.metadata or {}).get("source") != "team_message":
+                            continue
+                        for block in _render_team_message_blocks(part.text):
+                            await self._send_session_update(
+                                session.session_id,
+                                acp.update_user_message(acp.text_block(block)),
+                            )
+                        continue
+                    await self._send_session_update(
+                        session.session_id,
+                        acp.update_user_message(acp.text_block(part.text)),
+                    )
                     continue
                 if isinstance(part, FilePart):
                     label = part.filename or part.url

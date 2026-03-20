@@ -23,6 +23,7 @@ from we0_agent.core.memory.extraction import (
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.compaction import SessionCompaction
 from we0_agent.core.session.context_builder import ContextBuilder
+from we0_agent.core.session.context_builders.base import SelectionCandidate
 from we0_agent.core.session.helper.loop_helper import (
     create_user_message,
     PromptInput,
@@ -90,6 +91,15 @@ class SessionState(BaseModel):
 
     sessions: Dict[str, SessionEntry] = Field(default_factory=dict)
     tool_activation: ToolActivationManager = Field(default_factory=ToolActivationManager)
+
+
+class ToolSelectionAnalyzer(Protocol):
+    async def analyze_tools(
+        self,
+        user_text: str,
+        available_tools: List[SelectionCandidate],
+    ) -> Optional[List[str]]:
+        ...
 
 
 async def _dispose(current: SessionState) -> None:
@@ -318,6 +328,70 @@ async def _extract_memories_safe(session_id: str, *, is_group: bool = False, use
         logger.warning(f"[Memory] extraction/cleanup failed: {e}")
 
 
+async def _select_tools_for_turn(
+    *,
+    session_id: str,
+    ctx_builder: ToolSelectionAnalyzer,
+    resolved: Any,
+    user_text: str,
+    mode: AgentMode,
+    source: ChannelSource | None,
+) -> Any:
+    """Filter the currently resolved tool payload using IM tool analysis.
+
+    Candidate tools come from the mode/source-filtered tool definitions.
+    The final payload is still limited to the tools resolved for this turn.
+    """
+
+    available_tools = await ToolResolver.list_available_tools(
+        session_id=session_id,
+        mode=mode,
+        source=source,
+    )
+    candidates = [
+        SelectionCandidate(
+            name=str(getattr(tool, "name", "") or "").strip(),
+            description=ToolResolver.selection_description(tool),
+        )
+        for tool in available_tools
+        if str(getattr(tool, "name", "") or "").strip()
+    ]
+    if not candidates:
+        return resolved
+
+    selected_tools = await ctx_builder.analyze_tools(user_text, candidates)
+    if selected_tools is None:
+        return resolved
+
+    available_tool_names = {candidate.name for candidate in candidates}
+    selected_set = {
+        name for name in selected_tools
+        if name in available_tool_names
+    }
+    if not selected_set:
+        return resolved.model_copy(update={"litellm_tools": None})
+
+    current_tool_names = {
+        tool["function"]["name"]
+        for tool in (resolved.litellm_tools or [])
+        if isinstance(tool, dict) and tool.get("function", {}).get("name")
+    }
+    filtered_tools = [
+        tool for tool in (resolved.litellm_tools or [])
+        if tool.get("function", {}).get("name") in selected_set
+    ]
+    if filtered_tools:
+        return resolved.model_copy(update={"litellm_tools": filtered_tools})
+
+    logger.warning(
+        "[ToolAnalysis] selected tools unavailable in resolved tool set session={} selected={} resolved={}",
+        session_id,
+        sorted(selected_set),
+        sorted(current_tool_names),
+    )
+    return resolved
+
+
 class SessionPrompt:
     @staticmethod
     def is_active(session_id: str) -> bool:
@@ -343,6 +417,8 @@ class SessionPrompt:
             asyncio.ensure_future(
                 team_message_dispatcher.drain_to_session(session_id)
             )
+        else:
+            team_message_dispatcher.ensure_lead_idle_watch(session_id)
         # 排干 pending cron prompts
         if cron_dispatcher.has_pending(session_id):
             asyncio.ensure_future(
@@ -669,23 +745,19 @@ class SessionPrompt:
                         parent_session_id=session.parent_id if session else None,
                     )
 
-                    if resolved.litellm_tools and not is_last_step:
-                        available_tool_names = [
-                            tool["function"]["name"]
-                            for tool in resolved.litellm_tools
-                            if isinstance(tool, dict) and tool.get("function", {}).get("name")
-                        ]
-                        selected_tools = await ctx_builder.analyze_tools(user_text, available_tool_names)
-                        if selected_tools is not None:
-                            available_tool_set = set(available_tool_names)
-                            selected_set = {
-                                name for name in selected_tools if name in available_tool_set
-                            }
-                            filtered_tools = [
-                                tool for tool in resolved.litellm_tools
-                                if tool.get("function", {}).get("name") in selected_set
-                            ]
-                            resolved = resolved.model_copy(update={"litellm_tools": filtered_tools or None})
+                    if (
+                        resolved.litellm_tools
+                        and not is_last_step
+                        and (loop_input.mode or AgentMode.TUI).is_im
+                    ):
+                        resolved = await _select_tools_for_turn(
+                            session_id=session_id,
+                            ctx_builder=ctx_builder,
+                            resolved=resolved,
+                            user_text=user_text,
+                            mode=loop_input.mode or AgentMode.TUI,
+                            source=loop_input.source,
+                        )
 
                     # Build message history
                     model_messages = messages_to_model(msgs)
