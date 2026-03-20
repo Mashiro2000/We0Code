@@ -78,7 +78,7 @@ async def recall(
     if not MemoryService.is_initialized() or not MemoryService._is_memory_enabled():
         return ToolResult(
             content=[TextContent(type="text",
-                                 text="Memory system is not enabled. Set memory.enabled=true in settings.json.")],
+                                 text="Memory system is not enabled. Set settings.memory.enabled=true in ~/.we0claw/config.json.")],
         )
 
     if limit is not None and limit < 1:
@@ -154,7 +154,7 @@ async def operate_memory(
     if not MemoryService.is_initialized() or not MemoryService._is_memory_enabled():
         return ToolResult(
             content=[TextContent(type="text",
-                                 text="Memory system is not enabled. Set memory.enabled=true in settings.json.")],
+                                 text="Memory system is not enabled. Set settings.memory.enabled=true in ~/.we0claw/config.json.")],
         )
 
     content = content.strip()

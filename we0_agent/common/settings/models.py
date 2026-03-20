@@ -10,15 +10,15 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.core.im.config import IMRoutingConfig, TelegramIMAppConfig
 
 
-class ModelRefSettings(BaseModel):
-    provider_id: str | None = None
-    model_id: str | None = None
+class ModelRef(BaseModel):
+    provider: str
+    model: str
 
 
 class ChatTierSettings(BaseModel):
-    fast: ModelRefSettings = Field(default_factory=ModelRefSettings)
-    pro: ModelRefSettings = Field(default_factory=ModelRefSettings)
-    max: ModelRefSettings = Field(default_factory=ModelRefSettings)
+    fast: ModelRef | None = None
+    pro: ModelRef | None = None
+    max: ModelRef | None = None
 
 
 class ChatReasoningSettings(BaseModel):
@@ -47,7 +47,7 @@ class MemorySettings(BaseModel):
 
 
 class ChatSettings(BaseModel):
-    default: ModelRefSettings = Field(default_factory=ModelRefSettings)
+    default: ModelRef | None = None
     tiers: ChatTierSettings = Field(default_factory=ChatTierSettings)
     on_missing: Literal["fallback", "error"] = "fallback"
     reasoning: ChatReasoningSettings = Field(default_factory=ChatReasoningSettings)
@@ -55,9 +55,6 @@ class ChatSettings(BaseModel):
 
 class PathSettings(BaseModel):
     workdir: str | None = None
-    lsp_server_config: str | None = None
-    mcp_server_config: str | None = None
-    plugin_config: str | None = None
     skills_path: str | None = None
 
 
@@ -174,29 +171,6 @@ class ProjectSettings(BaseSettings):
             self.paths.workdir,
             project_root=self._project_root,
             fallback=str(self._project_root)
-        )
-
-    @property
-    def lsp_server_config(self) -> str:
-        return resolve_project_path(
-            self.paths.lsp_server_config,
-            project_root=self._project_root,
-            fallback=Constants.PathConstants.LspConfig
-        )
-
-    @property
-    def mcp_server_config(self) -> str:
-        return resolve_project_path(
-            self.paths.mcp_server_config,
-            project_root=self._project_root,
-            fallback=Constants.PathConstants.McpConfig)
-
-    @property
-    def plugin_config(self) -> str:
-        return resolve_project_path(
-            self.paths.plugin_config,
-            project_root=self._project_root,
-            fallback=Constants.PathConstants.PluginConfig
         )
 
     @property

@@ -183,8 +183,9 @@ class RewindRequest:
     mode: RewindMode | None
 
 
-def _reload_manager_from_models_toml() -> ModelCardManager:
-    return model_card_manager.reload_from_toml(Constants.PathConstants.ModelPath)
+def _reload_model_card_manager() -> ModelCardManager:
+    model_card_manager.reload_from_shared_config()
+    return model_card_manager
 
 
 def _collect_enabled_model_choices(mgr: ModelCardManager) -> list[_ModelChoice]:
@@ -228,7 +229,7 @@ class _ModelSelector:
     def render(self) -> RenderableType:
         total = len(self._choices)
         if total == 0:
-            return Panel(Text("No enabled models found in models.toml", style="yellow"))
+            return Panel(Text("No enabled models found", style="yellow"))
 
         window = min(self._window_size, total)
         start = max(0, min(self._focus - window // 2, total - window))
@@ -980,14 +981,14 @@ async def model(app: "Shell", args: str) -> None:
         console.print("[grey50]/model does not take args; opening selector...[/grey50]")
 
     try:
-        mgr = _reload_manager_from_models_toml()
+        mgr = _reload_model_card_manager()
     except Exception as e:
-        console.print(f"[red]Failed to read models.toml: {e}[/red]")
+        console.print(f"[red]Failed to load model config: {e}[/red]")
         return
 
     choices = _collect_enabled_model_choices(mgr)
     if not choices:
-        console.print("[yellow]No enabled models available in resources/models.toml[/yellow]")
+        console.print("[yellow]No enabled models available in ~/.we0claw/config.json[/yellow]")
         return
 
     selected = await _pick_model(
@@ -1007,7 +1008,7 @@ async def model(app: "Shell", args: str) -> None:
     try:
         SettingsStore.set_default_chat_model_selection(selected.provider_id, selected.model_id)
     except Exception as e:
-        console.print(f"[yellow]Switched in-memory, but failed to persist settings.json: {e}[/yellow]")
+        console.print(f"[yellow]Switched in-memory, but failed to persist config: {e}[/yellow]")
     console.print(
         f"[green]Switched model to[/green] [bold]{selected.provider_id}/{selected.model_id}[/bold]"
     )

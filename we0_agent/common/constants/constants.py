@@ -259,24 +259,24 @@ class Constants:
         ResourcesPath: str = os.path.join(RootPath, "resources")
         McpBuiltinsPath: str = os.path.join(AppPath, "core", "mcp", "builtins")
 
-        ModelPath: str = os.path.join(ResourcesPath, "models.toml")
+        We0clawDir: str = os.path.join(os.path.expanduser("~"), ".we0claw")
+        We0clawAgentsDir: str = os.path.join(We0clawDir, "agents")
+        ConfigPath: str = os.path.join(We0clawDir, "config.json")
+        RuntimeConfig: str = os.path.join(We0clawDir, "runtime.json")
         SettingsPath: str = os.path.join(ResourcesPath, "settings.json")
-        McpConfig: str = os.path.join(ResourcesPath, "mcp-servers.json")
-        PluginConfig: str = os.path.join(ResourcesPath, "plugin.json")
-        LspConfig: str = os.path.join(ResourcesPath, "lsp-servers.json")
 
         Home: str = os.path.expanduser("~")
         AgentsPath: str = os.path.join(Home, ".agents")
         We0Path: str = AgentsPath
         TeamsPath: str = os.path.join(AgentsPath, "teams")
         We0TasksPath: str = os.path.join(AgentsPath, "tasks")
-        StoragePath: str = os.path.join(AgentsPath, "storage")
+        StoragePath: str = os.path.join(We0clawAgentsDir, "storage")
         SkillsPath: str = os.path.join(AgentsPath, "skills")
         PlansPath: str = os.path.join(AgentsPath, "plans")
         OptPutPath: str = os.path.join(AgentsPath, "output")
         BinPath: str = os.path.join(AgentsPath, "bin")
 
-        LogsPath: str = os.path.join(AgentsPath, "logs")
+        LogsPath: str = os.path.join(We0clawAgentsDir, "logs")
 
         AlmaConfigPath: str = AgentsPath
         AlmaSoulPath: str = os.path.join(AlmaConfigPath, "SOUL.md")

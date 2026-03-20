@@ -102,6 +102,10 @@ async def list_runtime_sessions(*, directory: str | None = None) -> list[Session
     return await Session.list(directory=directory)
 
 
+async def delete_runtime_session(session_id: str) -> None:
+    await Session.delete(session_id)
+
+
 async def stream_runtime_session_messages(session_id: str) -> list[MessageWithParts]:
     return await Session.stream_messages(session_id)
 

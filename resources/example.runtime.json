@@ -1,5 +1,4 @@
 {
-  "$schema": "schema/mcp.json",
   "mcpServers": {
     "builtin-read": {
       "type": "builtin",
@@ -25,16 +24,8 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.todos:mcp",
       "tool_access": {
-        "TodoWrite": {
-          "sources": [
-            "acp"
-          ]
-        },
-        "TodoRead": {
-          "sources": [
-            "acp"
-          ]
-        }
+        "TodoWrite": { "sources": ["acp"] },
+        "TodoRead": { "sources": ["acp"] }
       }
     },
     "builtin-glob": {
@@ -61,26 +52,10 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.tasks:mcp",
       "tool_access": {
-        "TaskCreate": {
-          "sources": [
-            "tui"
-          ]
-        },
-        "TaskGet": {
-          "sources": [
-            "tui"
-          ]
-        },
-        "TaskUpdate": {
-          "sources": [
-            "tui"
-          ]
-        },
-        "TaskList": {
-          "sources": [
-            "tui"
-          ]
-        }
+        "TaskCreate": { "sources": ["tui"] },
+        "TaskGet": { "sources": ["tui"] },
+        "TaskUpdate": { "sources": ["tui"] },
+        "TaskList": { "sources": ["tui"] }
       }
     },
     "builtin-task-stop": {
@@ -89,11 +64,7 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.task_stop:mcp",
       "tool_access": {
-        "TaskStop": {
-          "sources": [
-            "tui"
-          ]
-        }
+        "TaskStop": { "sources": ["tui"] }
       }
     },
     "builtin-task-output": {
@@ -102,11 +73,7 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.task_output:mcp",
       "tool_access": {
-        "TaskOutput": {
-          "sources": [
-            "tui"
-          ]
-        }
+        "TaskOutput": { "sources": ["tui"] }
       }
     },
     "builtin-lsp": {
@@ -115,10 +82,7 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.lsp:mcp",
       "tool_filters": {
-        "rejected": [
-          "LSP_DIAGNOSTICS",
-          "LSP_HOVER"
-        ]
+        "rejected": ["LSP_DIAGNOSTICS", "LSP_HOVER"]
       }
     },
     "builtin-skills": {
@@ -133,12 +97,7 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.question:mcp",
       "tool_access": {
-        "AskUserQuestion": {
-          "sources": [
-            "tui",
-            "im"
-          ]
-        }
+        "AskUserQuestion": { "sources": ["tui", "im"] }
       }
     },
     "builtin-web-fetch": {
@@ -200,25 +159,23 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.memory:mcp",
       "tool_access": {
-        "Recall": {
-          "sources": ["im"]
-        },
-        "OperateMemory": {
-          "sources": ["im"]
-        }
+        "Recall": { "sources": ["im"] },
+        "OperateMemory": { "sources": ["im"] }
       }
     },
     "context7": {
       "type": "stdio",
       "command": "npx",
-      "args": [
-        "-y",
-        "@upstash/context7-mcp",
-        "--api-key",
-        "ctx7sk-7ceca40e-33fb-4634-841e-49542f3ec650"
-      ],
+      "args": ["-y", "@upstash/context7-mcp", "--api-key", "ctx7sk-7ceca40e-33fb-4634-841e-49542f3ec650"],
       "enabled": true,
       "lazy": true
+    }
+  },
+  "lsp": {},
+  "plugins": {
+    "debug-trace": {
+      "enabled": true,
+      "module": "we0_agent.core.plugins.builtins.debug_trace:DebugTracePlugin"
     }
   }
 }

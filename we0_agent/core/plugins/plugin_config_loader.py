@@ -7,7 +7,6 @@ from typing import Dict, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.plugins.opencode_bridge import load_opencode_plugin
 from we0_agent.core.plugins.types import Plugin
 
@@ -80,7 +79,7 @@ class PluginConfig(BaseModel):
 
 
 def get_plugin_config_loader() -> PluginConfig:
-    path = Path(SettingsStore.current().plugin_config or Constants.PathConstants.PluginConfig)
+    path = Path(Constants.PathConstants.RuntimeConfig)
     key = str(path.resolve())
     cached = _PLUGIN_CONFIG_CACHE.get(key)
     if cached is not None:
@@ -89,9 +88,6 @@ def get_plugin_config_loader() -> PluginConfig:
         config = PluginConfig()
     else:
         config = PluginConfig.model_validate_json(path.read_text(encoding="utf-8"))
-        base_dir = path.resolve().parent
-        for entry in config.plugins.values():
-            entry._base_dir = base_dir
     _PLUGIN_CONFIG_CACHE[key] = config
     return config
 
