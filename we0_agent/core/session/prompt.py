@@ -398,6 +398,38 @@ async def _select_tools_for_turn(
     return resolved
 
 
+def _is_completed_assistant_reply(message: AssistantMessage | None) -> bool:
+    return bool(
+        message
+        and message.finish
+        and message.finish not in ("tool-calls", "unknown")
+    )
+
+
+def _queue_prompt_suggestion_if_enabled(
+        session_id: str,
+        *,
+        last_user_id: str,
+        msgs: list[MessageWithParts],
+) -> None:
+    if not init_prompt_suggestion_enabled():
+        return
+    suggestion_abort = begin_prompt_suggestion_request(
+        session_id,
+        prompt_id=last_user_id,
+    )
+    if suggestion_abort is None:
+        return
+    asyncio.create_task(
+        trigger_prompt_suggestion(
+            session_id,
+            msgs,
+            abort=suggestion_abort,
+            prompt_id=last_user_id,
+        )
+    )
+
+
 class SessionPrompt:
     @staticmethod
     def is_active(session_id: str) -> bool:
@@ -582,25 +614,14 @@ class SessionPrompt:
 
                     # --- 3. Check if should exit ---
                     if (
-                            last_assistant
-                            and last_assistant.finish
-                            and last_assistant.finish not in ("tool-calls", "unknown")
+                            _is_completed_assistant_reply(last_assistant)
                             and last_user_idx < last_assistant_idx
                     ):
-                        if init_prompt_suggestion_enabled():
-                            suggestion_abort = begin_prompt_suggestion_request(
-                                session_id,
-                                prompt_id=last_user.id,
-                            )
-                            if suggestion_abort is not None:
-                                asyncio.create_task(
-                                    trigger_prompt_suggestion(
-                                        session_id,
-                                        msgs,
-                                        abort=suggestion_abort,
-                                        prompt_id=last_user.id,
-                                    )
-                                )
+                        _queue_prompt_suggestion_if_enabled(
+                            session_id,
+                            last_user_id=last_user.id,
+                            msgs=msgs,
+                        )
                         logger.info(f"exiting loop session_id={session_id}")
                         break
 
@@ -1034,6 +1055,20 @@ class SessionPrompt:
                             model=last_user.model,
                             auto=True,
                         )
+
+                    if (
+                            result == "continue"
+                            and not processor.tool_calls
+                            and _is_completed_assistant_reply(processor.message)
+                    ):
+                        final_msgs = filter_compacted(await Session.stream_messages(session_id))
+                        _queue_prompt_suggestion_if_enabled(
+                            session_id,
+                            last_user_id=last_user.id,
+                            msgs=final_msgs,
+                        )
+                        logger.info(f"exiting loop session_id={session_id}")
+                        break
 
                     continue  # result == "continue" → next iteration
 
