@@ -1,6 +1,7 @@
 """Session compaction for context management."""
 from __future__ import annotations
 
+import copy
 import json
 from typing import TYPE_CHECKING, Any, List, Optional
 
@@ -11,6 +12,13 @@ from we0_agent.common.domain.entities.bus_message import SessionCompactedPayload
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import (
+    ExperimentalChatMessagesTransformHookInput,
+    ExperimentalChatMessagesTransformHookOutput,
+    ExperimentalSessionCompactingHookInput,
+    ExperimentalSessionCompactingHookOutput,
+)
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import StreamInput
@@ -249,9 +257,28 @@ class SessionCompaction:
             abort=abort,
         )
 
-        model_messages = messages_to_model(messages, include_tool_references=False)
+        compacting = await PluginManager.trigger(
+            "experimental.session.compacting",
+            ExperimentalSessionCompactingHookInput(sessionID=session_id),
+            ExperimentalSessionCompactingHookOutput(context=[], prompt=None),
+        )
+        prompt_text = compacting.prompt or _build_compaction_prompt(prompt)
+        if compacting.prompt is None and compacting.context:
+            prompt_text = "\n\n".join([prompt_text, *compacting.context])
+
+        transformed_history = await PluginManager.trigger(
+            "experimental.chat.messages.transform",
+            ExperimentalChatMessagesTransformHookInput(),
+            ExperimentalChatMessagesTransformHookOutput(
+                messages=copy.deepcopy(messages),
+            ),
+        )
+        model_messages = messages_to_model(
+            transformed_history.messages,
+            include_tool_references=False,
+        )
         model_messages = model_messages + [
-            {"role": "user", "content": [{"type": "text", "text": _build_compaction_prompt(prompt)}]},
+            {"role": "user", "content": [{"type": "text", "text": prompt_text}]},
         ]
 
         stream_input = StreamInput(

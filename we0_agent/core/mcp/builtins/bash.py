@@ -30,6 +30,8 @@ from we0_agent.core.mcp.builtins.utils.user_profile_guard import (
 )
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.arity import prefix as bash_arity_prefix
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import ShellEnvHookInput, ShellEnvHookOutput
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.storage.file_memory_storage import FileMemoryStorage
 from we0_agent.core.storage.reflection_storage import ReflectionStorage
@@ -381,6 +383,20 @@ async def bash(
     )
     await ctx.tool_metadata(title=cmd_first_line or description, metadata=live_metadata)
 
+    shell_env = await PluginManager.trigger(
+        "shell.env",
+        ShellEnvHookInput(
+            cwd=_resolve_cwd(cwd),
+            sessionID=ctx.tool_session_id,
+            callID=ctx.tool_call_id,
+        ),
+        ShellEnvHookOutput(env={}),
+    )
+    merged_env = {
+        **os.environ.copy(),
+        **shell_env.env,
+    }
+
     # 后台运行模式
     if run_in_background:
 
@@ -407,6 +423,7 @@ async def bash(
         result = await shell_manager.create_shell(
             command=command,
             cwd=_resolve_cwd(cwd),
+            env=merged_env,
             description=description,
             on_complete=_on_shell_complete,
         )
@@ -426,7 +443,7 @@ async def bash(
     proc = await asyncio.create_subprocess_shell(
         command,
         cwd=_resolve_cwd(cwd),
-        env=os.environ.copy(),
+        env=merged_env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         stdin=asyncio.subprocess.PIPE,

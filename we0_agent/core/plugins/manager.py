@@ -1,40 +1,43 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
-from typing import Any, Dict, List, Literal, overload
+from collections.abc import Mapping
+from typing import Any, Callable, Dict, List
 
 from pydantic import BaseModel, ConfigDict
 
+from we0_agent.core.bus.bus import Bus, BusMessage
 from we0_agent.core.plugins.plugin_config_loader import (
     clear_plugin_config_loader_cache,
     get_plugin_config_loader,
 )
 from we0_agent.core.plugins.types import (
+    EventHookInput,
     HookName,
-    LLMHeadersHookInput,
-    LLMHeadersHookOutput,
-    LLMParamsHookInput,
-    LLMParamsHookOutput,
-    LLMResponseHookInput,
-    LLMResponseHookOutput,
     Plugin,
     PluginInstance,
     PluginContext,
     SUPPORTED_HOOK_NAMES,
-    SupportsLLMHeadersHook,
-    SupportsLLMParamsHook,
-    SupportsLLMResponseHook,
-    SupportsToolExecuteAfterHook,
-    SupportsToolExecuteBeforeHook,
-    ToolExecuteAfterHookInput,
-    ToolExecuteAfterHookOutput,
-    ToolExecuteBeforeHookInput,
-    ToolExecuteBeforeHookOutput,
 )
 from we0_agent.core.project.instance import Instance
 
 _DEFAULT_SCOPE_KEY = "default"
+_HOOK_METHOD_NAMES: dict[str, str] = {
+    "chat.message": "chat_message",
+    "chat.params": "chat_params",
+    "chat.headers": "chat_headers",
+    "command.execute.before": "command_execute_before",
+    "tool.execute.before": "tool_execute_before",
+    "tool.execute.after": "tool_execute_after",
+    "shell.env": "shell_env",
+    "tool.definition": "tool_definition",
+    "experimental.chat.messages.transform": "experimental_chat_messages_transform",
+    "experimental.chat.system.transform": "experimental_chat_system_transform",
+    "experimental.session.compacting": "experimental_session_compacting",
+    "experimental.text.complete": "experimental_text_complete",
+}
 
 
 class RegisteredPlugin(BaseModel):
@@ -49,6 +52,7 @@ class PluginManager:
     _plugins_by_scope: Dict[str, List[PluginInstance]] = {}
     _lock: asyncio.Lock = asyncio.Lock()
     _config_loaded: bool = False
+    _bus_unsubscribe: Callable[[], None] | None = None
 
     @staticmethod
     def register(plugin: Plugin, *, name: str) -> None:
@@ -58,6 +62,10 @@ class PluginManager:
 
     @staticmethod
     def reset() -> None:
+        if PluginManager._bus_unsubscribe is not None:
+            PluginManager._bus_unsubscribe()
+            PluginManager._bus_unsubscribe = None
+        PluginManager._close_cached_plugins()
         PluginManager._definitions.clear()
         PluginManager._plugins_by_scope.clear()
         PluginManager._config_loaded = False
@@ -66,78 +74,15 @@ class PluginManager:
     @staticmethod
     async def init() -> None:
         PluginManager._ensure_config_loaded()
+        PluginManager._ensure_bus_subscription()
         await PluginManager._plugins_for_scope()
-
-    @staticmethod
-    @overload
-    async def trigger(
-            name: Literal["llm.params"],
-            _input: LLMParamsHookInput,
-            output: LLMParamsHookOutput,
-    ) -> LLMParamsHookOutput:
-        ...
-
-    @staticmethod
-    @overload
-    async def trigger(
-            name: Literal["llm.headers"],
-            _input: LLMHeadersHookInput,
-            output: LLMHeadersHookOutput,
-    ) -> LLMHeadersHookOutput:
-        ...
-
-    @staticmethod
-    @overload
-    async def trigger(
-            name: Literal["llm.response"],
-            _input: LLMResponseHookInput,
-            output: LLMResponseHookOutput,
-    ) -> LLMResponseHookOutput:
-        ...
-
-    @staticmethod
-    @overload
-    async def trigger(
-            name: Literal["tool.execute.before"],
-            _input: ToolExecuteBeforeHookInput,
-            output: ToolExecuteBeforeHookOutput,
-    ) -> ToolExecuteBeforeHookOutput:
-        ...
-
-    @staticmethod
-    @overload
-    async def trigger(
-            name: Literal["tool.execute.after"],
-            _input: ToolExecuteAfterHookInput,
-            output: ToolExecuteAfterHookOutput,
-    ) -> ToolExecuteAfterHookOutput:
-        ...
 
     @staticmethod
     async def trigger(name: HookName, _input: Any, output: Any) -> Any:
         PluginManager._ensure_config_loaded()
         plugins = await PluginManager._plugins_for_scope()
-        match name:
-            case "llm.params":
-                for plugin in plugins:
-                    if isinstance(plugin, SupportsLLMParamsHook):
-                        await PluginManager._run_hook(plugin.llm_params(_input, output))
-            case "llm.headers":
-                for plugin in plugins:
-                    if isinstance(plugin, SupportsLLMHeadersHook):
-                        await PluginManager._run_hook(plugin.llm_headers(_input, output))
-            case "llm.response":
-                for plugin in plugins:
-                    if isinstance(plugin, SupportsLLMResponseHook):
-                        await PluginManager._run_hook(plugin.llm_response(_input, output))
-            case "tool.execute.before":
-                for plugin in plugins:
-                    if isinstance(plugin, SupportsToolExecuteBeforeHook):
-                        await PluginManager._run_hook(plugin.tool_execute_before(_input, output))
-            case "tool.execute.after":
-                for plugin in plugins:
-                    if isinstance(plugin, SupportsToolExecuteAfterHook):
-                        await PluginManager._run_hook(plugin.tool_execute_after(_input, output))
+        for plugin in plugins:
+            await PluginManager._invoke_hook(plugin, name, _input, output)
         return output
 
     @staticmethod
@@ -152,6 +97,15 @@ class PluginManager:
         for name, entry in config.get_enabled_plugins().items():
             PluginManager.register(entry.load(), name=name)
         PluginManager._config_loaded = True
+
+    @staticmethod
+    def _ensure_bus_subscription() -> None:
+        if PluginManager._bus_unsubscribe is not None:
+            return
+        try:
+            PluginManager._bus_unsubscribe = Bus.subscribe_all(PluginManager._dispatch_bus_event)
+        except LookupError:
+            PluginManager._bus_unsubscribe = None
 
     @staticmethod
     def _current_scope_key() -> str:
@@ -177,6 +131,41 @@ class PluginManager:
             await result
 
     @staticmethod
+    async def _invoke_hook(plugin: PluginInstance, name: HookName, _input: Any, output: Any) -> None:
+        if isinstance(plugin, Mapping):
+            mapped = plugin.get(name)
+            if callable(mapped):
+                await PluginManager._run_hook(mapped(_input, output))
+            return
+
+        method_name = _HOOK_METHOD_NAMES.get(name)
+        if method_name is None:
+            return
+        method = getattr(plugin, method_name, None)
+        if callable(method):
+            await PluginManager._run_hook(method(_input, output))
+
+    @staticmethod
+    async def _dispatch_bus_event(message: BusMessage[Any]) -> None:
+        PluginManager._ensure_config_loaded()
+        event_payload = PluginManager._serialize_bus_event(message)
+        plugins = await PluginManager._plugins_for_scope()
+        for plugin in plugins:
+            await PluginManager._invoke_event_hook(plugin, event_payload)
+
+    @staticmethod
+    async def _invoke_event_hook(plugin: PluginInstance, event_payload: dict[str, Any]) -> None:
+        if isinstance(plugin, Mapping):
+            generic = plugin.get("event")
+            if callable(generic):
+                await PluginManager._run_hook(generic(EventHookInput(event=copy.deepcopy(event_payload))))
+            return
+
+        event_method = getattr(plugin, "event", None)
+        if callable(event_method):
+            await PluginManager._run_hook(event_method(EventHookInput(event=copy.deepcopy(event_payload))))
+
+    @staticmethod
     async def _plugins_for_scope() -> List[PluginInstance]:
         scope_key = PluginManager._current_scope_key()
         cached = PluginManager._plugins_by_scope.get(scope_key)
@@ -200,13 +189,93 @@ class PluginManager:
 
     @staticmethod
     def _validate_plugin(name: str, plugin: object) -> PluginInstance:
-        if (
-                isinstance(plugin, SupportsLLMParamsHook)
-                or isinstance(plugin, SupportsLLMHeadersHook)
-                or isinstance(plugin, SupportsLLMResponseHook)
-                or isinstance(plugin, SupportsToolExecuteBeforeHook)
-                or isinstance(plugin, SupportsToolExecuteAfterHook)
-        ):
-            return plugin
+        if isinstance(plugin, Mapping):
+            if len(plugin) == 0:
+                return plugin
+            for hook_name in SUPPORTED_HOOK_NAMES:
+                if callable(plugin.get(hook_name)):
+                    return plugin
+            if callable(plugin.get("event")):
+                return plugin
+        else:
+            for method_name in _HOOK_METHOD_NAMES.values():
+                if callable(getattr(plugin, method_name, None)):
+                    return plugin
+            if callable(getattr(plugin, "event", None)):
+                return plugin
         supported = ", ".join(sorted(SUPPORTED_HOOK_NAMES))
-        raise ValueError(f"Plugin {name} must implement at least one supported hook: {supported}")
+        raise ValueError(f"Plugin {name} must implement at least one supported hook: {supported}, event")
+
+    @staticmethod
+    def _close_cached_plugins() -> None:
+        for plugins in PluginManager._plugins_by_scope.values():
+            for plugin in plugins:
+                PluginManager._close_plugin(plugin)
+
+    @staticmethod
+    def _close_plugin(plugin: PluginInstance) -> None:
+        close = getattr(plugin, "close", None)
+        if callable(close):
+            result = close()
+            if not inspect.isawaitable(result):
+                return
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(result)
+                return
+            loop.create_task(result)
+            return
+
+        close_nowait = getattr(plugin, "close_nowait", None)
+        if callable(close_nowait):
+            close_nowait()
+
+    @staticmethod
+    def _serialize_bus_event(message: BusMessage[Any]) -> dict[str, Any]:
+        return {
+            "type": message.type,
+            "properties": PluginManager._camelize_keys(PluginManager._dump_jsonable(message.payload)),
+        }
+
+    @staticmethod
+    def _dump_jsonable(value: Any) -> Any:
+        if hasattr(value, "model_dump"):
+            return value.model_dump(mode="json")
+        return value
+
+    @staticmethod
+    def _camelize_keys(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                PluginManager._camelize_key(str(key)): PluginManager._camelize_keys(val)
+                for key, val in value.items()
+            }
+        if isinstance(value, list):
+            return [PluginManager._camelize_keys(item) for item in value]
+        return value
+
+    @staticmethod
+    def _camelize_key(key: str) -> str:
+        if "_" not in key:
+            return key
+        parts = [part for part in key.split("_") if part]
+        if not parts:
+            return key
+
+        def _segment(part: str, *, first: bool) -> str:
+            lowered = part.lower()
+            if lowered == "id":
+                return "id" if first else "ID"
+            if lowered == "ids":
+                return "ids" if first else "IDs"
+            if lowered == "url":
+                return "url" if first else "URL"
+            if lowered == "urls":
+                return "urls" if first else "URLs"
+            if first:
+                return lowered
+            return lowered[:1].upper() + lowered[1:]
+
+        return "".join(_segment(part, first=index == 0) for index, part in enumerate(parts))

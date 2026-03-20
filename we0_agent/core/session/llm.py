@@ -70,10 +70,15 @@ from we0_agent.common.domain.entities.model_card import ModelCard
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import (
-    LLMHeadersHookInput,
-    LLMHeadersHookOutput,
-    LLMParamsHookInput,
-    LLMParamsHookOutput,
+    ChatHeadersHookInput,
+    ChatHeadersHookOutput,
+    ChatParamsHookInput,
+    ChatParamsHookOutput,
+    ExperimentalChatSystemTransformHookInput,
+    ExperimentalChatSystemTransformHookOutput,
+    ProviderContext,
+    RuntimeModelRef,
+    RuntimeUserMessage,
 )
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.provider.transform import message as transform_message
@@ -116,6 +121,7 @@ class LLMInput(BaseModel):
     temperature: Optional[float] = None
     top_p: Optional[float] = None
     max_tokens: Optional[int] = None
+    user_message: Optional[Any] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -416,22 +422,13 @@ class PreparedLLMCall(BaseModel):
 async def _prepare_call(
         llm_input: Union[StreamInput, CompletionInput],
 ) -> PreparedLLMCall:
-    system_msgs: List[Dict[str, Any]] = [
-        {"role": "system", "content": s}
-        for s in (llm_input.system or [])
-    ]
-    all_messages = system_msgs + llm_input.messages
-    all_messages = transform_message(
-        all_messages,
-        llm_input.provider_id,
-        llm_input.model_id,
-        getattr(llm_input, "cache_strategy", "default"),
-    )
-
     model_card = model_card_manager.find_model(llm_input.model_id, llm_input.provider_id)
     llm_params = resolve_llm_params(model_card)
 
+    session_id = getattr(llm_input, "session_id", "completion")
+    agent = getattr(llm_input, "agent", None)
     provider_family: Optional[str] = None
+    provider = None
     extra_headers: Dict[str, str] = dict(getattr(llm_input, "extra_headers", None) or {})
     try:
         provider = model_card_manager.get_active_provider(llm_input.provider_id)
@@ -450,45 +447,69 @@ async def _prepare_call(
     except Exception as e:
         logger.error(f"{type(e).__name__}: {e}")
 
-    session_id = getattr(llm_input, "session_id", "completion")
-    agent = getattr(llm_input, "agent", None)
+    runtime_model = RuntimeModelRef.from_model_card(
+        provider_id=llm_input.provider_id,
+        model_id=llm_input.model_id,
+        model_card=model_card,
+        provider_family=provider_family,
+    )
+    runtime_message = RuntimeUserMessage.from_user_message(
+        getattr(llm_input, "user_message", None),
+        session_id=session_id,
+        agent=agent,
+        provider_id=llm_input.provider_id,
+        model_id=llm_input.model_id,
+    )
+    runtime_provider = ProviderContext.from_provider_card(provider)
 
-    llm_request = await PluginManager.trigger(
-        "llm.params",
-        LLMParamsHookInput(
-            session_id=session_id,
-            provider_id=llm_input.provider_id,
-            provider_family=provider_family,
-            model_id=llm_input.model_id,
-            agent=agent,
-            stream=llm_input,
-            messages=all_messages,
+    transformed_system = await PluginManager.trigger(
+        "experimental.chat.system.transform",
+        ExperimentalChatSystemTransformHookInput(
+            sessionID=session_id,
+            model=runtime_model,
         ),
-        LLMParamsHookOutput(
+        ExperimentalChatSystemTransformHookOutput(system=list(llm_input.system or [])),
+    )
+
+    system_msgs: List[Dict[str, Any]] = [
+        {"role": "system", "content": s}
+        for s in transformed_system.system
+    ]
+    all_messages = system_msgs + llm_input.messages
+    all_messages = transform_message(
+        all_messages,
+        llm_input.provider_id,
+        llm_input.model_id,
+        getattr(llm_input, "cache_strategy", "default"),
+    )
+
+    chat_params = await PluginManager.trigger(
+        "chat.params",
+        ChatParamsHookInput(
+            sessionID=session_id,
+            agent=agent,
+            model=runtime_model,
+            provider=runtime_provider,
+            message=runtime_message,
+        ),
+        ChatParamsHookOutput(
             temperature=llm_input.temperature,
-            top_p=llm_input.top_p,
-            max_tokens=llm_input.max_tokens,
-            tools=copy.deepcopy(getattr(llm_input, "tools", None)),
-            tool_choice=getattr(llm_input, "tool_choice", None),
-            reasoning_effort=getattr(llm_input, "reasoning_effort", None),
-            verbosity=getattr(llm_input, "verbosity", None),
-            thinking=copy.deepcopy(getattr(llm_input, "thinking", None)),
-            extra_body=copy.deepcopy(getattr(llm_input, "extra_body", None) or {}),
+            topP=llm_input.top_p,
+            topK=None,
+            options=copy.deepcopy(getattr(llm_input, "extra_body", None) or {}),
         ),
     )
 
-    llm_headers = await PluginManager.trigger(
-        "llm.headers",
-        LLMHeadersHookInput(
-            session_id=session_id,
-            provider_id=llm_input.provider_id,
-            provider_family=provider_family,
-            model_id=llm_input.model_id,
+    chat_headers = await PluginManager.trigger(
+        "chat.headers",
+        ChatHeadersHookInput(
+            sessionID=session_id,
             agent=agent,
-            stream=llm_input,
-            messages=all_messages,
+            model=runtime_model,
+            provider=runtime_provider,
+            message=runtime_message,
         ),
-        LLMHeadersHookOutput(headers=extra_headers),
+        ChatHeadersHookOutput(headers=dict(extra_headers)),
     )
 
     return PreparedLLMCall(
@@ -496,16 +517,16 @@ async def _prepare_call(
         api_key=llm_params.api_key,
         base_url=llm_params.base_url,
         messages=all_messages,
-        temperature=llm_request.temperature,
-        top_p=llm_request.top_p,
-        max_tokens=llm_request.max_tokens,
-        tools=llm_request.tools,
-        tool_choice=llm_request.tool_choice,
-        reasoning_effort=llm_request.reasoning_effort,
-        verbosity=llm_request.verbosity,
-        thinking=llm_request.thinking,
-        extra_headers=llm_headers.headers,
-        extra_body=llm_request.extra_body,
+        temperature=chat_params.temperature,
+        top_p=chat_params.topP,
+        max_tokens=llm_input.max_tokens,
+        tools=copy.deepcopy(getattr(llm_input, "tools", None)),
+        tool_choice=getattr(llm_input, "tool_choice", None),
+        reasoning_effort=getattr(llm_input, "reasoning_effort", None),
+        verbosity=getattr(llm_input, "verbosity", None),
+        thinking=copy.deepcopy(getattr(llm_input, "thinking", None)),
+        extra_headers=chat_headers.headers,
+        extra_body=copy.deepcopy(chat_params.options),
     )
 
 

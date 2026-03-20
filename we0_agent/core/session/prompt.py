@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import re
 from datetime import datetime, timezone
@@ -21,6 +22,11 @@ from we0_agent.core.memory.extraction import (
     MemoryExtraction,
 )
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import (
+    ExperimentalChatMessagesTransformHookInput,
+    ExperimentalChatMessagesTransformHookOutput,
+)
 from we0_agent.core.session.compaction import SessionCompaction
 from we0_agent.core.session.context_builder import ContextBuilder
 from we0_agent.core.session.context_builders.base import SelectionCandidate
@@ -760,7 +766,14 @@ class SessionPrompt:
                         )
 
                     # Build message history
-                    model_messages = messages_to_model(msgs)
+                    transformed_history = await PluginManager.trigger(
+                        "experimental.chat.messages.transform",
+                        ExperimentalChatMessagesTransformHookInput(),
+                        ExperimentalChatMessagesTransformHookOutput(
+                            messages=copy.deepcopy(msgs),
+                        ),
+                    )
+                    model_messages = messages_to_model(transformed_history.messages)
                     seen_user_ids: set[str] = {
                         m.info.id for m in msgs if isinstance(m.info, UserMessage)
                     }
@@ -784,6 +797,7 @@ class SessionPrompt:
                         session_id=session_id,
                         abort=abort,
                         agent=last_user.agent,
+                        user_message=last_user,
                         tools=resolved.litellm_tools if not is_last_step else None,  # Disable tools on last step
                         temperature=agent.temperature if agent else None,
                         top_p=agent.top_p if agent else None,
@@ -1004,6 +1018,7 @@ class SessionPrompt:
                             session_id=session_id,
                             abort=abort,
                             agent=last_user.agent,
+                            user_message=last_user,
                             tools=resolved.litellm_tools,
                             **resolve_stream_reasoning_options(agent=agent, provider_id=provider_id),
                         )

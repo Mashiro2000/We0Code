@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import copy
 import json
 import os
 import re
@@ -17,6 +18,8 @@ from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.notification import notification_manager
 from we0_agent.core.file.time import FileTime
+from we0_agent.core.plugins.manager import PluginManager
+from we0_agent.core.plugins.types import ChatMessageHookInput, ChatMessageHookOutput, RuntimeUserMessage
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import StreamInput, stream as llm_stream
@@ -893,6 +896,23 @@ async def create_user_message(_input: PromptInput) -> MessageWithParts:
             parts.extend(await expand_file_part(assigned))
         else:
             parts.append(assigned)
+
+    hooked_message = await PluginManager.trigger(
+        "chat.message",
+        ChatMessageHookInput(
+            sessionID=_input.session_id,
+            agent=agent_name,
+            model=RuntimeUserMessage.from_user_message(info).model,
+            messageID=_input.message_id,
+            variant=_input.variant,
+        ),
+        ChatMessageHookOutput(
+            message=RuntimeUserMessage.from_user_message(info),
+            parts=copy.deepcopy(parts),
+        ),
+    )
+    info = hooked_message.message.to_user_message(info)
+    parts = hooked_message.parts
 
     # Write to database
     await Session.update_message(info)

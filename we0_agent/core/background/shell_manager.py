@@ -61,6 +61,7 @@ class BackgroundShell(BaseModel):
     cwd: str
     output_file: str
     description: Optional[str] = None
+    env: Dict[str, str] = Field(default_factory=dict)
     status: Literal["running", "completed", "failed", "killed"] = "running"
     start_time: float = Field(default_factory=time.time)
     end_time: Optional[float] = None
@@ -117,6 +118,7 @@ class ShellManager:
             self,
             command: str,
             cwd: str,
+            env: Optional[Dict[str, str]] = None,
             description: Optional[str] = None,
             on_complete: Optional[Callable[["BackgroundShell"], Awaitable[None]]] = None,
     ) -> CreateShellResult:
@@ -146,6 +148,7 @@ class ShellManager:
                 command=command,
                 cwd=cwd or SettingsStore.current().workdir,
                 output_file=output_file,
+                env=dict(env or {}),
                 description=description,
             )
             self._shells[shell_id] = shell
@@ -201,6 +204,7 @@ class ShellManager:
                 shell.process = await asyncio.create_subprocess_shell(
                     shell.command,
                     cwd=shell.cwd,
+                    env=shell.env or None,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,  # 合并 stderr 到 stdout
                     shell=True

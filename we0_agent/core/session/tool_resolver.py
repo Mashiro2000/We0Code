@@ -23,6 +23,8 @@ from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.mcp.mcp_manager import MCPServerManager
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import (
+    ToolDefinitionHookInput,
+    ToolDefinitionHookOutput,
     ToolExecuteAfterHookInput,
     ToolExecuteAfterHookOutput,
     ToolExecuteBeforeHookInput,
@@ -147,6 +149,9 @@ class ToolResolver:
     @staticmethod
     def build_tool_schema(
             tool: Any,
+            *,
+            description: str,
+            parameters: Any,
             agent_tool_description: str,
             supports_defer: bool,
             lazy_names: set[str],
@@ -156,12 +161,12 @@ class ToolResolver:
             "type": "function",
             "function": {
                 "name": tool.name,
-                "description": (
+                "description": description or (
                     agent_tool_description
                     if tool.name == Constants.ToolNames.AGENT
                     else tool.description
                 ),
-                "parameters": tool.parameters,
+                "parameters": parameters,
             },
         }
         if (
@@ -223,24 +228,43 @@ class ToolResolver:
             else frozenset()
         )
 
-        litellm_tools: Optional[List[Dict[str, Any]]] = [
-                                                            ToolResolver.build_tool_schema(
-                                                                t, agent_tool_description,
-                                                                supports_defer, lazy_names
-                                                            )
-                                                            for t in tool_map.values()
-                                                            # supports_defer 时：deferred 工具只有已激活才进请求体；非 deferred 工具始终包含。
-                                                            # ToolSearch 始终视为非 deferred，避免误配置 lazy 后被过滤掉。
-                                                            # 非 supports_defer 时：TOOL_SEARCH 本身无意义，过滤掉
-                                                            if (
-                    supports_defer and (
+        litellm_tools: Optional[List[Dict[str, Any]]] = []
+        for t in tool_map.values():
+            if not (
+                supports_defer and (
                     t.name == Constants.ToolNames.TOOL_SEARCH
                     or t.name not in lazy_names
                     or t.name in activated_names
+                )
+                or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
+            ):
+                continue
+
+            base_description = (
+                agent_tool_description
+                if t.name == Constants.ToolNames.AGENT
+                else t.description
             )
-                    or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
+            tool_definition = await PluginManager.trigger(
+                "tool.definition",
+                ToolDefinitionHookInput(toolID=t.name),
+                ToolDefinitionHookOutput(
+                    description=base_description,
+                    parameters=copy.deepcopy(t.parameters),
+                ),
             )
-                                                        ] or None
+            litellm_tools.append(
+                ToolResolver.build_tool_schema(
+                    t,
+                    description=tool_definition.description,
+                    parameters=tool_definition.parameters,
+                    agent_tool_description=agent_tool_description,
+                    supports_defer=supports_defer,
+                    lazy_names=lazy_names,
+                )
+            )
+
+        litellm_tools = litellm_tools or None
 
         def _make_metadata_cb(call_id: str, tool_input: dict):
             async def cb(title: Optional[str] = None, metadata: Optional[Any] = None):
@@ -295,10 +319,10 @@ class ToolResolver:
             before = await PluginManager.trigger(
                 "tool.execute.before",
                 ToolExecuteBeforeHookInput(
-                    session_id=session_id,
-                    message_id=message_id,
-                    call_id=call_id,
-                    tool_name=tool_name,
+                    sessionID=session_id,
+                    messageID=message_id,
+                    callID=call_id,
+                    tool=tool_name,
                     agent=agent_name,
                 ),
                 ToolExecuteBeforeHookOutput(args=copy.deepcopy(tool_input)),
@@ -347,10 +371,10 @@ class ToolResolver:
                 after = await PluginManager.trigger(
                     "tool.execute.after",
                     ToolExecuteAfterHookInput(
-                        session_id=session_id,
-                        message_id=message_id,
-                        call_id=call_id,
-                        tool_name=tool_name,
+                        sessionID=session_id,
+                        messageID=message_id,
+                        callID=call_id,
+                        tool=tool_name,
                         agent=agent_name,
                         args=copy.deepcopy(tool_input),
                     ),
@@ -426,10 +450,10 @@ class ToolResolver:
                 after = await PluginManager.trigger(
                     "tool.execute.after",
                     ToolExecuteAfterHookInput(
-                        session_id=session_id,
-                        message_id=message_id,
-                        call_id=call_id,
-                        tool_name=tool_name,
+                        sessionID=session_id,
+                        messageID=message_id,
+                        callID=call_id,
+                        tool=tool_name,
                         agent=agent_name,
                         args=copy.deepcopy(tool_input),
                     ),
