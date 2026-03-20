@@ -16,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 WE0CLAW_DIR = Path.home() / ".we0claw"
 CONFIG_PATH = WE0CLAW_DIR / "config.json"
-MODELS_CACHE_PATH = WE0CLAW_DIR / "provider-models-cache.json"
 CAPABILITIES_CACHE_PATH = WE0CLAW_DIR / "model-capabilities-cache.json"
 
 _capabilities_cache: dict[str, Any] | None = None
@@ -56,13 +55,22 @@ def _get_capabilities_cache() -> dict[str, Any]:
     return _capabilities_cache
 
 
+def invalidate_capabilities_cache() -> None:
+    global _capabilities_cache
+    _capabilities_cache = None
+
+
 def _lookup_capabilities(model_id: str, provider_key: str) -> dict[str, Any] | None:
     """Look up model info from model-capabilities-cache.json.
 
-    Tries keys: provider/model, then bare model.
+    Tries keys in order: provider:model, bare model, provider/model.
     """
     cache = _get_capabilities_cache()
-    return cache.get(f"{provider_key}/{model_id}") or cache.get(model_id)
+    return (
+        cache.get(f"{provider_key}:{model_id}")
+        or cache.get(model_id)
+        or cache.get(f"{provider_key}/{model_id}")
+    )
 
 
 def _build_model_card(
@@ -107,16 +115,6 @@ def _build_model_card(
     )
 
 
-def _load_cached_model_ids(provider_key: str) -> list[str]:
-    cache = _read_json(MODELS_CACHE_PATH)
-    if not cache or provider_key not in cache:
-        return []
-    entries = cache[provider_key]
-    if isinstance(entries, list):
-        return [e["id"] if isinstance(e, dict) else str(e) for e in entries]
-    return []
-
-
 def _read_config() -> dict[str, Any] | None:
     return _read_json(CONFIG_PATH)
 
@@ -145,8 +143,6 @@ def load_shared_config() -> dict[str, ProviderCard] | None:
         family = _resolve_family(key, api_format)
 
         model_ids: list[str] = entry.get("models") or []
-        if not model_ids:
-            model_ids = _load_cached_model_ids(key)
 
         model_options = entry.get("modelOptions")
         models = [

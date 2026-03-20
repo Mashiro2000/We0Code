@@ -212,6 +212,15 @@ class ModelCardManager(BaseModel):
         logger.info("reloaded %d providers from shared config", len(shared))
         return True
 
+    async def fetch_and_reload(self) -> bool:
+        """Ensure models.dev cache is fresh, then reload shared config."""
+        from we0_agent.core.provider.model_fetcher import ensure_capabilities_cache
+        from we0_agent.core.provider.shared_config import invalidate_capabilities_cache
+
+        await ensure_capabilities_cache()
+        invalidate_capabilities_cache()
+        return self.reload_from_shared_config()
+
     @property
     def default_provider(self) -> str:
         return self._default_ref().provider_id

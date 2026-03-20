@@ -406,7 +406,19 @@ class ACPServer(acp.Agent):
         )
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if method == "ext/reloadProviders":
+            return await self._reload_providers()
         raise RequestError.method_not_found(method)
+
+    async def _reload_providers(self) -> dict[str, Any]:
+        from we0_agent.core.provider.model_provider import model_card_manager
+        from we0_agent.core.provider.shared_config import invalidate_capabilities_cache
+
+        invalidate_capabilities_cache()
+        ok = model_card_manager.reload_from_shared_config()
+        provider_ids = list(model_card_manager.providers.keys())
+        logger.info("ext/reloadProviders: %d providers loaded", len(provider_ids))
+        return {"ok": ok, "providers": provider_ids}
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
         return None
@@ -1074,6 +1086,9 @@ def _log_stream_event(event: StreamEvent) -> None:
 
 
 async def run_server(*, response_delay_seconds: float = 0.05) -> None:
+    from we0_agent.core.provider.model_fetcher import ensure_capabilities_cache
+
+    await ensure_capabilities_cache()
     await acp.run_agent(
         ACPServer(response_delay_seconds=response_delay_seconds),
         use_unstable_protocol=True,
