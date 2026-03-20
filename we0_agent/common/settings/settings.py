@@ -90,9 +90,10 @@ class SettingsStore:
             model_id: str,
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
+        from we0_agent.common.settings.models import ModelRef
+
         settings = cls.current(project_root)
-        settings.chat.default.provider_id = provider_id
-        settings.chat.default.model_id = model_id
+        settings.chat.default = ModelRef(provider=provider_id, model=model_id)
         cls.save(settings, project_root)
         return cls.current(project_root, refresh=True)
 
@@ -108,10 +109,10 @@ class SettingsStore:
         if key not in {"fast", "pro", "max"}:
             raise ValueError(f"unsupported model tier: {tier!r}")
 
+        from we0_agent.common.settings.models import ModelRef
+
         settings = cls.current(project_root)
-        ref = getattr(settings.chat.tiers, key)
-        ref.provider_id = provider_id
-        ref.model_id = model_id
+        setattr(settings.chat.tiers, key, ModelRef(provider=provider_id, model=model_id))
         cls.save(settings, project_root)
         return cls.current(project_root, refresh=True)
 
@@ -128,23 +129,68 @@ class SettingsStore:
 
     @classmethod
     def _load_project_settings(cls, settings_path: Path) -> ProjectSettings:
-        raw = cls._load_json_settings(settings_path)
+        raw = cls._load_merged_settings(settings_path)
         settings = ProjectSettings.model_validate(raw)
-        return settings.bind_paths(
+        settings = settings.bind_paths(
             project_root=settings_path.parent.parent,
             settings_path=settings_path,
         )
+        cls._apply_shared_chat_settings(settings)
+        return settings
 
     @staticmethod
-    def _load_json_settings(settings_path: Path) -> dict[str, Any]:
-        if not settings_path.exists():
-            return {}
-        source = JsonConfigSettingsSource(
-            ProjectSettings,
-            json_file=settings_path,
-            json_file_encoding="utf-8",
-        )
-        return dict(source())
+    def _load_shared_settings() -> dict[str, Any] | None:
+        try:
+            from we0_agent.core.provider.shared_config import CONFIG_PATH, _read_json
+
+            data = _read_json(CONFIG_PATH)
+            if data and isinstance(data.get("settings"), dict):
+                return data["settings"]
+        except Exception:
+            pass
+        return None
+
+    @classmethod
+    def _load_merged_settings(cls, settings_path: Path) -> dict[str, Any]:
+        local: dict[str, Any] = {}
+        if settings_path.exists():
+            source = JsonConfigSettingsSource(
+                ProjectSettings,
+                json_file=settings_path,
+                json_file_encoding="utf-8",
+            )
+            local = dict(source())
+
+        shared = cls._load_shared_settings()
+        if shared is not None:
+            for key, value in shared.items():
+                if isinstance(value, dict) and isinstance(local.get(key), dict):
+                    local[key] = {**local[key], **value}
+                else:
+                    local[key] = value
+
+        return local
+
+    @staticmethod
+    def _apply_shared_chat_settings(settings: ProjectSettings) -> None:
+        try:
+            from we0_agent.common.settings.models import ModelRef
+            from we0_agent.core.provider.shared_config import load_shared_chat_settings
+
+            shared = load_shared_chat_settings()
+            if shared is None:
+                return
+
+            settings.chat.default = ModelRef(**shared.default) if shared.default else None
+
+            for tier_name in ("fast", "pro", "max"):
+                raw = shared.tiers.get(tier_name)
+                setattr(settings.chat.tiers, tier_name, ModelRef(**raw) if raw else None)
+
+            settings.chat.reasoning.enabled = shared.reasoning_enabled
+            settings.chat.reasoning.budget_tokens = shared.reasoning_budget_tokens
+        except Exception:
+            pass
 
     @classmethod
     def _to_plain_data(cls, value: Any) -> Any:

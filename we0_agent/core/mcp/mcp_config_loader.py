@@ -8,7 +8,6 @@ from fastmcp.utilities.types import FastMCPBaseModel
 from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants, ToolAccess, ToolAccessSource
-from we0_agent.common.settings.settings import SettingsStore
 
 
 class ToolFilterConfig(BaseModel):
@@ -138,13 +137,13 @@ class EnhancedMCPConfig(MCPConfig):
 
 
 def get_mcp_config_loader() -> EnhancedMCPConfig:
-    path = Path(SettingsStore.current().mcp_server_config or Constants.PathConstants.McpConfig)
+    path = Path(Constants.PathConstants.RuntimeConfig)
     key = str(path.resolve())
     cached = _MCP_CONFIG_CACHE.get(key)
     if cached is not None:
         return cached
     if not path.exists():
-        raise FileNotFoundError(f"MCP config not found: {path}")
+        raise FileNotFoundError(f"Runtime config not found: {path}")
     config = EnhancedMCPConfig.from_file(path)
     _MCP_CONFIG_CACHE[key] = config
     return config

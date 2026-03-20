@@ -214,3 +214,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# env
+resources/settings.json
+resources/models.toml
+
+# lock
+uv.lock

@@ -1,8 +1,1 @@
-{
-  "plugins": {
-    "debug-trace": {
-      "enabled": true,
-      "module": "we0_agent.core.plugins.builtins.debug_trace:DebugTracePlugin"
-    }
-  }
-}
+{}

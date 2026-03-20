@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Union, Any, Literal
 import aiofiles
 from pydantic import BaseModel, Field, model_validator
 
-from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.common.constants.constants import Constants
 
 
 class DisabledLSPServerConfig(BaseModel):
@@ -185,11 +185,9 @@ class LSPConfig(BaseModel):
 
 async def get_lsp_config_loader() -> LSPConfig:
     """
-    异步加载 LSP 配置
-
-    从 Constants.PathConstants.LspConfig 指定的文件加载配置
+    从 ~/.we0claw/runtime.json 加载 LSP 配置
     """
-    file = Path(SettingsStore.current().lsp_server_config)
+    file = Path(Constants.PathConstants.RuntimeConfig)
     key = str(file.resolve())
     cached = _LSP_CONFIG_CACHE.get(key)
     if cached is not None:

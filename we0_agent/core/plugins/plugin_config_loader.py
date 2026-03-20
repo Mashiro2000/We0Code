@@ -7,7 +7,6 @@ from typing import Dict
 from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.plugins.types import Plugin
 
 
@@ -39,7 +38,7 @@ class PluginConfig(BaseModel):
 
 
 def get_plugin_config_loader() -> PluginConfig:
-    path = Path(SettingsStore.current().plugin_config or Constants.PathConstants.PluginConfig)
+    path = Path(Constants.PathConstants.RuntimeConfig)
     key = str(path.resolve())
     cached = _PLUGIN_CONFIG_CACHE.get(key)
     if cached is not None:

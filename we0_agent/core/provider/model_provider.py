@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import logging
 import tomllib
 from pathlib import Path
 from typing import Dict, Optional
@@ -11,6 +12,8 @@ from pydantic import BaseModel
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.model_card import ModelCard, ModelKind, ProviderCard
 from we0_agent.common.settings.settings import SettingsStore
+
+logger = logging.getLogger(__name__)
 
 
 class ModelTier(BaseModel):
@@ -82,10 +85,10 @@ class ModelCardManager(BaseModel):
         key = tier.lower().strip()
         if key not in {"fast", "pro", "max"}:
             raise KeyError(f"unknown or unset model tier: {tier!r}, expected one of: fast/pro/max")
-        ref = self._resolve_ref(
-            getattr(SettingsStore.current().chat.tiers, key).provider_id,
-            getattr(SettingsStore.current().chat.tiers, key).model_id,
-        )
+        ref_obj = getattr(SettingsStore.current().chat.tiers, key)
+        pid = ref_obj.provider if ref_obj else None
+        mid = ref_obj.model if ref_obj else None
+        ref = self._resolve_ref(pid, mid)
         return ref.provider_id, ref.model_id
 
     def resolve_model_selector(
@@ -195,6 +198,20 @@ class ModelCardManager(BaseModel):
         self.providers = fresh.providers
         return self
 
+    def reload_from_shared_config(self) -> bool:
+        """Re-read ~/.we0claw/config.json and update providers in place.
+
+        Returns True if shared config was loaded, False if fallback is needed.
+        """
+        from we0_agent.core.provider.shared_config import load_shared_config
+
+        shared = load_shared_config()
+        if shared is None:
+            return False
+        self.providers = shared
+        logger.info("reloaded %d providers from shared config", len(shared))
+        return True
+
     @property
     def default_provider(self) -> str:
         return self._default_ref().provider_id
@@ -209,8 +226,10 @@ class ModelCardManager(BaseModel):
         return cls.model_validate({"providers": data.get("providers", {})})
 
     def _default_ref(self) -> ModelTier:
-        settings_ref = SettingsStore.current().chat.default
-        return self._resolve_ref(settings_ref.provider_id, settings_ref.model_id)
+        ref_obj = SettingsStore.current().chat.default
+        pid = ref_obj.provider if ref_obj else None
+        mid = ref_obj.model if ref_obj else None
+        return self._resolve_ref(pid, mid)
 
     def _resolve_ref(
             self,
@@ -224,7 +243,7 @@ class ModelCardManager(BaseModel):
                 raise KeyError(
                     f"configured model is unavailable: provider={provider_id!r}, model={model_id!r}"
                 )
-            raise KeyError("configured model is missing from settings.json")
+            raise KeyError("configured model is missing from config")
         return self._first_enabled_ref()
 
     def _first_enabled_ref(self) -> ModelTier:
@@ -269,6 +288,15 @@ class ModelCardManager(BaseModel):
         return True
 
 
-model_card_manager: ModelCardManager = ModelCardManager.parse_toml(
-    Constants.PathConstants.ModelPath
-)
+def _init_model_card_manager() -> ModelCardManager:
+    from we0_agent.core.provider.shared_config import load_shared_config
+
+    shared = load_shared_config()
+    if shared is not None:
+        logger.info("loaded %d providers from shared config", len(shared))
+        return ModelCardManager(providers=shared)
+    logger.warning("no enabled providers in shared config, model_card_manager is empty")
+    return ModelCardManager(providers={})
+
+
+model_card_manager: ModelCardManager = _init_model_card_manager()

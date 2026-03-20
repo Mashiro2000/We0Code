@@ -1,0 +1,115 @@
+{
+  "general": {
+    "theme": "system",
+    "language": "zh-CN"
+  },
+  "model": {
+    "default": { "provider": "anthropic", "model": "claude-sonnet-4-6" },
+    "tiers": {
+      "fast": { "provider": "anthropic", "model": "claude-haiku-4-5" },
+      "pro": { "provider": "anthropic", "model": "claude-sonnet-4-6" },
+      "max": { "provider": "anthropic", "model": "claude-sonnet-4-6" }
+    },
+    "reasoning": {
+      "enabled": true,
+      "budgetTokens": 2048
+    }
+  },
+  "providers": {
+    "openai": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["gpt-4o", "gpt-4o-mini"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "anthropic": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["claude-sonnet-4-6", "claude-haiku-4-5"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "gemini": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "deepseek": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["deepseek-chat", "deepseek-reasoner"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "openrouter": {
+      "apiKey": "",
+      "apiBase": "https://openrouter.ai/api/v1",
+      "models": [],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    }
+  },
+  "settings": {
+    "memory": {
+      "enabled": false,
+      "auto_summarize": true,
+      "auto_retrieve": true,
+      "max_retrieved_memories": 5,
+      "similarity_threshold": 0.1,
+      "query_rewriting": true
+    },
+    "paths": {},
+    "lsp": {
+      "disable_download": false,
+      "experimental_ty": false
+    },
+    "agent": {
+      "default_agent": "build"
+    },
+    "runtime": {
+      "snapshot": true,
+      "prompt_suggestions": true,
+      "experimental": {
+        "continue_loop_on_deny": true
+      },
+      "compaction": {
+        "auto": true,
+        "prune": true
+      }
+    },
+    "web": {
+      "jina_api_key": ""
+    },
+    "im": {
+      "routing": {
+        "auto_create_session": true,
+        "title_mode": "sender_preview",
+        "fallback_title": "IM conversation",
+        "restrict_group_interactions_to_requester": true,
+        "pending_timeout_seconds": 300.0
+      }
+    },
+    "heartbeat": {
+      "enabled": false,
+      "interval_minutes": 30,
+      "active_hours_start": 8,
+      "active_hours_end": 23,
+      "base_emotion_refresh_hours": 3,
+      "task_review_enabled": false,
+      "group_patrol": {
+        "enabled": true,
+        "cooldown_minutes": 30,
+        "quiet_minutes": 5,
+        "max_groups_per_tick": 3
+      }
+    }
+  }
+}

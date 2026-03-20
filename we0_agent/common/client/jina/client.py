@@ -22,7 +22,7 @@ class BaseJinaClient(httpx.AsyncClient):
             api_key = SettingsStore.current().web.jina_api_key.strip() or None
         if api_key is None:
             raise ValueError(
-                "Jina API key is required. Pass api_key explicitly or configure web.jina_api_key in settings.json."
+                "Jina API key is required. Pass api_key explicitly or configure settings.web.jina_api_key in ~/.we0claw/config.json."
             )
         self.api_key = api_key
 
@@ -377,7 +377,7 @@ class JinaAsyncClient:
         初始化Jina异步客户端
 
         Args:
-            api_key: Jina API密钥，如果未提供将从 settings.json 读取
+            api_key: Jina API密钥，如果未提供将从 config.json 读取
             timeout: 请求超时时间（秒）
             eu_compliance: 是否使用EU合规端点（GDPR合规）
         """

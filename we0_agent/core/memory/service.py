@@ -490,7 +490,7 @@ class MemoryService:
 
     @staticmethod
     def _load_embedding_config() -> EmbeddingConfig:
-        """Resolve embedding provider/model from settings + models.toml provider config."""
+        """Resolve embedding provider/model from config."""
         emb = SettingsStore.current().embedding
         provider_id = emb.provider_id or "openai"
         model_card = model_card_manager.find_model(

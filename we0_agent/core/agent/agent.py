@@ -148,9 +148,8 @@ def _init_state() -> Dict[str, AgentInfo]:
     """
     初始化逻辑：
     - 从内置 agents 开始
-    - 后续可合并 settings.json 中的用户覆盖
+    - 后续可合并用户自定义覆盖
     """
-    # TODO: 读取 settings.json 并合并用户自定义 agent 配置
     return _BUILTIN
 
 
