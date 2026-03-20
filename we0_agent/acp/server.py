@@ -61,6 +61,7 @@ from .commands import (
 )
 from .config_options import ACPConfigState, apply_config_option, build_config_option_update, build_config_options
 from .config_options import PermissionMode
+from .global_session_list import delete_session_global, list_all_sessions_global
 from .helpers import iso_from_millis, project_version, render_message_error, tool_call_snapshot
 from .mcp_adapter import bind_session_mcp_servers, bind_session_overlay
 from .models import DemoSession, McpServer, PromptBlock, PromptTurnRuntimeResult
@@ -408,7 +409,17 @@ class ACPServer(acp.Agent):
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "ext/reloadProviders":
             return await self._reload_providers()
+        if method == "ext/deleteSession":
+            return await self._delete_session_ext(params)
         raise RequestError.method_not_found(method)
+
+    async def _delete_session_ext(self, params: dict[str, Any]) -> dict[str, Any]:
+        session_id = params.get("sessionId", "")
+        if not session_id:
+            raise RequestError.invalid_params({"sessionId": session_id})
+        deleted = await delete_session_global(session_id)
+        self._sessions.pop(session_id, None)
+        return {"ok": deleted}
 
     async def _reload_providers(self) -> dict[str, Any]:
         from we0_agent.core.provider.model_provider import model_card_manager
@@ -525,23 +536,7 @@ class ACPServer(acp.Agent):
             infos = await self._run_in_project(cwd, self._list_runtime_sessions)
             return [self._client_session_info(info) for info in infos]
 
-        collected: dict[str, SessionInfo] = {}
-        for session in self._sessions.values():
-            info = await self._run_in_project(
-                session.cwd,
-                lambda session_id=session.session_id: self._get_runtime_session_info(session_id),
-            )
-            if info is None:
-                collected[session.session_id] = SessionInfo(
-                    session_id=session.session_id,
-                    cwd=session.cwd,
-                    title=None,
-                    updated_at=None,
-                )
-                continue
-            collected[info.id] = self._client_session_info(info)
-
-        return sorted(collected.values(), key=lambda item: item.updated_at or "", reverse=True)
+        return await list_all_sessions_global()
 
     async def _run_prompt_turn(self, session: DemoSession, prompt: list[PromptBlock]) -> PromptResponse:
         if self._client is None:
