@@ -5,12 +5,14 @@ import json
 import os
 import time as _time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, ClassVar, Dict, List, Optional, Type
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import delete as sa_delete
+from sqlalchemy import func
 from sqlalchemy import select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -31,6 +33,7 @@ from we0_agent.common.domain.entities.bus_message import (
     SessionTime,
 )
 from we0_agent.common.domain.entities.permission import Ruleset
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import (
@@ -46,6 +49,15 @@ from we0_agent.core.session.message import (
     TextPart, ReasoningPart, ToolPart, StepStartPart, StepFinishPart,
     SnapshotPart, PatchPart, FilePart, AgentPart, RetryPart,
 )
+from we0_agent.core.session.session_config import (
+    PermissionMode,
+    ReasoningVisibility,
+    SessionConfig,
+    SessionConfigResolver,
+    SessionProjectRootResolver,
+    UsageUpdatesMode,
+)
+from we0_agent.core.session.thinking_state import set_thinking_enabled as set_project_thinking_enabled
 from we0_agent.core.storage.db import get_session
 from we0_agent.core.storage.schema import MessageRow, PartRow, SessionRow
 
@@ -62,6 +74,14 @@ _PART_TYPE_MAP: Dict[str, Type[BaseModel]] = {
     "compaction": CompactionPart,
     "retry": RetryPart,
 }
+
+
+@dataclass(frozen=True, slots=True)
+class SessionHistoryStats:
+    message_count: int = 0
+    message_updated_at: int = 0
+    part_count: int = 0
+    part_updated_at: int = 0
 
 
 def _parse_json_blob(raw: Optional[str]) -> Any:
@@ -86,6 +106,45 @@ def _parse_part(row: PartRow) -> Optional[Part]:
 
 class Session:
     """Session management."""
+
+    _last_user_message_cache: ClassVar[dict[str, UserMessage | None]] = {}
+
+    @staticmethod
+    def _remember_last_user_message(message: UserMessage) -> None:
+        cached = Session._last_user_message_cache.get(message.session_id)
+        if cached is None or float(message.time.created or 0) >= float(cached.time.created or 0):
+            Session._last_user_message_cache[message.session_id] = message
+
+    @staticmethod
+    def _invalidate_last_user_message_cache(session_id: str) -> None:
+        Session._last_user_message_cache.pop(session_id, None)
+
+    @staticmethod
+    async def get_last_user_message(session_id: str) -> UserMessage | None:
+        if session_id in Session._last_user_message_cache:
+            return Session._last_user_message_cache[session_id]
+
+        async for db in get_session():
+            result = await db.execute(
+                select(MessageRow)
+                .where(col(MessageRow.session_id) == session_id)
+                .order_by(col(MessageRow.time_created).desc(), col(MessageRow.id).desc())
+            )
+            for row in result.scalars():
+                raw = _parse_json_blob(row.data)
+                if not isinstance(raw, dict) or raw.get("role") != "user":
+                    continue
+                raw["id"] = row.id
+                raw["session_id"] = row.session_id
+                try:
+                    message = UserMessage.model_validate(raw)
+                except ValidationError:
+                    continue
+                Session._last_user_message_cache[session_id] = message
+                return message
+
+        Session._last_user_message_cache[session_id] = None
+        return None
 
     @staticmethod
     def from_row(row: SessionRow) -> SessionInfo:
@@ -163,6 +222,9 @@ class Session:
             await session.execute(stmt)
             await session.commit()
 
+        if isinstance(msg, UserMessage):
+            Session._remember_last_user_message(msg)
+
         await Bus.publish(BusEvents.MessageUpdated, MessageUpdatedPayload(info=msg))
         return msg
 
@@ -235,7 +297,6 @@ class Session:
     @staticmethod
     async def stream_messages(session_id: str) -> "List[MessageWithParts]":
         """Query all messages for session with their parts."""
-        result: List[MessageWithParts] = []
         async for db in get_session():
             msg_rows = (await db.execute(
                 select(MessageRow)
@@ -243,8 +304,27 @@ class Session:
                 .order_by(col(MessageRow.time_created), col(MessageRow.id))
             )).scalars().all()
 
+            if not msg_rows:
+                return []
+
+            part_rows = (await db.execute(
+                select(PartRow)
+                .where(col(PartRow.session_id) == session_id)
+                .order_by(col(PartRow.message_id), col(PartRow.id))
+            )).scalars().all()
+
+            parts_by_message: dict[str, list[Part]] = {}
+            for part_row in part_rows:
+                part = _parse_part(part_row)
+                if part is None:
+                    continue
+                parts_by_message.setdefault(part_row.message_id, []).append(part)
+
+            result: List[MessageWithParts] = []
             for msg_row in msg_rows:
-                raw = json.loads(msg_row.data)
+                raw = _parse_json_blob(msg_row.data)
+                if not isinstance(raw, dict):
+                    continue
                 raw["id"] = msg_row.id
                 raw["session_id"] = msg_row.session_id
                 role = raw.get("role")
@@ -255,18 +335,81 @@ class Session:
                 else:
                     continue
 
-                part_rows = (await db.execute(
-                    select(PartRow)
-                    .where(col(PartRow.message_id) == msg_row.id)
-                    .order_by(col(PartRow.id))
-                )).scalars().all()
+                result.append(MessageWithParts(
+                    info=msg,
+                    parts=parts_by_message.get(msg_row.id, []),
+                ))
+            return result
+        return []
 
-                parts: List[Part] = [
-                    p for pr in part_rows if (p := _parse_part(pr))
-                ]
+    @staticmethod
+    async def stream_recent_team_notice_parts(
+            session_id: str,
+            *,
+            limit: int = 8,
+    ) -> List[TextPart]:
+        """Return recent synthetic team-message parts after the last real user turn."""
+        if limit <= 0:
+            return []
 
-                result.append(MessageWithParts(info=msg, parts=parts))
-        return result
+        async for db in get_session():
+            msg_rows = (await db.execute(
+                select(MessageRow)
+                .where(col(MessageRow.session_id) == session_id)
+                .order_by(col(MessageRow.time_created).desc(), col(MessageRow.id).desc())
+            )).scalars().all()
+
+            if not msg_rows:
+                return []
+
+            recent_team_message_ids: list[str] = []
+            for msg_row in msg_rows:
+                raw = _parse_json_blob(msg_row.data)
+                if not isinstance(raw, dict) or raw.get("role") != "user":
+                    continue
+
+                if raw.get("variant") == "team_message":
+                    recent_team_message_ids.append(msg_row.id)
+                    if len(recent_team_message_ids) >= limit:
+                        break
+                    continue
+
+                break
+
+            if not recent_team_message_ids:
+                return []
+
+            chronological_ids = list(reversed(recent_team_message_ids))
+            order_by_message_id = {
+                message_id: index
+                for index, message_id in enumerate(chronological_ids)
+            }
+
+            part_rows = (await db.execute(
+                select(PartRow)
+                .where(col(PartRow.session_id) == session_id)
+                .where(col(PartRow.message_id).in_(chronological_ids))
+                .order_by(col(PartRow.message_id), col(PartRow.id))
+            )).scalars().all()
+
+            parts: List[TextPart] = []
+            for part_row in part_rows:
+                part = _parse_part(part_row)
+                if isinstance(part, TextPart):
+                    parts.append(part)
+
+            parts.sort(key=lambda part: (order_by_message_id.get(part.message_id, limit), part.id))
+            return [
+                part
+                for part in parts
+                if part.synthetic is True
+                and not part.ignored
+                and bool(part.text.strip())
+                and isinstance(part.metadata, dict)
+                and part.metadata.get("source") == "team_message"
+            ]
+
+        return []
 
     @staticmethod
     async def touch(session_id: str) -> None:
@@ -295,6 +438,34 @@ class Session:
             )
             return result.scalars().first()
         return None
+
+    @staticmethod
+    async def history_stats(session_id: str) -> SessionHistoryStats:
+        """Return cheap aggregate stats for session history change detection."""
+        async for db in get_session():
+            message_result = await db.execute(
+                select(
+                    func.count(col(MessageRow.id)),
+                    func.max(col(MessageRow.time_updated)),
+                ).where(col(MessageRow.session_id) == session_id)
+            )
+            message_count_raw, message_updated_raw = message_result.one()
+
+            part_result = await db.execute(
+                select(
+                    func.count(col(PartRow.id)),
+                    func.max(col(PartRow.time_updated)),
+                ).where(col(PartRow.session_id) == session_id)
+            )
+            part_count_raw, part_updated_raw = part_result.one()
+
+            return SessionHistoryStats(
+                message_count=int(message_count_raw or 0),
+                message_updated_at=int(message_updated_raw or 0),
+                part_count=int(part_count_raw or 0),
+                part_updated_at=int(part_updated_raw or 0),
+            )
+        return SessionHistoryStats()
 
     @staticmethod
     async def list(directory: str | None = None) -> List[SessionInfo]:
@@ -457,12 +628,90 @@ class Session:
 
     @staticmethod
     async def get_last_model(session_id: str) -> MessageModel:
-        """Get last user message model from session history."""
-        msgs = await Session.stream_messages(session_id)
-        for mwp in reversed(msgs):
-            if isinstance(mwp.info, UserMessage) and mwp.info.model:
-                return mwp.info.model
-        raise RuntimeError("No model found in session history")
+        """Get the effective current model for a session."""
+        config = await Session.get_config(session_id)
+        return config.model
+
+    @staticmethod
+    async def get_config(
+            session_id: str,
+            *,
+            fallback_model: MessageModel | None = None,
+    ) -> SessionConfig:
+        row = await Session.get(session_id)
+        return SessionConfigResolver.resolve(
+            directory=row.directory if row is not None else None,
+            fallback_model=fallback_model,
+        )
+
+    @staticmethod
+    async def set_model(
+            session_id: str,
+            model: MessageModel | None,
+    ) -> None:
+        if model is None:
+            return
+        row = await Session.get(session_id)
+        if row is None:
+            return
+        project_root = SessionProjectRootResolver.resolve(row.directory)
+        SettingsStore.set_default_chat_model_selection(
+            model.provider_id,
+            model.model_id,
+            project_root=project_root,
+        )
+
+    @staticmethod
+    async def set_thinking_enabled(
+            session_id: str,
+            enabled: bool | None,
+    ) -> None:
+        if enabled is None:
+            return
+        row = await Session.get(session_id)
+        if row is None:
+            return
+        project_root = SessionProjectRootResolver.resolve(row.directory)
+        set_project_thinking_enabled(enabled, project_root=project_root, persist=True)
+
+    @staticmethod
+    async def set_permission_mode(
+            session_id: str,
+            permission_mode: PermissionMode | None,
+    ) -> None:
+        if permission_mode is None:
+            return
+        row = await Session.get(session_id)
+        if row is None:
+            return
+        project_root = SessionProjectRootResolver.resolve(row.directory)
+        SettingsStore.set_acp_permission_mode(permission_mode, project_root=project_root)
+
+    @staticmethod
+    async def set_reasoning_visibility(
+            session_id: str,
+            reasoning_visibility: ReasoningVisibility | None,
+    ) -> None:
+        if reasoning_visibility is None:
+            return
+        row = await Session.get(session_id)
+        if row is None:
+            return
+        project_root = SessionProjectRootResolver.resolve(row.directory)
+        SettingsStore.set_acp_reasoning_visibility(reasoning_visibility, project_root=project_root)
+
+    @staticmethod
+    async def set_usage_updates(
+            session_id: str,
+            usage_updates: UsageUpdatesMode | None,
+    ) -> None:
+        if usage_updates is None:
+            return
+        row = await Session.get(session_id)
+        if row is None:
+            return
+        project_root = SessionProjectRootResolver.resolve(row.directory)
+        SettingsStore.set_acp_usage_updates(usage_updates, project_root=project_root)
 
     @staticmethod
     async def get_last_user_agent(session_id: str) -> Optional[str]:
@@ -470,15 +719,39 @@ class Session:
         msgs = await Session.stream_messages(session_id)
         for mwp in reversed(msgs):
             if isinstance(mwp.info, UserMessage) and mwp.info.agent:
-                return mwp.info.agent
+                return await Session._normalize_last_user_agent(
+                    session_id=session_id,
+                    agent_name=mwp.info.agent,
+                )
         return None
+
+    @staticmethod
+    async def _normalize_last_user_agent(
+            *,
+            session_id: str,
+            agent_name: str,
+    ) -> str | None:
+        normalized_agent_name = str(agent_name or "").strip()
+        if not normalized_agent_name:
+            return None
+        if normalized_agent_name != "team-lead":
+            return normalized_agent_name
+
+        from we0_agent.core.team.teammate_manager import teammate_manager
+
+        if teammate_manager.get_by_session(session_id) is not None:
+            return normalized_agent_name
+
+        from we0_agent.core.agent.agent import Agent
+
+        return await Agent.default_agent()
 
     @staticmethod
     async def get_last_user_mode(session_id: str) -> AgentMode:
         msgs = await Session.stream_messages(session_id)
         for mwp in reversed(msgs):
             if isinstance(mwp.info, UserMessage):
-                return getattr(mwp.info, "mode", AgentMode.TUI) or AgentMode.TUI
+                return mwp.info.mode or AgentMode.TUI
         return AgentMode.TUI
 
     @staticmethod
@@ -486,7 +759,7 @@ class Session:
         msgs = await Session.stream_messages(session_id)
         for mwp in reversed(msgs):
             if isinstance(mwp.info, UserMessage):
-                return getattr(mwp.info, "source", None)
+                return mwp.info.source
         return None
 
     @staticmethod
@@ -494,7 +767,7 @@ class Session:
         msgs = await Session.stream_messages(session_id)
         for mwp in reversed(msgs):
             if isinstance(mwp.info, UserMessage):
-                return getattr(mwp.info, "user_id", None)
+                return mwp.info.user_id
         return None
 
     @staticmethod
@@ -663,6 +936,7 @@ class Session:
             await db.execute(delete_parts)
             await db.execute(stmt)
             await db.commit()
+        Session._invalidate_last_user_message_cache(session_id)
         await Bus.publish(BusEvents.MessageRemoved, MessageRemovedPayload(
             session_id=session_id,
             message_id=message_id,
@@ -710,6 +984,7 @@ class Session:
         async for db in get_session():
             await db.execute(stmt)
             await db.commit()
+        Session._invalidate_last_user_message_cache(session_id)
         await Bus.publish(BusEvents.SessionDeleted, SessionInfoPayload(info=info))
 
     @staticmethod

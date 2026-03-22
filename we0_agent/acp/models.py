@@ -30,6 +30,7 @@ class DemoSession(BaseModel):
     session_id: str
     cwd: str
     model: MessageModel
+    thinking_enabled: bool = False
     mode_id: str
     accumulated_cost: float = 0.0
     config: ACPConfigState = Field(default_factory=ACPConfigState)

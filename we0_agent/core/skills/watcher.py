@@ -18,9 +18,22 @@ from loguru import logger
 from watchfiles import awatch, Change
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.project.instance import Instance
 from we0_agent.core.skills.skills_scanner import skill_scanner
 
 _SKILL_FILENAMES = {"SKILL.md", "skill.md"}
+
+
+def _skill_watch_dirs() -> list[Path]:
+    try:
+        cwd = Instance.worktree()
+    except LookupError:
+        cwd = None
+
+    dirs = list(Constants.PathConstants.layered_extension_paths("skills", cwd=cwd))
+    if dirs:
+        dirs[0].mkdir(parents=True, exist_ok=True)
+    return [path for path in dirs if path.exists()]
 
 
 def _skill_watch_filter(change: Change, path: str) -> bool:
@@ -31,14 +44,11 @@ def _skill_watch_filter(change: Change, path: str) -> bool:
     if p.name in _SKILL_FILENAMES:
         return True
 
-    # 直接子目录的增删（深度 1）
-    skills_dir = Path(Constants.PathConstants.SkillsPath)
-    if p.parent == skills_dir and p.is_dir():
-        return True
-
-    # 如果是子目录被删除（路径已不存在），通过 change 类型判断
-    if change == Change.deleted and p.parent == skills_dir:
-        return True
+    for skills_dir in _skill_watch_dirs():
+        if p.parent == skills_dir and p.is_dir():
+            return True
+        if change == Change.deleted and p.parent == skills_dir:
+            return True
 
     return False
 
@@ -70,11 +80,15 @@ class SkillWatcher:
             logger.info("SkillWatcher stopped")
 
     async def watch(self) -> None:
-        if not Path(Constants.PathConstants.SkillsPath).exists():
-            Path(Constants.PathConstants.SkillsPath).mkdir(parents=True, exist_ok=True)
+        watch_dirs = _skill_watch_dirs()
+        if not watch_dirs:
+            return
 
         try:
-            async for changes in awatch(Constants.PathConstants.SkillsPath, watch_filter=_skill_watch_filter):
+            async for changes in awatch(
+                    *watch_dirs,
+                    watch_filter=_skill_watch_filter,
+            ):
                 logger.info("SkillWatcher detected changes: {}", changes)
                 await self.on_change()
         except asyncio.CancelledError:

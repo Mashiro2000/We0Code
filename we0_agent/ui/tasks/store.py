@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,11 +35,13 @@ class TaskStore:
             *,
             shells_provider: Callable[[], list[ShellInfo]],
             agents_provider: Callable[[], list[BackgroundAgentInfo]],
+            max_cached_files: int = 16,
     ) -> None:
         self._shells_provider = shells_provider
         self._agents_provider = agents_provider
-        self._file_cache: dict[str, _FileCacheEntry] = {}
-        self._agent_detail_cache: dict[str, AgentDetail] = {}
+        self._max_cached_files = max(1, max_cached_files)
+        self._file_cache: OrderedDict[str, _FileCacheEntry] = OrderedDict()
+        self._agent_detail_cache: OrderedDict[str, AgentDetail] = OrderedDict()
 
     def build_snapshot(self) -> TaskSnapshot:
         shells = self._ordered_shells(self._shells_provider())
@@ -71,11 +74,15 @@ class TaskStore:
                 and cached_detail is not None
                 and cached_text.signature == signature
         ):
+            self._file_cache.move_to_end(output_file)
+            self._agent_detail_cache.move_to_end(output_file)
             return cached_detail
 
         content = self._read_text(output_file)
         detail = _parse_agent_detail(content)
         self._agent_detail_cache[output_file] = detail
+        self._agent_detail_cache.move_to_end(output_file)
+        self._prune_cache()
         return detail
 
     @staticmethod
@@ -129,6 +136,7 @@ class TaskStore:
 
         cached = self._file_cache.get(file_path)
         if cached is not None and cached.signature == signature:
+            self._file_cache.move_to_end(file_path)
             return cached.text
 
         try:
@@ -139,6 +147,8 @@ class TaskStore:
             return ""
 
         self._file_cache[file_path] = _FileCacheEntry(signature=signature, text=text)
+        self._file_cache.move_to_end(file_path)
+        self._prune_cache()
         return text
 
     @staticmethod
@@ -148,6 +158,14 @@ class TaskStore:
         except OSError:
             return None
         return stat.st_mtime_ns, stat.st_size
+
+    def _prune_cache(self) -> None:
+        while len(self._file_cache) > self._max_cached_files:
+            file_path, _entry = self._file_cache.popitem(last=False)
+            self._agent_detail_cache.pop(file_path, None)
+        while len(self._agent_detail_cache) > self._max_cached_files:
+            file_path, _detail = self._agent_detail_cache.popitem(last=False)
+            self._file_cache.pop(file_path, None)
 
 
 def _parse_agent_detail(content: str) -> AgentDetail:

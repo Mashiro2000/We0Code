@@ -15,11 +15,15 @@ from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.transform import message as transform_message
 from we0_agent.core.question.question import Question
 from we0_agent.core.session.helper.loop_helper import messages_to_model
-from we0_agent.core.session.llm import EventTextDelta, StreamInput, full_stream
+from we0_agent.core.session.llm import EventError, EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage
+from we0_agent.core.session.message_access import TokenUsageReader
 from we0_agent.core.session.prompt_registry import prompts
-from we0_agent.core.session.session import MessageWithParts
+from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus
+from we0_agent.core.session.tool_resolver import ToolResolver
+from we0_agent.core.team.message_visibility import TeamMessageVisibility
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 SUGGESTION_SYSTEM_PROMPT = prompts.get(_C.PromptKeys.SUGGESTION_SYSTEM)
 
@@ -226,17 +230,9 @@ def mark_prompt_suggestion_accepted(session_id: str | None) -> None:
 
 
 def is_cache_cold(last_assistant: AssistantMessage | None) -> bool:
-    if last_assistant is None:
-        return False
-    cache = last_assistant.tokens.cache
-    total = (
-            int(last_assistant.tokens.input or 0)
-            + int(getattr(cache, "read", 0) or 0)
-            + int(getattr(cache, "write", 0) or 0)
+    return TokenUsageReader.is_cache_cold(
+        last_assistant.tokens if last_assistant is not None else None,
     )
-    if total == 0:
-        return False
-    return (int(getattr(cache, "write", 0) or 0) / total) > 0.5
 
 
 def is_suggestion_invalid(text: str) -> tuple[bool, str]:
@@ -297,6 +293,33 @@ def _check_suggestion_state(
     return None
 
 
+async def _check_session_support(session_id: str) -> str | None:
+    if teammate_manager.get_teammate(session_id) is not None:
+        return "teammate_session"
+
+    session = await Session.get(session_id)
+    if session is not None and session.parent_id:
+        return "child_session"
+
+    return None
+
+
+def _filter_history_for_prompt_suggestion(
+        history: list[MessageWithParts],
+) -> list[MessageWithParts]:
+    team_message_turn_ids = TeamMessageVisibility.collect_turn_ids(history)
+    if not team_message_turn_ids:
+        return history
+
+    filtered = [
+        message
+        for message in history
+        if not TeamMessageVisibility.is_team_message_turn(message)
+        and not TeamMessageVisibility.is_team_message_reply(message, team_message_turn_ids)
+    ]
+    return filtered
+
+
 async def fetch_prompt_suggestion(
         session_id: str,
         history: list[MessageWithParts],
@@ -306,8 +329,15 @@ async def fetch_prompt_suggestion(
     if abort.is_set():
         return None
 
+    session_reason = await _check_session_support(session_id)
+    if session_reason is not None:
+        logger.debug("[prompt_suggestion] suppressed {} session_id={}", session_reason, session_id)
+        return None
+
+    prompt_history = _filter_history_for_prompt_suggestion(history)
+
     assistant_messages = [
-        mwp.info for mwp in history if isinstance(mwp.info, AssistantMessage)
+        mwp.info for mwp in prompt_history if isinstance(mwp.info, AssistantMessage)
     ]
     if len(assistant_messages) < 2:
         logger.debug("[prompt_suggestion] suppressed early_conversation session_id={}", session_id)
@@ -326,7 +356,7 @@ async def fetch_prompt_suggestion(
         logger.debug("[prompt_suggestion] suppressed {} session_id={}", state_reason, session_id)
         return None
 
-    model_messages = messages_to_model(history)
+    model_messages = messages_to_model(prompt_history)
     if not model_messages:
         return None
 
@@ -341,6 +371,12 @@ async def fetch_prompt_suggestion(
         *cached_history,
         {"role": "user", "content": SUGGESTION_SYSTEM_PROMPT},
     ]
+    side_request_tools = await ToolResolver.resolve_side_request_tools(
+        session_id=session_id,
+        provider_id=last_assistant.provider_id,
+        model_id=last_assistant.model_id,
+        messages=prompt_history,
+    )
 
     stream_input = StreamInput(
         provider_id=last_assistant.provider_id,
@@ -350,6 +386,8 @@ async def fetch_prompt_suggestion(
         abort=abort,
         max_tokens=64,
         cache_strategy="off",
+        tools=side_request_tools,
+        tool_choice="none" if side_request_tools else None,
     )
 
     logger.debug(
@@ -363,6 +401,8 @@ async def fetch_prompt_suggestion(
     response_text = ""
     generation_request_id: str | None = None
     async for event in full_stream(stream_input):
+        if isinstance(event, EventError):
+            raise event.error
         if isinstance(event, EventTextDelta):
             if generation_request_id is None:
                 generation_request_id = event.id
@@ -411,6 +451,7 @@ async def trigger_prompt_suggestion(
     current_abort = abort or begin_prompt_suggestion_request(session_id, prompt_id=prompt_id)
     if current_abort is None:
         return
+    initial_history_stats = await Session.history_stats(session_id)
 
     try:
         if current_abort.is_set():
@@ -426,6 +467,14 @@ async def trigger_prompt_suggestion(
         if state is None or state.prompt_id != prompt_id or runtime.aborts.get(session_id) is not current_abort:
             logger.debug(
                 "[prompt_suggestion] dropped stale result session_id={} prompt_id={}",
+                session_id,
+                prompt_id,
+            )
+            return
+        current_history_stats = await Session.history_stats(session_id)
+        if current_history_stats != initial_history_stats:
+            logger.debug(
+                "[prompt_suggestion] dropped changed_history session_id={} prompt_id={}",
                 session_id,
                 prompt_id,
             )

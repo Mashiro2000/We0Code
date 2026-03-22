@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Optional, Dict, List
 
 from fastmcp.mcp_config import MCPConfig, StdioMCPServer, RemoteMCPServer
 from fastmcp.utilities.types import FastMCPBaseModel
 from pydantic import BaseModel, Field, field_validator
 
-from we0_agent.common.constants.constants import Constants, ToolAccess, ToolAccessSource
+from we0_agent.common.constants.constants import ToolAccess, ToolAccessSource
+from we0_agent.core.config.layered_config import LayeredConfigHelper
+from we0_agent.core.log import current_log_file
 
 
 class ToolFilterConfig(BaseModel):
@@ -104,7 +105,17 @@ class _EnhancedMCPServerMixin(FastMCPBaseModel):
 
 
 class EnhancedStdioMCPServer(_EnhancedMCPServerMixin, StdioMCPServer):
-    ...
+    def to_transport(self):
+        from fastmcp.client.transports import StdioTransport
+
+        return StdioTransport(
+            command=self.command,
+            args=self.args,
+            env=self.env,
+            cwd=self.cwd,
+            keep_alive=self.keep_alive,
+            log_file=current_log_file(),
+        )
 
 
 class EnhancedRemoteMCPServer(_EnhancedMCPServerMixin, RemoteMCPServer):
@@ -136,21 +147,36 @@ class EnhancedMCPConfig(MCPConfig):
         return {name: s for name, s in self.mcpServers.items() if s.enabled}
 
 
+class MCPRuntimeConfigLoader:
+    _CACHE: dict[str, EnhancedMCPConfig] = {}
+
+    @staticmethod
+    def get() -> EnhancedMCPConfig:
+        paths = LayeredConfigHelper.config_paths()
+        key = LayeredConfigHelper.cache_key(paths)
+        cached = MCPRuntimeConfigLoader._CACHE.get(key)
+        if cached is not None:
+            return cached
+
+        merged_servers: dict[str, object] = {}
+        for path in paths:
+            merged_servers = LayeredConfigHelper.deep_merge_mapping(
+                merged_servers,
+                LayeredConfigHelper.load_named_mapping(path, "mcpServers"),
+            )
+
+        config = EnhancedMCPConfig.from_dict({"mcpServers": merged_servers})
+        MCPRuntimeConfigLoader._CACHE[key] = config
+        return config
+
+    @staticmethod
+    def clear_cache() -> None:
+        MCPRuntimeConfigLoader._CACHE.clear()
+
+
 def get_mcp_config_loader() -> EnhancedMCPConfig:
-    path = Path(Constants.PathConstants.RuntimeConfig)
-    key = str(path.resolve())
-    cached = _MCP_CONFIG_CACHE.get(key)
-    if cached is not None:
-        return cached
-    if not path.exists():
-        raise FileNotFoundError(f"Runtime config not found: {path}")
-    config = EnhancedMCPConfig.from_file(path)
-    _MCP_CONFIG_CACHE[key] = config
-    return config
+    return MCPRuntimeConfigLoader.get()
 
 
 def clear_mcp_config_loader_cache() -> None:
-    _MCP_CONFIG_CACHE.clear()
-
-
-_MCP_CONFIG_CACHE: dict[str, EnhancedMCPConfig] = {}
+    MCPRuntimeConfigLoader.clear_cache()

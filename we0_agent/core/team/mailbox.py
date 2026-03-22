@@ -10,8 +10,13 @@ import aiofiles
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import (
+    AgentRuntimeModeChangedPayload,
+    TeamMessageReceivedPayload,
+)
 from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
-from we0_agent.core.session.message import AssistantMessage, ToolPart, ToolStateCompleted
+from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
+from we0_agent.core.session.message import AssistantMessage, TextPart, ToolPart, ToolStateCompleted
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.storage.inbox_storage import InboxMessage, InboxStorage
 from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
@@ -40,6 +45,15 @@ class TeamMailbox:
     @staticmethod
     def _now_iso() -> str:
         return datetime.now(timezone.utc).isoformat()
+
+    @staticmethod
+    def team_message_response_guidance() -> str:
+        return (
+            "The injected teammate message is already visible to the user. "
+            "Do not restate, acknowledge, or summarize it in plain text. "
+            "After using SendMessage, do not add waiting-for-reply or idle narration. "
+            "If action is needed, use tools directly; otherwise end the turn quietly."
+        )
 
     @staticmethod
     def parse_protocol_message(text: str) -> Optional[dict[str, Any]]:
@@ -114,6 +128,16 @@ class TeamMailbox:
             if failure_reason:
                 lines.append(f"Turn ended with an error: {failure_reason}")
             return "\n".join(lines), "Idle notification"
+
+        if message_type == "failure_notification":
+            phase = str(payload.get("phase") or "").strip()
+            lines = [
+                "Failed during startup." if phase == "startup" else "Crashed and exited unexpectedly."
+            ]
+            reason = str(payload.get("reason") or "").strip()
+            if reason:
+                lines.append(f"Reason: {reason}")
+            return "\n".join(lines), "Failure notification"
 
         if message_type == "shutdown_request":
             lines = ["Shutdown requested."]
@@ -261,6 +285,51 @@ class TeamMailbox:
         return "\n\n".join(rendered)
 
     @staticmethod
+    def build_injected_turn_parts(
+            *,
+            team_name: str,
+            sender: str,
+            attachment: str,
+            count: int = 1,
+            wake_prompt: str | None = None,
+    ) -> list[TextPart]:
+        parts: list[TextPart] = [
+            TextPart(
+                id="",
+                message_id="",
+                session_id="",
+                text=attachment,
+                synthetic=True,
+                metadata={
+                    "source": "team_message",
+                    "origin": "teammate",
+                    "team_name": team_name,
+                    "sender": sender,
+                    "count": count,
+                },
+            )
+        ]
+        rendered_prompt = (wake_prompt or "").strip()
+        if rendered_prompt:
+            parts.append(
+                TextPart(
+                    id="",
+                    message_id="",
+                    session_id="",
+                    text=rendered_prompt,
+                    synthetic=True,
+                    metadata={
+                        "source": "team_wake_prompt",
+                        "origin": "teammate",
+                        "team_name": team_name,
+                        "sender": sender,
+                        "count": count,
+                    },
+                )
+            )
+        return parts
+
+    @staticmethod
     def _allow_all_rules() -> Ruleset:
         return [
             PermissionRule(
@@ -389,9 +458,10 @@ class TeamMailbox:
     def _apply_permission_updates(
             current_rules: Ruleset,
             updates: list[dict[str, Any]],
-    ) -> tuple[Ruleset, Optional[str]]:
+    ) -> tuple[Ruleset, Optional[str], Optional[str]]:
         next_rules = list(current_rules)
         next_agent: Optional[str] = None
+        next_mode: Optional[str] = None
 
         for update in updates:
             update_type = update.get("type")
@@ -402,6 +472,8 @@ class TeamMailbox:
                 )
                 if mapped_rules is not None:
                     next_rules = list(mapped_rules)
+                if isinstance(mode, str) and mode.strip():
+                    next_mode = mode.strip()
                 mapped_agent = TeamMailbox.agent_for_mode(mode if isinstance(mode, str) else None)
                 if mapped_agent is not None:
                     next_agent = mapped_agent
@@ -463,28 +535,28 @@ class TeamMailbox:
                         )
                     ]
 
-        return next_rules, next_agent
+        return next_rules, next_agent, next_mode
 
     @staticmethod
     async def apply_team_permission_update(
             session_id: str,
             payload: dict[str, Any],
-    ) -> Optional[str]:
+    ) -> tuple[Optional[str], Optional[str]]:
         updates_raw = payload.get("permissionUpdates")
         if not isinstance(updates_raw, list):
             updates_raw = payload.get("updates")
         if not isinstance(updates_raw, list):
-            return None
+            return None, None
 
         updates = [item for item in updates_raw if isinstance(item, dict)]
         if not updates:
-            return None
+            return None, None
 
         current_rules = await TeamMailbox._current_permission_rules(session_id)
-        next_rules, next_agent = TeamMailbox._apply_permission_updates(current_rules, updates)
+        next_rules, next_agent, next_mode = TeamMailbox._apply_permission_updates(current_rules, updates)
         if next_rules != current_rules:
             await Session.set_permission(session_id, next_rules)
-        return next_agent
+        return next_agent, next_mode
 
     @staticmethod
     async def apply_protocol_effects(session_id: str, messages: list[InboxMessage]) -> None:
@@ -507,11 +579,35 @@ class TeamMailbox:
             if not payload:
                 continue
             if payload.get("type") == "team_permission_update":
-                await TeamMailbox.apply_team_permission_update(session_id, payload)
+                next_agent, next_mode = await TeamMailbox.apply_team_permission_update(session_id, payload)
+                if next_agent or next_mode:
+                    request_id = TeamMailbox._request_id(payload)
+                    await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+                        AgentRuntimeModeChangedPayload(
+                            session_id=session_id,
+                            parent_session_id=teammate.lead_session_id,
+                            mode=next_mode or next_agent or "default",
+                            agent=next_agent,
+                            trigger="team_permission_update",
+                            team_name=teammate.team_name,
+                            teammate_name=teammate.agent_name,
+                            request_id=request_id,
+                        )
+                    )
                 continue
             if payload.get("type") == "mode_set_request":
-                next_rules = TeamMailbox.build_permission_rules_for_mode(
-                    str(payload.get("mode") or "").strip()
+                requested_mode = str(payload.get("mode") or "").strip()
+                next_rules = TeamMailbox.build_permission_rules_for_mode(requested_mode)
+                await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+                    AgentRuntimeModeChangedPayload(
+                        session_id=session_id,
+                        parent_session_id=teammate.lead_session_id,
+                        mode=requested_mode or "default",
+                        agent=TeamMailbox.agent_for_mode(requested_mode),
+                        trigger="mode_set_request",
+                        team_name=teammate.team_name,
+                        teammate_name=teammate.agent_name,
+                    )
                 )
                 continue
             if payload.get("type") != "plan_approval_response":
@@ -519,11 +615,37 @@ class TeamMailbox:
             if not teammate.plan_mode_required:
                 continue
             if bool(payload.get("approved")):
+                permission_mode = str(payload.get("permissionMode") or "").strip() or None
                 next_rules = TeamMailbox.build_permission_rules_for_plan_approval(
                     payload.get("permissionMode")
                 )
+                await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+                    AgentRuntimeModeChangedPayload(
+                        session_id=session_id,
+                        parent_session_id=teammate.lead_session_id,
+                        mode="build",
+                        agent="build",
+                        trigger="plan_approval_response",
+                        team_name=teammate.team_name,
+                        teammate_name=teammate.agent_name,
+                        request_id=TeamMailbox._request_id(payload),
+                        permission_mode=permission_mode,
+                    )
+                )
             else:
                 next_rules = TeamMailbox.build_plan_mode_permission_rules()
+                await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+                    AgentRuntimeModeChangedPayload(
+                        session_id=session_id,
+                        parent_session_id=teammate.lead_session_id,
+                        mode="plan",
+                        agent="plan",
+                        trigger="plan_approval_response",
+                        team_name=teammate.team_name,
+                        teammate_name=teammate.agent_name,
+                        request_id=TeamMailbox._request_id(payload),
+                    )
+                )
 
         if next_rules is not None:
             await Session.set_permission(session_id, next_rules)
@@ -575,6 +697,20 @@ class TeamMailbox:
         teammate_manager.set_claimed_message(session_id, next_message)
         await InboxStorage.mark_read(teammate.agent_name, teammate.team_name, {next_message.id})
         await TeamMailbox.apply_protocol_effects(session_id, [next_message])
+        payload = TeamMailbox.parse_protocol_message(next_message.text)
+        await RuntimeEventPublisher.publish_team_message_received(
+            TeamMessageReceivedPayload(
+                message_id=next_message.id,
+                session_id=session_id,
+                team_name=teammate.team_name,
+                recipient_agent=teammate.agent_name,
+                from_agent=next_message.from_agent,
+                delivery="claim",
+                summary=next_message.summary,
+                structured=payload is not None,
+                message_type=str(payload.get("type")).strip() if payload and payload.get("type") else None,
+            )
+        )
         return next_message
 
     @staticmethod
@@ -598,6 +734,21 @@ class TeamMailbox:
 
         await TeamMailbox.apply_protocol_effects(session_id, unread)
         await InboxStorage.mark_read(info.agent_name, info.team_name, {message.id for message in unread})
+        for message in unread:
+            payload = TeamMailbox.parse_protocol_message(message.text)
+            await RuntimeEventPublisher.publish_team_message_received(
+                TeamMessageReceivedPayload(
+                    message_id=message.id,
+                    session_id=session_id,
+                    team_name=info.team_name,
+                    recipient_agent=info.agent_name,
+                    from_agent=message.from_agent,
+                    delivery="read",
+                    summary=message.summary,
+                    structured=payload is not None,
+                    message_type=str(payload.get("type")).strip() if payload and payload.get("type") else None,
+                )
+            )
         return TeamMailbox.render_messages(unread)
 
     @staticmethod
@@ -620,6 +771,7 @@ class TeamMailbox:
                 "You do NOT need to manually check your inbox.\n\n"
                 "When reporting on teammate messages, you do NOT need to quote the original "
                 "message—it's already rendered to the user.\n\n"
+                f"{TeamMailbox.team_message_response_guidance()}\n\n"
                 "## Teammate Idle State\n\n"
                 "Teammates go idle after every turn—this is completely normal and expected. "
                 "A teammate going idle immediately after sending you a message does NOT mean "
@@ -668,6 +820,7 @@ class TeamMailbox:
             '- Use the SendMessage tool with `to: "*"` sparingly for team-wide broadcasts\n\n'
             "Just writing a response in text is not visible to others on your team - you MUST "
             "use the SendMessage tool.\n\n"
+            f"{TeamMailbox.team_message_response_guidance()}\n\n"
             "The user interacts primarily with the team lead. Your work is coordinated through "
             "the task system and teammate messaging.\n"
             "</system-reminder>"
@@ -686,7 +839,8 @@ class TeamMailbox:
                     prompt=(
                         "You received a shutdown request from a teammate. "
                         "Review the injected teammate messages and respond with SendMessage "
-                        f"using a shutdown_response.{reason_suffix}"
+                        f"using a shutdown_response.{reason_suffix} "
+                        f"{TeamMailbox.team_message_response_guidance()}"
                     )
                 )
 
@@ -699,7 +853,8 @@ class TeamMailbox:
                     return MailboxWakePrompt(
                         prompt=(
                             "Your plan approval request was approved. "
-                            "Review the injected teammate messages and continue implementation."
+                            "Review the injected teammate messages and continue implementation. "
+                            f"{TeamMailbox.team_message_response_guidance()}"
                         ),
                         agent="build" if teammate and teammate.plan_mode_required else None,
                     )
@@ -708,7 +863,7 @@ class TeamMailbox:
                     prompt=(
                         "Your plan approval request was rejected. "
                         "Review the injected teammate messages and revise your plan."
-                        f"{feedback_suffix}"
+                        f"{feedback_suffix} {TeamMailbox.team_message_response_guidance()}"
                     ),
                     agent="plan" if teammate and teammate.plan_mode_required else None,
                 )
@@ -723,7 +878,8 @@ class TeamMailbox:
                 return MailboxWakePrompt(
                     prompt=(
                         f'Your team lead requested a mode switch to "{mode}". '
-                        "Review the injected teammate messages and continue."
+                        "Review the injected teammate messages and continue. "
+                        f"{TeamMailbox.team_message_response_guidance()}"
                     ),
                     agent=mode_agent,
                 )
@@ -733,17 +889,21 @@ class TeamMailbox:
                     updates_raw = payload.get("updates")
                 updates = [item for item in updates_raw if isinstance(item, dict)] if isinstance(updates_raw,
                                                                                                  list) else []
-                _, mode_agent = TeamMailbox._apply_permission_updates([], updates)
+                _, mode_agent, _ = TeamMailbox._apply_permission_updates([], updates)
                 return MailboxWakePrompt(
                     prompt=(
                         "Your team permissions were updated. "
-                        "Review the injected teammate messages and continue with the updated permissions."
+                        "Review the injected teammate messages and continue with the updated permissions. "
+                        f"{TeamMailbox.team_message_response_guidance()}"
                     ),
                     agent=mode_agent,
                 )
 
         return MailboxWakePrompt(
-            prompt="You have new teammate messages. Review the injected teammate messages and continue."
+            prompt=(
+                "You have new teammate messages. Review the injected teammate messages and continue. "
+                f"{TeamMailbox.team_message_response_guidance()}"
+            )
         )
 
     @staticmethod
@@ -822,6 +982,45 @@ class TeamMailbox:
                 if isinstance(error_message, str) and error_message.strip():
                     payload["failureReason"] = error_message.strip()
 
+        await InboxStorage.append(
+            lead.agent_name,
+            teammate.team_name,
+            InboxMessage(
+                from_agent=teammate.agent_name,
+                text=json.dumps(payload, ensure_ascii=False),
+                color=teammate.color,
+            ),
+        )
+        await team_message_dispatcher.push_or_resume(
+            lead.session_id,
+            TeamMessageNotification(
+                sender=teammate.agent_name,
+                team_name=teammate.team_name,
+            ),
+        )
+
+    @staticmethod
+    async def send_failure_notification(
+            session_id: str,
+            reason: str,
+            *,
+            phase: str = "runtime",
+    ) -> None:
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is None:
+            return
+
+        lead = teammate_manager.get_lead(teammate.team_name)
+        if lead is None:
+            return
+
+        payload = {
+            "type": "failure_notification",
+            "from": teammate.agent_name,
+            "timestamp": TeamMailbox._now_iso(),
+            "phase": phase,
+            "reason": reason,
+        }
         await InboxStorage.append(
             lead.agent_name,
             teammate.team_name,

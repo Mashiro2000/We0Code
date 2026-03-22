@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from typing import Optional
+from typing import Optional, cast
 
 from loguru import logger
+from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
-from we0_agent.core.session.helper.loop_helper import PromptInput
+from we0_agent.common.domain.entities.bus_message import AgentRuntimeClosedPayload
+from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
+from we0_agent.core.session.helper.loop_helper import PromptInput, PromptPartInput
 from we0_agent.core.session.message import MessageModel, TextPart
 from we0_agent.core.team.mailbox import TeamMailbox
 from we0_agent.core.team.runtime import TeamRuntimeStore
@@ -15,108 +18,221 @@ from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.team.teammate_manager import teammate_manager
 
 
-async def _run_turn(
-        *,
-        session_id: str,
-        prompt: str,
-        agent: Optional[str],
-        model: Optional[MessageModel],
-        mode: AgentMode,
-        source: Optional[ChannelSource],
-        user_id: Optional[str],
-):
-    from we0_agent.core.session.prompt import SessionPrompt
+class TeammateStartupError(RuntimeError):
+    pass
 
-    return await SessionPrompt.prompt(
-        PromptInput(
-            session_id=session_id,
-            model=model,
-            agent=agent,
-            mode=mode,
-            source=source,
-            user_id=user_id,
-            parts=[TextPart(id="", session_id="", message_id="", text=prompt)],
+
+class TeammateLoopConfig(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    session_id: str
+    team_name: str
+    agent_name: str
+    initial_prompt: str
+    initial_agent: str
+    initial_model: MessageModel | object
+    mode: AgentMode
+    source: Optional[ChannelSource]
+    user_id: Optional[str]
+    poll_interval_seconds: float = 0.5
+    startup_barrier: asyncio.Future[None] | None = None
+
+
+class TeammateLoopRunner:
+    @staticmethod
+    def signal_startup_ready(startup_barrier: asyncio.Future[None] | None) -> None:
+        if startup_barrier is not None and not startup_barrier.done():
+            startup_barrier.set_result(None)
+
+    @staticmethod
+    def signal_startup_failed(
+            startup_barrier: asyncio.Future[None] | None,
+            *,
+            agent_name: str,
+            error: BaseException,
+    ) -> None:
+        if startup_barrier is None or startup_barrier.done():
+            return
+        reason = str(error).strip() or error.__class__.__name__
+        startup_barrier.set_exception(
+            TeammateStartupError(f"Teammate '{agent_name}' failed during startup: {reason}")
         )
-    )
 
+    @staticmethod
+    def consume_stop_after_turn(session_id: str) -> bool:
+        if not teammate_manager.consume_stop_request(session_id):
+            return False
+        logger.info("[TeammateLoop] stop requested after turn session={}", session_id)
+        return True
 
-def _consume_stop_after_turn(session_id: str) -> bool:
-    if not teammate_manager.consume_stop_request(session_id):
-        return False
-    logger.info("[TeammateLoop] stop requested after turn session={}", session_id)
-    return True
+    @staticmethod
+    async def publish_closed_event(
+            config: TeammateLoopConfig,
+            *,
+            close_reason: str,
+            final_status: str,
+    ) -> None:
+        teammate = teammate_manager.get_teammate(config.session_id)
+        await RuntimeEventPublisher.publish_agent_runtime_closed(
+            AgentRuntimeClosedPayload(
+                session_id=config.session_id,
+                parent_session_id=teammate.lead_session_id if teammate is not None else None,
+                kind="teammate",
+                persistent=True,
+                reason=close_reason,
+                final_status=final_status,
+                teammate_name=config.agent_name,
+                team_name=config.team_name,
+            )
+        )
 
+    @staticmethod
+    async def run_turn(
+            *,
+            session_id: str,
+            parts: list[TextPart],
+            agent: Optional[str],
+            model: Optional[MessageModel | object],
+            mode: AgentMode,
+            source: Optional[ChannelSource],
+            user_id: Optional[str],
+            variant: str | None = None,
+    ):
+        from we0_agent.core.session.prompt import SessionPrompt
 
-async def run_teammate_loop(
-        *,
-        session_id: str,
-        team_name: str,
-        agent_name: str,
-        initial_prompt: str,
-        initial_agent: str,
-        initial_model: MessageModel,
-        mode: AgentMode,
-        source: Optional[ChannelSource],
-        user_id: Optional[str],
-        poll_interval_seconds: float = 0.5,
-) -> None:
-    logger.info(
-        "[TeammateLoop] start session={} team={} agent={} mode={} source={}",
-        session_id,
-        team_name,
-        agent_name,
-        mode,
-        source,
-    )
-
-    try:
-        if initial_prompt.strip():
-            initial_result = await _run_turn(
+        prompt_model = model if isinstance(model, MessageModel) else None
+        return await SessionPrompt.prompt(
+            PromptInput(
                 session_id=session_id,
-                prompt=initial_prompt,
-                agent=initial_agent,
-                model=initial_model,
+                model=prompt_model,
+                agent=agent,
                 mode=mode,
                 source=source,
                 user_id=user_id,
+                variant=variant,
+                parts=cast(list[PromptPartInput], parts),
             )
-            if _consume_stop_after_turn(session_id):
-                return
-            await TeamMailbox.send_idle_notification(session_id, initial_result)
+        )
 
-        while True:
-            if teammate_manager.consume_stop_request(session_id):
-                logger.info("[TeammateLoop] stop requested session={}", session_id)
-                break
+    @staticmethod
+    async def run(config: TeammateLoopConfig) -> None:
+        logger.info(
+            "[TeammateLoop] start session={} team={} agent={} mode={} source={}",
+            config.session_id,
+            config.team_name,
+            config.agent_name,
+            config.mode,
+            config.source,
+        )
 
-            next_message = await TeamMailbox.claim_next_teammate_message(session_id)
-            if next_message is None:
-                await teammate_manager.wait_for_message(session_id, poll_interval_seconds)
-                continue
+        close_reason = "stopped"
+        final_status = "completed"
+        startup_ready = False
+        try:
+            if config.initial_prompt.strip():
+                initial_result = await TeammateLoopRunner.run_turn(
+                    session_id=config.session_id,
+                    parts=[TextPart(id="", session_id="", message_id="", text=config.initial_prompt)],
+                    agent=config.initial_agent,
+                    model=config.initial_model,
+                    mode=config.mode,
+                    source=config.source,
+                    user_id=config.user_id,
+                )
+                if TeammateLoopRunner.consume_stop_after_turn(config.session_id):
+                    close_reason = "shutdown_requested"
+                    return
+                await TeamMailbox.send_idle_notification(config.session_id, initial_result)
+                TeammateLoopRunner.signal_startup_ready(config.startup_barrier)
+                startup_ready = True
+            else:
+                TeammateLoopRunner.signal_startup_ready(config.startup_barrier)
+                startup_ready = True
 
-            wake_prompt = TeamMailbox.build_wake_prompt(session_id, [next_message])
-            turn_result = await _run_turn(
-                session_id=session_id,
-                prompt=wake_prompt.prompt,
-                agent=wake_prompt.agent,
-                model=None,
-                mode=mode,
-                source=source,
-                user_id=user_id,
+            while True:
+                if teammate_manager.consume_stop_request(config.session_id):
+                    logger.info("[TeammateLoop] stop requested session={}", config.session_id)
+                    close_reason = "shutdown_requested"
+                    break
+
+                next_message = await TeamMailbox.claim_next_teammate_message(config.session_id)
+                if next_message is None:
+                    await teammate_manager.wait_for_message(
+                        config.session_id,
+                        config.poll_interval_seconds,
+                    )
+                    continue
+
+                wake_prompt = TeamMailbox.build_wake_prompt(config.session_id, [next_message])
+                try:
+                    turn_result = await TeammateLoopRunner.run_turn(
+                        session_id=config.session_id,
+                        parts=TeamMailbox.build_injected_turn_parts(
+                            team_name=config.team_name,
+                            sender=next_message.from_agent,
+                            attachment=TeamMailbox.render_messages([next_message]),
+                            wake_prompt=wake_prompt.prompt,
+                        ),
+                        agent=wake_prompt.agent,
+                        model=None,
+                        mode=config.mode,
+                        source=config.source,
+                        user_id=config.user_id,
+                        variant="team_message",
+                    )
+                finally:
+                    teammate_manager.clear_claimed_message(config.session_id)
+                if TeammateLoopRunner.consume_stop_after_turn(config.session_id):
+                    close_reason = "shutdown_requested"
+                    break
+                await TeamMailbox.send_idle_notification(config.session_id, turn_result)
+        except asyncio.CancelledError:
+            if not startup_ready:
+                TeammateLoopRunner.signal_startup_failed(
+                    config.startup_barrier,
+                    agent_name=config.agent_name,
+                    error=RuntimeError("startup cancelled"),
+                )
+            logger.info("[TeammateLoop] cancelled session={}", config.session_id)
+            close_reason = "cancelled"
+            final_status = "cancelled"
+            raise
+        except Exception as exc:
+            if not startup_ready:
+                TeammateLoopRunner.signal_startup_failed(
+                    config.startup_barrier,
+                    agent_name=config.agent_name,
+                    error=exc,
+                )
+            else:
+                with suppress(Exception):
+                    await TeamMailbox.send_failure_notification(
+                        config.session_id,
+                        str(exc).strip() or exc.__class__.__name__,
+                    )
+            close_reason = "failed"
+            final_status = "failed"
+            logger.exception(
+                "[TeammateLoop] crashed session={} team={} agent={}",
+                config.session_id,
+                config.team_name,
+                config.agent_name,
             )
-            if _consume_stop_after_turn(session_id):
-                break
-            await TeamMailbox.send_idle_notification(session_id, turn_result)
-    except asyncio.CancelledError:
-        logger.info("[TeammateLoop] cancelled session={}", session_id)
-        raise
-    except Exception:
-        logger.exception("[TeammateLoop] crashed session={} team={} agent={}", session_id, team_name, agent_name)
-    finally:
-        teammate_manager.clear_loop_task(session_id)
-        with suppress(Exception):
-            await TeamRuntimeStore.remove_teammate(team_name, agent_name)
-        with suppress(Exception):
-            await TeamConfigStore.remove_member(team_name, agent_name)
-        teammate_manager.unregister(session_id)
-        logger.info("[TeammateLoop] exited session={} team={} agent={}", session_id, team_name, agent_name)
+        finally:
+            await TeammateLoopRunner.publish_closed_event(
+                config,
+                close_reason=close_reason,
+                final_status=final_status,
+            )
+            teammate_manager.clear_loop_task(config.session_id)
+            with suppress(Exception):
+                await TeamRuntimeStore.remove_teammate(config.team_name, config.agent_name)
+            with suppress(Exception):
+                await TeamConfigStore.remove_member(config.team_name, config.agent_name)
+            teammate_manager.unregister(config.session_id)
+            logger.info(
+                "[TeammateLoop] exited session={} team={} agent={}",
+                config.session_id,
+                config.team_name,
+                config.agent_name,
+            )

@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Literal, TypeVar, cast, get_args
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
 from we0_agent.core.plugins.types import Plugin, PluginContext, RuntimeHookName
 
@@ -21,7 +21,7 @@ _TS_PLUGIN_SUFFIXES = {".ts", ".mts", ".cts", ".tsx"}
 _BRIDGE_SCRIPT = Path(__file__).with_name("opencode_bridge.mjs")
 _JS_RUNTIME = Literal["auto", "node", "bun"]
 _BUN_API_PATTERN = re.compile(r"\bBun\s*\.")
-_T = TypeVar("_T")
+_T = TypeVar("_T", bound=BaseModel)
 
 
 def load_opencode_plugin(
@@ -408,7 +408,7 @@ def _coerce_output_model(hook_name: str, current: _T, payload: dict[str, Any]) -
         if messages is not None:
             normalized["messages"] = _message_with_parts_list_adapter().validate_python(messages)
 
-    return current.__class__.model_validate(normalized)
+    return type(current).model_validate(normalized)
 
 
 @lru_cache(maxsize=1)

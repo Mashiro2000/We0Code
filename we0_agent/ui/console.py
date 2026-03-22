@@ -7,6 +7,17 @@ from rich.syntax import Syntax
 from rich.text import Text
 from rich.theme import Theme
 
+_REJECTION_TEXT_MARKERS = (
+    "[request interrupted by user]",
+    "[request interrupted by user for tool use]",
+    "the user rejected permission to use this specific tool call.",
+    "the user rejected permission to use this specific tool call with the following feedback:",
+    "permission rejected by user",
+    "the user dismissed this question",
+    "shutdown rejected.",
+    "plan approval rejected.",
+)
+
 _NEUTRAL_MARKDOWN_THEME = Theme(
     {
         "markdown.paragraph": "none",
@@ -123,6 +134,30 @@ class _MarkdownRenderable:
 
 def render_markdown(markup: str, *, prefix: str | None = None) -> RenderableType:
     return _MarkdownRenderable(markup, prefix=prefix)
+
+
+def is_rejection_text(text: str) -> bool:
+    normalized = (text or "").strip().lower()
+    if not normalized:
+        return False
+    return any(
+        normalized == marker or normalized.startswith(marker)
+        for marker in _REJECTION_TEXT_MARKERS
+    )
+
+
+def render_assistant_text(markup: str, *, prefix: str | None = None) -> RenderableType:
+    if not is_rejection_text(markup):
+        return render_markdown(markup, prefix=prefix)
+
+    lines = (markup or "").splitlines() or [""]
+    rendered = Text()
+    for index, line in enumerate(lines):
+        line_prefix = prefix if index == 0 else (" " * len(prefix) if prefix else "")
+        rendered.append(f"{line_prefix or ''}{line}", style="bold red")
+        if index != len(lines) - 1:
+            rendered.append("\n")
+    return rendered
 
 
 console = Console(highlight=False, theme=_NEUTRAL_MARKDOWN_THEME)

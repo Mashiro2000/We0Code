@@ -320,24 +320,28 @@ async def stream(stream_input: StreamInput):
 
     prepared = await _prepare_call(stream_input)
 
-    response = await litellm.acompletion(
-        model=prepared.model,
-        api_key=prepared.api_key,
-        base_url=prepared.base_url,
-        messages=prepared.messages,
-        tools=prepared.tools,
-        tool_choice=prepared.tool_choice,
-        temperature=prepared.temperature,
-        top_p=prepared.top_p,
-        max_tokens=prepared.max_tokens,
-        reasoning_effort=prepared.reasoning_effort,
-        verbosity=prepared.verbosity,
-        thinking=cast(Any, prepared.thinking),
-        extra_headers=prepared.extra_headers,
-        extra_body=prepared.extra_body,
-        stream=True,
-        stream_options={"include_usage": True},
-    )
+    request_kwargs: dict[str, Any] = {
+        "model": prepared.model,
+        "api_key": prepared.api_key,
+        "base_url": prepared.base_url,
+        "messages": prepared.messages,
+        "temperature": prepared.temperature,
+        "top_p": prepared.top_p,
+        "max_tokens": prepared.max_tokens,
+        "reasoning_effort": prepared.reasoning_effort,
+        "verbosity": prepared.verbosity,
+        "thinking": cast(Any, prepared.thinking),
+        "extra_headers": prepared.extra_headers,
+        "extra_body": prepared.extra_body,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if prepared.tools is not None:
+        request_kwargs["tools"] = prepared.tools
+    if prepared.tool_choice is not None and prepared.tools:
+        request_kwargs["tool_choice"] = prepared.tool_choice
+
+    response = await litellm.acompletion(**request_kwargs)
 
     # Race with abort: abort_task created once (permanently ready after Event set),
     # each chunk creates new next_task to avoid duplicate abort coroutines
@@ -422,6 +426,31 @@ class PreparedLLMCall(BaseModel):
 async def _prepare_call(
         llm_input: Union[StreamInput, CompletionInput],
 ) -> PreparedLLMCall:
+    def _downgrade_tool_reference_blocks(
+            messages: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        downgraded = copy.deepcopy(messages)
+        for message in downgraded:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            referenced_tools: list[str] = []
+            kept_blocks: list[Any] = []
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_reference":
+                    tool_name = str(block.get("tool_name") or "").strip()
+                    if tool_name:
+                        referenced_tools.append(tool_name)
+                    continue
+                kept_blocks.append(block)
+            if not referenced_tools:
+                continue
+            message["content"] = [
+                {"type": "text", "text": f"Activated deferred tools: {', '.join(referenced_tools)}"},
+                *kept_blocks,
+            ]
+        return downgraded
+
     model_card = model_card_manager.find_model(llm_input.model_id, llm_input.provider_id)
     llm_params = resolve_llm_params(model_card)
 
@@ -482,6 +511,8 @@ async def _prepare_call(
         llm_input.model_id,
         getattr(llm_input, "cache_strategy", "default"),
     )
+    if not model_card.supports("defer_loading"):
+        all_messages = _downgrade_tool_reference_blocks(all_messages)
 
     chat_params = await PluginManager.trigger(
         "chat.params",

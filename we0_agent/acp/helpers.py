@@ -31,6 +31,7 @@ from we0_agent.core.session.message import (
     ToolStatePending,
     ToolStateRunning,
 )
+from we0_agent.core.session.message_access import ToolStateReader
 from we0_agent.ui.tool_labels import first_command_line
 from .models import PromptBlock
 
@@ -761,11 +762,9 @@ def tool_call_snapshot(part: ToolPart) -> dict[str, Any] | None:
         else:
             title = "Ready to code?"
 
-    state_input = getattr(part.state, "input", None)
-    state_metadata = getattr(part.state, "metadata", None)
     locations = tool_locations(
-        state_input if isinstance(state_input, dict) else {},
-        metadata=state_metadata if isinstance(state_metadata, dict) else None,
+        ToolStateReader.input_dict(part.state),
+        metadata=ToolStateReader.metadata_dict(part.state) or None,
     )
     return {
         "title": title,

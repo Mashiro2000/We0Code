@@ -21,12 +21,12 @@ from we0_agent.core.memory.cleanup import MemoryCleanup
 from we0_agent.core.memory.extraction import (
     MemoryExtraction,
 )
-from we0_agent.core.project.instance import Instance
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import (
     ExperimentalChatMessagesTransformHookInput,
     ExperimentalChatMessagesTransformHookOutput,
 )
+from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.compaction import SessionCompaction
 from we0_agent.core.session.context_builder import ContextBuilder
 from we0_agent.core.session.context_builders.base import SelectionCandidate
@@ -59,6 +59,7 @@ from we0_agent.core.session.message import (
     ToolStateRunning,
     UserMessage,
 )
+from we0_agent.core.session.message_access import ToolStateReader
 from we0_agent.core.session.processor import PermissionRejectedError, SessionProcessor, ascending_id, _now
 from we0_agent.core.session.prompt_suggestion import (
     begin_prompt_suggestion_request,
@@ -229,9 +230,9 @@ def _collect_used_memories(parts: List[Any]) -> List[Dict[str, str]]:
         if isinstance(part, TextPart) and (part.metadata or {}).get("source") == "semantic_memory":
             metadata = part.metadata or {}
         elif isinstance(part, ToolPart) and part.tool == Constants.ToolNames.RECALL:
-            if getattr(part.state, "status", None) != "completed":
+            if not ToolStateReader.is_completed(part.state):
                 continue
-            metadata = getattr(part.state, "metadata", None) or {}
+            metadata = ToolStateReader.metadata_dict(part.state)
         else:
             continue
 
@@ -280,7 +281,7 @@ async def _extract_memories_safe(session_id: str, *, is_group: bool = False, use
     try:
         # Incognito check (Alma L32018/L32145)
         row = await Session.get(session_id)
-        if row and hasattr(row, "is_incognito") and row.is_incognito:
+        if row and row.is_incognito:
             logger.debug("[Memory] skipping — session {} is incognito", session_id)
             return
 
@@ -289,7 +290,7 @@ async def _extract_memories_safe(session_id: str, *, is_group: bool = False, use
         # Dedup: check if last assistant message already extracted
         for mwp in reversed(msgs):
             if isinstance(mwp.info, AssistantMessage):
-                metadata = getattr(mwp.info, "metadata", None) or {}
+                metadata = mwp.info.metadata or {}
                 if isinstance(metadata, dict) and metadata.get("memoryExtracted"):
                     logger.debug("[Memory] already extracted for session={}", session_id)
                     return
@@ -406,13 +407,32 @@ def _is_completed_assistant_reply(message: AssistantMessage | None) -> bool:
     )
 
 
+def _has_completed_reply_for_last_user(
+        msgs: list[MessageWithParts],
+        *,
+        last_user: UserMessage | None,
+        last_user_idx: int,
+) -> bool:
+    if last_user is None:
+        return False
+    return any(
+        isinstance(mwp.info, AssistantMessage)
+        and mwp.info.parent_id == last_user.id
+        and _is_completed_assistant_reply(mwp.info)
+        for mwp in msgs[last_user_idx + 1:]
+    )
+
+
 def _queue_prompt_suggestion_if_enabled(
         session_id: str,
         *,
         last_user_id: str,
+        last_user_variant: str | None = None,
         msgs: list[MessageWithParts],
 ) -> None:
     if not init_prompt_suggestion_enabled():
+        return
+    if last_user_variant == "team_message":
         return
     suggestion_abort = begin_prompt_suggestion_request(
         session_id,
@@ -613,13 +633,16 @@ class SessionPrompt:
                         seeded_step = True
 
                     # --- 3. Check if should exit ---
-                    if (
-                            _is_completed_assistant_reply(last_assistant)
-                            and last_user_idx < last_assistant_idx
-                    ):
+                    should_exit = _has_completed_reply_for_last_user(
+                        msgs,
+                        last_user=last_user,
+                        last_user_idx=last_user_idx,
+                    )
+                    if should_exit:
                         _queue_prompt_suggestion_if_enabled(
                             session_id,
                             last_user_id=last_user.id,
+                            last_user_variant=last_user.variant,
                             msgs=msgs,
                         )
                         logger.info(f"exiting loop session_id={session_id}")
@@ -799,16 +822,12 @@ class SessionPrompt:
                         m.info.id for m in msgs if isinstance(m.info, UserMessage)
                     }
 
-                    # Inject MAX_STEPS on last step
-                    if is_last_step:
-                        model_messages = model_messages + [
-                            {"role": "assistant", "content": _MAX_STEPS},
-                        ]
-
                     # Build system prompts via ContextBuilder (dual-track: TUI vs IM).
                     # IM skills are injected into ze, not persisted on the user message.
                     system_prompts = await ctx_builder.build_system(selected_skills=selected_skills)
-                    # Project AGENT.md reminders stay on the first user message; ze remains Alma-centric here.
+                    if is_last_step:
+                        system_prompts = [*system_prompts, _MAX_STEPS]
+                    # Project AGENTS.md reminders stay on the first user message; ze remains Alma-centric here.
 
                     stream_input = StreamInput(
                         provider_id=provider_id,
@@ -822,7 +841,11 @@ class SessionPrompt:
                         tools=resolved.litellm_tools if not is_last_step else None,  # Disable tools on last step
                         temperature=agent.temperature if agent else None,
                         top_p=agent.top_p if agent else None,
-                        **resolve_stream_reasoning_options(agent=agent, provider_id=provider_id),
+                        **(await resolve_stream_reasoning_options(
+                            agent=agent,
+                            provider_id=provider_id,
+                            session_id=session_id,
+                        )),
                     )
 
                     # --- 8. Execute processor + tool loop ---
@@ -993,11 +1016,17 @@ class SessionPrompt:
                             appended.append({"role": "user", "content": notif_blocks})
                             logger.info(f"[notify] injected {len(pending)} notifications as user content blocks")
 
-                        # Running user queue message injection: no_reply=True messages enter current flow immediately
+                        # New user turns written while this loop is busy must be picked up as a
+                        # fresh outer-loop turn. Appending them into the current continuation
+                        # would keep the old parent_id and can double-run the same intent once
+                        # the outer loop notices the pending follow-up.
                         queued_msgs = await drain_new_user_messages_for_model(session_id, seen_user_ids)
                         if queued_msgs:
-                            appended.extend(queued_msgs)
-                            logger.info(f"[queue] injected {len(queued_msgs)} queued user message(s) during work")
+                            logger.info(
+                                "[queue] detected {} queued user message(s); restart outer loop on latest turn",
+                                len(queued_msgs),
+                            )
+                            break
 
                         model_messages = model_messages + appended
 
@@ -1041,7 +1070,11 @@ class SessionPrompt:
                             agent=last_user.agent,
                             user_message=last_user,
                             tools=resolved.litellm_tools,
-                            **resolve_stream_reasoning_options(agent=agent, provider_id=provider_id),
+                            **(await resolve_stream_reasoning_options(
+                                agent=agent,
+                                provider_id=provider_id,
+                                session_id=session_id,
+                            )),
                         )
                         result = await processor.process(stream_input)
 
@@ -1062,13 +1095,22 @@ class SessionPrompt:
                             and _is_completed_assistant_reply(processor.message)
                     ):
                         final_msgs = filter_compacted(await Session.stream_messages(session_id))
-                        _queue_prompt_suggestion_if_enabled(
-                            session_id,
-                            last_user_id=last_user.id,
-                            msgs=final_msgs,
+                        final_last_user, final_last_user_idx, _final_last_assistant, _final_last_assistant_idx, _final_last_finished, _final_tasks = extract_markers(
+                            final_msgs
                         )
-                        logger.info(f"exiting loop session_id={session_id}")
-                        break
+                        if _has_completed_reply_for_last_user(
+                                final_msgs,
+                                last_user=final_last_user,
+                                last_user_idx=final_last_user_idx,
+                        ):
+                            _queue_prompt_suggestion_if_enabled(
+                                session_id,
+                                last_user_id=final_last_user.id,
+                                last_user_variant=final_last_user.variant,
+                                msgs=final_msgs,
+                            )
+                            logger.info(f"exiting loop session_id={session_id}")
+                            break
 
                     continue  # result == "continue" → next iteration
 

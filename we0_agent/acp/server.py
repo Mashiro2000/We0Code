@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-import re
 from typing import Any
 
 import acp
@@ -42,10 +43,12 @@ from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import SessionInfo as RuntimeSessionInfo
+from we0_agent.core.commands import CommandSpec, CommandTemplateRenderer, ModelReferenceParser
 from we0_agent.core.session.message import AssistantMessage, MessageModel
 from we0_agent.core.session.message import FilePart, ReasoningPart, TextPart, ToolPart, UserMessage
-from we0_agent.core.session.session import MessageWithParts
-from we0_agent.core.session.thinking_state import get_thinking_enabled, set_thinking_enabled
+from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.core.session.session_config import SessionConfig, SessionProjectRootResolver
+from we0_agent.core.team.message_visibility import TeamMessageVisibility
 from we0_agent.core.team.runtime import TeamRuntimeRecovery
 from . import runtime
 from .client_tools import has_client_tool_overrides, normalize_client_capabilities
@@ -149,15 +152,20 @@ class ACPServer(acp.Agent):
     ) -> NewSessionResponse:
         self._validate_cwd(cwd)
         info = await self._run_in_project(cwd, self._create_runtime_session_info)
-        current_model = self._default_message_model()
+        runtime_config = await self._run_in_project(
+            cwd,
+            lambda session_id=info.id: self._load_runtime_session_config(session_id),
+        )
         current_mode_id = await self._run_in_project(cwd, self._default_session_mode_id)
         effective_mcp_servers = self._effective_mcp_servers(info.id, mcp_servers)
         await self._configure_session_mcp(info.id, info.directory, effective_mcp_servers)
         self._remember_session(
             info=info,
-            model=current_model,
+            model=runtime_config.model,
+            thinking_enabled=runtime_config.thinking_enabled,
             mode_id=current_mode_id,
             mcp_servers=effective_mcp_servers,
+            config=self._acp_config_from_session_config(runtime_config),
         )
         config_options, model_state, mode_state = await self._session_state_payload(self._sessions[info.id])
         self._schedule_session_setup_updates(info.id)
@@ -182,15 +190,20 @@ class ACPServer(acp.Agent):
         info = await self._run_in_project(cwd, lambda: self._get_runtime_session_info(session_id))
         if info is None:
             return None
-        current_model = await self._effective_session_model(info.directory, session_id)
+        runtime_config = await self._run_in_project(
+            cwd,
+            lambda resolved_session_id=session_id: self._load_runtime_session_config(resolved_session_id),
+        )
         current_mode_id = await self._effective_session_mode(info.directory, session_id)
         effective_mcp_servers = self._effective_mcp_servers(session_id, mcp_servers)
         await self._configure_session_mcp(session_id, info.directory, effective_mcp_servers)
         self._remember_session(
             info=info,
-            model=current_model,
+            model=runtime_config.model,
+            thinking_enabled=runtime_config.thinking_enabled,
             mode_id=current_mode_id,
             mcp_servers=effective_mcp_servers,
+            config=self._acp_config_from_session_config(runtime_config),
         )
         try:
             await self._run_in_project(cwd, lambda: TeamRuntimeRecovery.recover_for_session(info.id))
@@ -251,14 +264,21 @@ class ACPServer(acp.Agent):
     ) -> SetSessionModelResponse | None:
         session = self._require_session(session_id)
         try:
-            session.model = self._resolve_message_model(model_id)
+            session.model = await self._run_in_project(
+                session.cwd,
+                lambda: self._resolve_message_model(model_id),
+            )
         except KeyError as exc:
             raise RequestError.invalid_params({
                 "sessionId": session_id,
                 "modelId": model_id,
                 "reason": str(exc),
             }) from exc
-        await self._send_config_options_update(session)
+        await self._run_in_project(
+            session.cwd,
+            lambda current_model=session.model: Session.set_model(session_id, current_model),
+        )
+        await self._refresh_project_runtime_state(session.cwd)
         return SetSessionModelResponse()
 
     async def set_config_option(
@@ -289,8 +309,12 @@ class ACPServer(acp.Agent):
                     "value": value,
                     "reason": "thinking_mode must be one of: on, off",
                 })
-            set_thinking_enabled(value == "on", persist=False)
-            await self._broadcast_config_options_update()
+            session.thinking_enabled = value == "on"
+            await self._run_in_project(
+                session.cwd,
+                lambda enabled=session.thinking_enabled: Session.set_thinking_enabled(session_id, enabled),
+            )
+            await self._refresh_project_runtime_state(session.cwd)
             return SetSessionConfigOptionResponse(
                 config_options=await self._session_config_options(session),
             )
@@ -305,7 +329,32 @@ class ACPServer(acp.Agent):
                 "reason": str(exc),
             }) from exc
 
-        await self._send_config_options_update(session)
+        if config_id == "permission_mode":
+            await self._run_in_project(
+                session.cwd,
+                lambda permission_mode=session.config.permission_mode: Session.set_permission_mode(
+                    session_id,
+                    permission_mode,
+                ),
+            )
+        elif config_id == "reasoning_visibility":
+            await self._run_in_project(
+                session.cwd,
+                lambda reasoning_visibility=session.config.reasoning_visibility: Session.set_reasoning_visibility(
+                    session_id,
+                    reasoning_visibility,
+                ),
+            )
+        elif config_id == "usage_updates":
+            await self._run_in_project(
+                session.cwd,
+                lambda usage_updates=session.config.usage_updates: Session.set_usage_updates(
+                    session_id,
+                    usage_updates,
+                ),
+            )
+
+        await self._refresh_project_runtime_state(session.cwd)
 
         return SetSessionConfigOptionResponse(
             config_options=await self._session_config_options(session),
@@ -331,9 +380,9 @@ class ACPServer(acp.Agent):
 
         session.active_prompt = task
         try:
-            if command_call := parse_command_prompt(prompt):
+            if command_call := parse_command_prompt(prompt, cwd=session.cwd):
                 command, args = command_call
-                return await self._run_command(session, command.name, args)
+                return await self._run_command(session, command, args)
             return await self._run_prompt_turn(session, prompt)
         finally:
             session.active_prompt = None
@@ -363,23 +412,21 @@ class ACPServer(acp.Agent):
             cwd,
             lambda info=parent_info: self._create_runtime_fork_session_info(info),
         )
-        current_model = await self._effective_session_model(parent_info.directory, session_id)
+        child_runtime_config = await self._run_in_project(
+            cwd,
+            lambda child_session_id=child_info.id: self._load_runtime_session_config(child_session_id),
+        )
         current_mode_id = await self._effective_session_mode(parent_info.directory, session_id)
         effective_mcp_servers = self._effective_mcp_servers(session_id, mcp_servers)
         await self._configure_session_mcp(child_info.id, child_info.directory, effective_mcp_servers)
 
-        parent_session = self._sessions.get(session_id)
-        inherited_config = (
-            parent_session.config.model_copy(deep=True)
-            if parent_session is not None else ACPConfigState()
-        )
-
         self._remember_session(
             info=child_info,
-            model=current_model,
+            model=child_runtime_config.model,
+            thinking_enabled=child_runtime_config.thinking_enabled,
             mode_id=current_mode_id,
             mcp_servers=effective_mcp_servers,
-            config=inherited_config,
+            config=self._acp_config_from_session_config(child_runtime_config),
         )
         config_options, model_state, mode_state = await self._session_state_payload(self._sessions[child_info.id])
         self._schedule_session_setup_updates(child_info.id)
@@ -465,6 +512,7 @@ class ACPServer(acp.Agent):
             *,
             info: RuntimeSessionInfo,
             model: MessageModel,
+            thinking_enabled: bool,
             mode_id: str,
             mcp_servers: list[McpServer],
             config: ACPConfigState | None = None,
@@ -474,6 +522,7 @@ class ACPServer(acp.Agent):
             session_id=info.id,
             cwd=info.directory,
             model=model,
+            thinking_enabled=existing.thinking_enabled if existing is not None else thinking_enabled,
             mode_id=existing.mode_id if existing is not None else mode_id,
             accumulated_cost=existing.accumulated_cost if existing is not None else 0.0,
             config=existing.config if existing is not None else (
@@ -491,23 +540,6 @@ class ACPServer(acp.Agent):
 
         existing = self._sessions.get(session_id)
         return list(existing.mcp_servers) if existing is not None else []
-
-    async def _effective_session_model(self, cwd: str, session_id: str) -> MessageModel:
-        existing = self._sessions.get(session_id)
-        if existing is not None:
-            return existing.model
-
-        try:
-            persisted = await self._run_in_project(
-                cwd,
-                lambda: self._get_runtime_session_model(session_id),
-            )
-        except Exception:
-            persisted = None
-        if persisted is not None:
-            return persisted
-
-        return self._default_message_model()
 
     async def _effective_session_mode(self, cwd: str, session_id: str) -> str:
         existing = self._sessions.get(session_id)
@@ -554,17 +586,10 @@ class ACPServer(acp.Agent):
             runtime_result: PromptTurnRuntimeResult,
     ) -> PromptResponse:
         result = runtime_result.result
-        model_changed = False
         mode_changed = False
         stop_reason: str = "end_turn"
         usage = None
         if result is not None and isinstance(result.info, AssistantMessage):
-            previous_model_id = runtime.acp_model_id(session.model)
-            session.model = MessageModel(
-                provider_id=result.info.provider_id,
-                model_id=result.info.model_id,
-            )
-            model_changed = runtime.acp_model_id(session.model) != previous_model_id
             session.accumulated_cost += float(result.info.cost or 0.0)
             usage = build_prompt_usage(result.info)
             if (
@@ -579,7 +604,7 @@ class ACPServer(acp.Agent):
                 mode_changed = True
                 await self._send_mode_update(session)
                 await self._send_available_commands_update(session)
-            if getattr(result.info.error, "name", None) == "MessageAbortedError":
+            if result.info.error is not None and result.info.error.name == "MessageAbortedError":
                 return PromptResponse(stop_reason="cancelled", usage=usage)
             if (result.info.finish or "").lower() == "length":
                 stop_reason = "max_tokens"
@@ -587,20 +612,42 @@ class ACPServer(acp.Agent):
             if rendered_error and not runtime_result.visible_output_emitted:
                 await self._send_session_update(session.session_id, acp.update_agent_message_text(rendered_error))
 
-        if model_changed or mode_changed:
+        if mode_changed:
             await self._send_config_options_update(session)
 
         return PromptResponse(stop_reason=stop_reason, usage=usage)
 
-    async def _run_command(self, session: DemoSession, command_name: str, args: str) -> PromptResponse:
-        if command_name == "/help":
+    async def _run_command(
+            self,
+            session: DemoSession,
+            command: CommandSpec,
+            args: str,
+    ) -> PromptResponse:
+        command_name = f"/{command.name}"
+        if command.kind == "markdown":
+            rendered = await CommandTemplateRenderer.render(command, args, cwd=session.cwd)
+            model_override = ModelReferenceParser.parse(command.model)
+            runtime_result = await self._run_in_project(
+                session.cwd,
+                lambda rendered_prompt=rendered, agent_override=command.agent, model_override=model_override: (
+                    self._run_runtime_prompt_turn(
+                        session,
+                        [acp.text_block(rendered_prompt)],
+                        agent_override=agent_override,
+                        model_override=model_override,
+                    )
+                ),
+            )
+            return await self._prompt_response_from_runtime_result(session, runtime_result)
+
+        if command.name == "help":
             await self._send_session_update(
                 session.session_id,
-                acp.update_agent_message_text(command_help_text()),
+                acp.update_agent_message_text(command_help_text(session.cwd)),
             )
             return PromptResponse(stop_reason="end_turn")
 
-        if command_name == "/mode":
+        if command.name == "mode":
             requested_mode = args.strip()
             if requested_mode:
                 await self.set_session_mode(session_id=session.session_id, mode_id=requested_mode)
@@ -619,7 +666,7 @@ class ACPServer(acp.Agent):
                 )
             return PromptResponse(stop_reason="end_turn")
 
-        if command_name == "/model":
+        if command.name == "model":
             requested_model = args.strip()
             if requested_model:
                 await self.set_session_model(session_id=session.session_id, model_id=requested_model)
@@ -636,12 +683,12 @@ class ACPServer(acp.Agent):
                 )
             return PromptResponse(stop_reason="end_turn")
 
-        if command_name == "/thinking":
+        if command.name == "thinking":
             requested_value = args.strip().lower()
             if not requested_value:
                 await self._send_session_update(
                     session.session_id,
-                    acp.update_agent_message_text(build_thinking_summary(get_thinking_enabled())),
+                    acp.update_agent_message_text(build_thinking_summary(session.thinking_enabled)),
                 )
                 return PromptResponse(stop_reason="end_turn")
             if requested_value not in {"on", "off"}:
@@ -650,8 +697,15 @@ class ACPServer(acp.Agent):
                     "command": command_name,
                     "reason": "thinking must be one of: on, off",
                 })
-            set_thinking_enabled(requested_value == "on", persist=False)
-            await self._broadcast_config_options_update()
+            session.thinking_enabled = requested_value == "on"
+            await self._run_in_project(
+                session.cwd,
+                lambda enabled=session.thinking_enabled: Session.set_thinking_enabled(
+                    session.session_id,
+                    enabled,
+                ),
+            )
+            await self._refresh_project_runtime_state(session.cwd)
             await self._send_session_update(
                 session.session_id,
                 acp.update_agent_message_text(
@@ -660,7 +714,7 @@ class ACPServer(acp.Agent):
             )
             return PromptResponse(stop_reason="end_turn")
 
-        if command_name == "/compact":
+        if command.name == "compact":
             runtime_result = await self._run_in_project(
                 session.cwd,
                 lambda: self._run_runtime_parts_prompt_turn(
@@ -670,7 +724,7 @@ class ACPServer(acp.Agent):
             )
             return await self._prompt_response_from_runtime_result(session, runtime_result)
 
-        if command_name == "/init":
+        if command.name == "init":
             runtime_result = await self._run_in_project(
                 session.cwd,
                 lambda: self._run_runtime_prompt_turn(
@@ -681,7 +735,7 @@ class ACPServer(acp.Agent):
             )
             return await self._prompt_response_from_runtime_result(session, runtime_result)
 
-        if command_name == "/todos":
+        if command.name == "todos":
             await self._send_session_update(
                 session.session_id,
                 acp.update_agent_message_text(
@@ -716,10 +770,21 @@ class ACPServer(acp.Agent):
                 exc,
             )
             return
+        team_message_turn_ids = TeamMessageVisibility.collect_turn_ids(history)
         for message in history:
-            await self._replay_message(message, session=session)
+            await self._replay_message(
+                message,
+                session=session,
+                team_message_turn_ids=team_message_turn_ids,
+            )
 
-    async def _replay_message(self, message: MessageWithParts, *, session: DemoSession) -> None:
+    async def _replay_message(
+            self,
+            message: MessageWithParts,
+            *,
+            session: DemoSession,
+            team_message_turn_ids: set[str],
+    ) -> None:
         info = message.info
         if isinstance(info, UserMessage):
             for part in message.parts:
@@ -758,16 +823,24 @@ class ACPServer(acp.Agent):
         if not isinstance(info, AssistantMessage):
             return
 
+        suppress_assistant_text = TeamMessageVisibility.is_team_message_reply(
+            message,
+            team_message_turn_ids,
+        )
         emitted_visible_output = False
         for part in message.parts:
             if isinstance(part, TextPart):
                 if part.ignored or not part.text:
+                    continue
+                if suppress_assistant_text:
                     continue
                 emitted_visible_output = True
                 await self._send_session_update(session.session_id, acp.update_agent_message_text(part.text))
                 continue
             if isinstance(part, ReasoningPart):
                 if session.config.reasoning_visibility != "show" or not part.text:
+                    continue
+                if suppress_assistant_text:
                     continue
                 emitted_visible_output = True
                 await self._send_session_update(session.session_id, acp.update_agent_thought_text(part.text))
@@ -848,7 +921,7 @@ class ACPServer(acp.Agent):
             session.session_id,
             AvailableCommandsUpdate(
                 session_update="available_commands_update",
-                available_commands=build_available_commands(),
+                available_commands=build_available_commands(session.cwd),
             ),
         )
 
@@ -864,6 +937,37 @@ class ACPServer(acp.Agent):
         for session in self._sessions.values():
             await self._send_config_options_update(session)
 
+    @staticmethod
+    def _project_scope_key(directory: str) -> str:
+        resolved = SessionProjectRootResolver.resolve(directory)
+        if resolved:
+            return resolved
+        return str(Path(directory).expanduser().resolve())
+
+    async def _refresh_project_runtime_state(self, cwd: str) -> None:
+        target_scope = self._project_scope_key(cwd)
+        matching_sessions = [
+            session
+            for session in self._sessions.values()
+            if self._project_scope_key(session.cwd) == target_scope
+        ]
+        if not matching_sessions:
+            return
+
+        runtime_config = await self._run_in_project(
+            matching_sessions[0].cwd,
+            lambda session_id=matching_sessions[0].session_id: self._load_runtime_session_config(session_id),
+        )
+        resolved_config = self._acp_config_from_session_config(runtime_config)
+
+        for session in matching_sessions:
+            session.model = runtime_config.model
+            session.thinking_enabled = runtime_config.thinking_enabled
+            session.config = resolved_config.model_copy(deep=True)
+
+        for session in matching_sessions:
+            await self._send_config_options_update(session)
+
     async def _send_plan_update(self, session: DemoSession) -> None:
         if self._client is None:
             return
@@ -872,8 +976,18 @@ class ACPServer(acp.Agent):
             build_plan_update(await self._session_plan_entries(session)),
         )
 
-    async def _run_in_project(self, cwd: str, fn: Callable[[], Awaitable[Any]]) -> Any:
-        return await runtime.run_in_project(cwd, fn, bootstrap=self._bootstrap_project_runtime)
+    async def _run_in_project(
+            self,
+            cwd: str,
+            fn: Callable[[], Awaitable[Any] | Any],
+    ) -> Any:
+        async def _invoke() -> Any:
+            result = fn()
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+        return await runtime.run_in_project(cwd, _invoke, bootstrap=self._bootstrap_project_runtime)
 
     async def _bootstrap_project_runtime(self) -> None:
         await runtime.bootstrap_project_runtime()
@@ -911,11 +1025,12 @@ class ACPServer(acp.Agent):
             prompt: list[PromptBlock],
             *,
             agent_override: str | None = None,
+            model_override: MessageModel | None = None,
     ) -> MessageWithParts | None:
         return await runtime.run_runtime_prompt(
             session,
             prompt,
-            model=session.model,
+            model=model_override or session.model,
             prompt_parts_loader=prompt_blocks_to_parts,
             agent_override=agent_override,
         )
@@ -926,6 +1041,7 @@ class ACPServer(acp.Agent):
             prompt: list[PromptBlock],
             *,
             agent_override: str | None = None,
+            model_override: MessageModel | None = None,
     ) -> PromptTurnRuntimeResult:
         if self._client is None:
             raise RequestError.internal_error({"reason": "client connection is not ready"})
@@ -936,6 +1052,7 @@ class ACPServer(acp.Agent):
                 session,
                 prompt,
                 agent_override=agent_override,
+                model_override=model_override,
             ),
             on_mode_change=lambda mode_id: self._apply_runtime_mode_change(session, mode_id),
             on_permission_mode_change=lambda permission_mode: self._apply_runtime_permission_mode_change(
@@ -993,6 +1110,20 @@ class ACPServer(acp.Agent):
     async def _get_runtime_session_model(self, session_id: str) -> MessageModel | None:
         return await runtime.get_runtime_session_model(session_id)
 
+    async def _load_runtime_session_config(self, session_id: str) -> SessionConfig:
+        return await Session.get_config(
+            session_id,
+            fallback_model=self._default_message_model(),
+        )
+
+    @staticmethod
+    def _acp_config_from_session_config(config: SessionConfig) -> ACPConfigState:
+        return ACPConfigState(
+            permission_mode=config.permission_mode,
+            reasoning_visibility=config.reasoning_visibility,
+            usage_updates=config.usage_updates,
+        )
+
     async def _session_plan_entries(self, session: DemoSession) -> list[PlanEntry]:
         return await self._run_in_project(
             session.cwd,
@@ -1035,6 +1166,7 @@ class ACPServer(acp.Agent):
                 session.config,
                 mode_state=mode_state,
                 model_state=model_state,
+                thinking_enabled=session.thinking_enabled,
             ),
             model_state,
             mode_state,

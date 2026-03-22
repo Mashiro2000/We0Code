@@ -6,10 +6,14 @@ from typing import TYPE_CHECKING, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.im.base import BaseIMChannel
 from we0_agent.core.im.models import IMAction, IMInboundMessage, IMRoute
+from we0_agent.core.project.bootstrap import instance_bootstrap
+from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.message import MessageModel
+from we0_agent.core.session.session import Session
+from we0_agent.core.storage import db as storage_db
 from we0_agent.core.storage.user_profile_storage import UserProfileStorage
 from we0_agent.ui.tasks_panel import build_task_snapshot
 
@@ -289,7 +293,7 @@ class _SessionTelegramCommand(BaseTelegramCommand):
 class _ModelTelegramCommand(BaseTelegramCommand):
     spec = TelegramCommandSpec(
         name="model",
-        description="Show or update the project default model.",
+        description="Show or update the current chat session model.",
         visibility="admin",
         menu_visible=False,
     )
@@ -304,55 +308,97 @@ class _ModelTelegramCommand(BaseTelegramCommand):
 
         selector = ctx.command.args.strip()
         if not selector:
-            provider_id = model_card_manager.default_provider
-            model_id = model_card_manager.default_model
+            current_model = await self._current_session_model(
+                project_dir=route.project_dir,
+                session_id=route.session_id,
+            )
             actions = [
                 IMAction(
                     id=f"model:{model.provider_id}/{model.id}",
                     label=f"{model.provider_id}/{model.id}",
                     value=f"/model {model.provider_id}/{model.id}",
-                    style="primary" if model.provider_id == provider_id and model.id == model_id else "default",
+                    style=(
+                        "primary"
+                        if model.provider_id == current_model.provider_id and model.id == current_model.model_id
+                        else "default"
+                    ),
                 )
                 for model in model_card_manager.get_all_models(kind="chat")
                 if model.provider_id
             ]
             return TelegramCommandResult(
                 text=(
-                    "Project default model:\n"
-                    f"- model: `{provider_id}/{model_id}`\n"
+                    "Current project model:\n"
+                    f"- model: `{current_model.provider_id}/{current_model.model_id}`\n"
+                    f"- session: `{route.session_id}`\n"
                     f"- project: `{route.project_dir}`\n\n"
-                    "Tap a model below to switch the project default."
+                    "Tap a model below to switch this project."
                 ),
                 actions=actions,
                 route=route,
             )
 
         try:
-            provider_id, model_id = model_card_manager.resolve_model_ids(selector, kind="chat")
+            provider_id, model_id = model_card_manager.resolve_model_ids(
+                selector,
+                kind="chat",
+                project_root=route.project_dir,
+            )
         except KeyError as exc:
             return TelegramCommandResult(
                 text=(
                     f"Unknown model selector `{selector}`.\n"
                     f"Reason: {exc}\n\n"
-                    "Use `/model` to open the picker, or `/model provider/model` to switch directly."
+                    "Use `/model` to open the picker, or `/model provider/model` to switch the project directly."
                 ),
                 route=route,
             )
 
-        SettingsStore.set_default_chat_model_selection(
-            provider_id,
-            model_id,
-            project_root=route.project_dir,
+        await self._set_session_model(
+            project_dir=route.project_dir,
+            session_id=route.session_id,
+            model=MessageModel(provider_id=provider_id, model_id=model_id),
         )
         return TelegramCommandResult(
             text=(
-                "Updated project default model.\n"
+                "Updated current project model.\n"
                 f"- model: `{provider_id}/{model_id}`\n"
+                f"- session: `{route.session_id}`\n"
                 f"- project: `{route.project_dir}`\n"
-                "- note: existing sessions may keep their current model history; use `/new` for a fresh session."
             ),
             route=route,
         )
+
+    @staticmethod
+    async def _current_session_model(
+            *,
+            project_dir: str,
+            session_id: str,
+    ) -> MessageModel:
+        async def _run() -> MessageModel:
+            await storage_db.init()
+            try:
+                return await Session.get_last_model(session_id)
+            except Exception:
+                return MessageModel(
+                    provider_id=model_card_manager.default_provider_for_project(project_dir),
+                    model_id=model_card_manager.default_model_for_project(project_dir),
+                )
+
+        return await Instance.provide(project_dir, _run, init=instance_bootstrap)
+
+    @staticmethod
+    async def _set_session_model(
+            *,
+            project_dir: str,
+            session_id: str,
+            model: MessageModel,
+    ) -> None:
+        async def _run() -> None:
+            await storage_db.init()
+            await Session.set_model(session_id, model)
+
+        await Instance.provide(project_dir, _run, init=instance_bootstrap)
 
 
 class _TasksTelegramCommand(BaseTelegramCommand):

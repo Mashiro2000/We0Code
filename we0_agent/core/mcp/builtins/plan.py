@@ -8,6 +8,8 @@ from loguru import logger
 from mcp.types import TextContent
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import AgentRuntimeModeChangedPayload
+from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import (
@@ -94,6 +96,18 @@ async def plan_enter(ctx: ToolContext) -> ToolResult:
     ))
 
     await ctx.tool_metadata(title="Switching to plan agent")
+    teammate = teammate_manager.get_teammate(ctx.tool_session_id)
+    await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+        AgentRuntimeModeChangedPayload(
+            session_id=ctx.tool_session_id,
+            parent_session_id=teammate.lead_session_id if teammate is not None else None,
+            mode="plan",
+            agent="plan",
+            trigger="plan_enter",
+            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(ctx.tool_session_id),
+            teammate_name=teammate.agent_name if teammate is not None else None,
+        )
+    )
     logger.info(f"[PlanEnter] Switching to plan agent, plan file: {plan}")
     return ToolResult(
         content=[TextContent(type="text", text=(
@@ -199,6 +213,17 @@ async def plan_exit(ctx: ToolContext) -> ToolResult:
     ))
 
     await ctx.tool_metadata(title="Switching to build agent")
+    await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+        AgentRuntimeModeChangedPayload(
+            session_id=ctx.tool_session_id,
+            parent_session_id=teammate.lead_session_id if teammate is not None else None,
+            mode="build",
+            agent="build",
+            trigger="plan_exit",
+            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(ctx.tool_session_id),
+            teammate_name=teammate.agent_name if teammate is not None else None,
+        )
+    )
     logger.info(f"[PlanExit] Switching to build agent, plan file: {plan}")
     return ToolResult(
         content=[TextContent(type="text", text=(

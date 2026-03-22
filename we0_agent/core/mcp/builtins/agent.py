@@ -10,11 +10,16 @@ from loguru import logger
 from mcp.types import TextContent
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import (
+    AgentRuntimeClosedPayload,
+    AgentRuntimeSpawnedPayload,
+)
 from we0_agent.common.domain.entities.permission import PermissionRule
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.agent_manager import agent_manager, BackgroundAgent
 from we0_agent.core.background.agent_output import AgentOutputWriter
 from we0_agent.core.background.notification import notification_manager, TaskNotification
+from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.mcp.builtins.utils.result_format import build_agent_result
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.permission import PermissionNext
@@ -25,10 +30,12 @@ from we0_agent.core.session.session import Session
 from we0_agent.core.team.mailbox import TeamMailbox
 from we0_agent.core.team.runtime import TeamRuntimeMember, TeamRuntimeStore
 from we0_agent.core.team.team_config import TeamConfigStore
-from we0_agent.core.team.teammate_loop import run_teammate_loop
+from we0_agent.core.team.teammate_loop import TeammateLoopConfig, TeammateLoopRunner
 from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
+
+_TEAMMATE_STARTUP_GRACE_SECONDS = 0.2
 
 _DESCRIPTION_TEMPLATE = """\
 Launch a new agent to handle complex, multistep tasks autonomously.
@@ -40,8 +47,8 @@ When using the Agent tool, you must specify a subagent_type parameter to select 
 
 To launch a persistent teammate in a team, pass `name`. If `team_name` is omitted, the current team
 context is used. In teammate mode, `subagent_type` is not required and the session becomes a full
-team agent instead of a one-shot subagent. You can also set `mode="plan"` to start the teammate in
-plan mode before implementation.
+team agent instead of a one-shot subagent. Do not pass `subagent_type` in teammate mode. You can
+also set `mode="plan"` to start the teammate in plan mode before implementation.
 
 When to use the Agent tool:
 - When you are instructed to execute custom slash commands. Use the Agent tool with the slash command invocation as the entire prompt. The slash command can take arguments. For example: Agent(description="Check the file", prompt="/check-file path/to/file.py")
@@ -156,6 +163,34 @@ async def _select_model(
         }
 
 
+async def _await_teammate_startup(
+        *,
+        teammate_name: str,
+        team_name: str,
+        startup_barrier: asyncio.Future[None],
+        loop_task: asyncio.Task[None],
+) -> None:
+    try:
+        await asyncio.wait_for(
+            asyncio.shield(startup_barrier),
+            timeout=_TEAMMATE_STARTUP_GRACE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        if loop_task.done():
+            await asyncio.gather(loop_task, return_exceptions=True)
+            raise ToolError(
+                f"Failed to start teammate '{teammate_name}' in team '{team_name}': "
+                "the teammate exited during startup"
+            )
+        return
+    except Exception as exc:
+        await asyncio.gather(loop_task, return_exceptions=True)
+        reason = str(exc).strip() or exc.__class__.__name__
+        raise ToolError(
+            f"Failed to start teammate '{teammate_name}' in team '{team_name}': {reason}"
+        ) from exc
+
+
 @mcp.tool(
     name=Constants.ToolNames.AGENT,
     description="Launch a new agent to handle complex, multistep tasks autonomously.",
@@ -192,6 +227,11 @@ async def agent_tool(
         )
 
     if is_teammate_mode:
+        if subagent_type is not None:
+            raise ToolError(
+                "subagent_type is not supported when spawning a teammate. "
+                'Omit "subagent_type" and use teammate mode with "name" and "team_name" only.'
+            )
         effective_plan_mode_required = plan_mode_required
         if mode == "plan":
             effective_plan_mode_required = True
@@ -294,24 +334,34 @@ async def agent_tool(
                 ),
             )
 
+            startup_barrier: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             loop_task = asyncio.create_task(
-                run_teammate_loop(
-                    session_id=session.id,
-                    team_name=normalized_team_name,
-                    agent_name=teammate_name,
-                    initial_prompt=prompt,
-                    initial_agent="plan" if effective_plan_mode_required else "build",
-                    initial_model=MessageModel(
-                        model_id=selected_model["model_id"],
-                        provider_id=selected_model["provider_id"],
-                    ),
-                    mode=ctx.tool_mode,
-                    source=ctx.tool_source,
-                    user_id=ctx.tool_user_id,
+                TeammateLoopRunner.run(
+                    TeammateLoopConfig(
+                        session_id=session.id,
+                        team_name=normalized_team_name,
+                        agent_name=teammate_name,
+                        initial_prompt=prompt,
+                        initial_agent="plan" if effective_plan_mode_required else "build",
+                        initial_model=MessageModel(
+                            model_id=selected_model["model_id"],
+                            provider_id=selected_model["provider_id"],
+                        ),
+                        mode=ctx.tool_mode,
+                        source=ctx.tool_source,
+                        user_id=ctx.tool_user_id,
+                        startup_barrier=startup_barrier,
+                    )
                 ),
                 name=f"teammate:{normalized_team_name}:{teammate_name}",
             )
             teammate_manager.set_loop_task(session.id, loop_task)
+            await _await_teammate_startup(
+                teammate_name=teammate_name,
+                team_name=normalized_team_name,
+                startup_barrier=startup_barrier,
+                loop_task=loop_task,
+            )
         except Exception:
             with suppress(Exception):
                 await TeamRuntimeStore.remove_teammate(normalized_team_name, teammate_name)
@@ -330,6 +380,22 @@ async def agent_tool(
             "plan_mode_required": effective_plan_mode_required,
         }
         await ctx.tool_metadata(title=description, metadata=base_metadata)
+        await RuntimeEventPublisher.publish_agent_runtime_spawned(
+            AgentRuntimeSpawnedPayload(
+                session_id=session.id,
+                parent_session_id=ctx.tool_session_id,
+                kind="teammate",
+                persistent=True,
+                title=f"{description} ({teammate_name}@{normalized_team_name} teammate)",
+                description=description,
+                teammate_name=teammate_name,
+                team_name=normalized_team_name,
+                mode=base_metadata["mode"],
+                plan_mode_required=effective_plan_mode_required,
+                color=color,
+                model=selected_model,
+            )
+        )
         return ToolResult(
             content=[TextContent(
                 type="text",
@@ -419,6 +485,18 @@ async def agent_tool(
         title=description,
         metadata=base_metadata,
     )
+    await RuntimeEventPublisher.publish_agent_runtime_spawned(
+        AgentRuntimeSpawnedPayload(
+            session_id=session.id,
+            parent_session_id=ctx.tool_session_id,
+            kind="subagent",
+            persistent=False,
+            title=f"{description} (@{agent_info.name} subagent)",
+            description=description,
+            agent_type=agent_info.name,
+            model=selected_model,
+        )
+    )
 
     tools_map = {
         Constants.PermissionNames.TODO_WRITE: False,
@@ -460,6 +538,17 @@ async def agent_tool(
                     duration_ms=duration_ms,
                 ),
             )
+            await RuntimeEventPublisher.publish_agent_runtime_closed(
+                AgentRuntimeClosedPayload(
+                    session_id=bg_agent.session_id,
+                    parent_session_id=bg_agent.parent_session_id,
+                    kind="subagent",
+                    persistent=False,
+                    reason=bg_agent.status,
+                    final_status=bg_agent.status,
+                    agent_type=bg_agent.agent_type,
+                )
+            )
 
         agent_manager.register(
             agent_id=session.id,
@@ -475,6 +564,17 @@ async def agent_tool(
 
         start_result = await agent_manager.start(session.id, _bg_prompt())
         if not start_result.success:
+            await RuntimeEventPublisher.publish_agent_runtime_closed(
+                AgentRuntimeClosedPayload(
+                    session_id=session.id,
+                    parent_session_id=ctx.tool_session_id,
+                    kind="subagent",
+                    persistent=False,
+                    reason="start_failed",
+                    final_status="failed",
+                    agent_type=agent_info.name,
+                )
+            )
             raise RuntimeError(start_result.error or "Failed to start background agent")
 
         output, result_metadata = build_agent_result(
@@ -530,8 +630,27 @@ async def agent_tool(
     fg_writer.start()
 
     fg_abort_task = asyncio.create_task(fg_watch_abort())
+    close_payload = AgentRuntimeClosedPayload(
+        session_id=session.id,
+        parent_session_id=ctx.tool_session_id,
+        kind="subagent",
+        persistent=False,
+        reason="completed",
+        final_status="completed",
+        agent_type=agent_info.name,
+    )
     try:
         result = await SessionPrompt.prompt(prompt_input)
+    except asyncio.CancelledError:
+        close_payload.reason = "cancelled"
+        close_payload.final_status = "cancelled"
+        await RuntimeEventPublisher.publish_agent_runtime_closed(close_payload)
+        raise
+    except Exception:
+        close_payload.reason = "failed"
+        close_payload.final_status = "failed"
+        await RuntimeEventPublisher.publish_agent_runtime_closed(close_payload)
+        raise
     finally:
         fg_abort_task.cancel()
         fg_writer.stop()
@@ -555,6 +674,7 @@ async def agent_tool(
     )
 
     logger.info(f"[Agent] task completed session_id={session.id} agent={agent_info.name}")
+    await RuntimeEventPublisher.publish_agent_runtime_closed(close_payload)
     return ToolResult(
         content=[TextContent(type="text", text=output)],
         structured_content=result_metadata,

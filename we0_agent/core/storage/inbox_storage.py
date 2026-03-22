@@ -17,6 +17,8 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import TeamMessageSentPayload
+from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.utils.lock import Lock
 
 
@@ -110,6 +112,18 @@ class InboxStorage:
             existing.append(message.to_file_dict())
             async with aiofiles.open(path, "w", encoding="utf-8") as f:
                 await f.write(json.dumps(existing, ensure_ascii=False, indent=2))
+        inspection = RuntimeEventPublisher.inspect_team_message(message.text)
+        await RuntimeEventPublisher.publish_team_message_sent(
+            TeamMessageSentPayload(
+                message_id=message.id,
+                team_name=team_name,
+                recipient_agent=agent_name,
+                from_agent=message.from_agent,
+                summary=message.summary,
+                structured=inspection.structured,
+                message_type=inspection.message_type,
+            )
+        )
         logger.debug(f"[InboxStorage] appended msg id={message.id} → {agent_name}@{team_name}")
 
     # ------------------------------------------------------------------

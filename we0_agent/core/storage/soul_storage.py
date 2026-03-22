@@ -17,7 +17,7 @@ _TRAIT_RE = re.compile(r"^\s*-\s+(?P<trait>.+?)\s*$", re.MULTILINE)
 
 
 class SoulStorage:
-    """Read/write helpers for ``~/.agents/SOUL.md``."""
+    """Read/write helpers for ``~/.we0claw/SOUL.md``."""
 
     MAX_EVOLVED_TRAITS = 15
 

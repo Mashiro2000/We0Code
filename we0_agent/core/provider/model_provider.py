@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 import tomllib
+from os import PathLike
 from pathlib import Path
 from typing import Dict, Optional
 
 from pydantic import BaseModel
 
-from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.model_card import ModelCard, ModelKind, ProviderCard
 from we0_agent.common.settings.settings import SettingsStore
 
@@ -29,6 +29,12 @@ class ModelTiers(BaseModel):
 
 class ModelCardManager(BaseModel):
     providers: Dict[str, ProviderCard]
+
+    @staticmethod
+    def _settings(project_root: str | PathLike[str] | None = None):
+        if project_root is None:
+            return SettingsStore.current()
+        return SettingsStore.current(project_root)
 
     def find_model(
             self,
@@ -81,14 +87,19 @@ class ModelCardManager(BaseModel):
             f"(tried: {target_provider_id} and {len(enabled_providers)} fallback providers)"
         )
 
-    def get_tier_model_ids(self, tier: str) -> tuple[str, str]:
+    def get_tier_model_ids(
+            self,
+            tier: str,
+            *,
+            project_root: str | PathLike[str] | None = None,
+    ) -> tuple[str, str]:
         key = tier.lower().strip()
         if key not in {"fast", "pro", "max"}:
             raise KeyError(f"unknown or unset model tier: {tier!r}, expected one of: fast/pro/max")
-        ref_obj = getattr(SettingsStore.current().chat.tiers, key)
+        ref_obj = getattr(self._settings(project_root).chat.tiers, key)
         pid = ref_obj.provider if ref_obj else None
         mid = ref_obj.model if ref_obj else None
-        ref = self._resolve_ref(pid, mid)
+        ref = self._resolve_ref(pid, mid, project_root=project_root)
         return ref.provider_id, ref.model_id
 
     def resolve_model_selector(
@@ -97,6 +108,7 @@ class ModelCardManager(BaseModel):
             provider_id: Optional[str] = None,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
             _visited: Optional[set[str]] = None,
     ) -> ModelCard:
         raw = (selector or "").strip()
@@ -110,7 +122,10 @@ class ModelCardManager(BaseModel):
         visited.add(lowered)
 
         if lowered in {"fast", "pro", "max"}:
-            resolved_provider_id, resolved_model_id = self.get_tier_model_ids(lowered)
+            resolved_provider_id, resolved_model_id = self.get_tier_model_ids(
+                lowered,
+                project_root=project_root,
+            )
             return self.find_model(resolved_model_id, resolved_provider_id, kind=kind)
 
         if ":" in raw:
@@ -136,14 +151,25 @@ class ModelCardManager(BaseModel):
             provider_id: Optional[str] = None,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
     ) -> tuple[str, str]:
-        card = self.resolve_model_selector(selector, provider_id, kind=kind)
+        card = self.resolve_model_selector(
+            selector,
+            provider_id,
+            kind=kind,
+            project_root=project_root,
+        )
         if not card.provider_id:
             raise KeyError(f"resolved model '{card.id}' has empty provider_id")
         return card.provider_id, card.id
 
-    def default_model_card(self) -> ModelCard:
-        return self.find_model(self.default_model, self.default_provider, kind="chat")
+    def default_model_card(
+            self,
+            *,
+            project_root: str | PathLike[str] | None = None,
+    ) -> ModelCard:
+        ref = self._default_ref(project_root=project_root)
+        return self.find_model(ref.model_id, ref.provider_id, kind="chat")
 
     def get_active_provider(self, provider_id: Optional[str] = None) -> ProviderCard:
         if provider_id is None:
@@ -223,31 +249,49 @@ class ModelCardManager(BaseModel):
 
     @property
     def default_provider(self) -> str:
-        return self._default_ref().provider_id
+        return self.default_provider_for_project()
 
     @property
     def default_model(self) -> str:
-        return self._default_ref().model_id
+        return self.default_model_for_project()
+
+    def default_provider_for_project(
+            self,
+            project_root: str | PathLike[str] | None = None,
+    ) -> str:
+        return self._default_ref(project_root=project_root).provider_id
+
+    def default_model_for_project(
+            self,
+            project_root: str | PathLike[str] | None = None,
+    ) -> str:
+        return self._default_ref(project_root=project_root).model_id
 
     @classmethod
     def parse_toml(cls, path: str | Path) -> ModelCardManager:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         return cls.model_validate({"providers": data.get("providers", {})})
 
-    def _default_ref(self) -> ModelTier:
-        ref_obj = SettingsStore.current().chat.default
+    def _default_ref(
+            self,
+            *,
+            project_root: str | PathLike[str] | None = None,
+    ) -> ModelTier:
+        ref_obj = self._settings(project_root).chat.default
         pid = ref_obj.provider if ref_obj else None
         mid = ref_obj.model if ref_obj else None
-        return self._resolve_ref(pid, mid)
+        return self._resolve_ref(pid, mid, project_root=project_root)
 
     def _resolve_ref(
             self,
             provider_id: str | None,
             model_id: str | None,
+            *,
+            project_root: str | PathLike[str] | None = None,
     ) -> ModelTier:
         if provider_id and model_id and self._has_enabled_model(provider_id, model_id, kind="chat"):
             return ModelTier(provider_id=provider_id, model_id=model_id)
-        if SettingsStore.current().chat.on_missing == "error":
+        if self._settings(project_root).chat.on_missing == "error":
             if provider_id or model_id:
                 raise KeyError(
                     f"configured model is unavailable: provider={provider_id!r}, model={model_id!r}"

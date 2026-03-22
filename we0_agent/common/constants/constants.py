@@ -252,8 +252,14 @@ class Constants:
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         )
         ProjectAgentPath: str = os.path.join(RootPath, ".agent")
-        ProjectSkillsPath: str = os.path.join(ProjectAgentPath, ".skills")
         ProjectWorktreesPath: str = os.path.join(ProjectAgentPath, ".worktrees")
+        ProjectConfigDirName: str = ".we0claw"
+        ProjectSkillsRelativePath: str = os.path.join(ProjectConfigDirName, "skills")
+        ProjectCommandsRelativePath: str = os.path.join(ProjectConfigDirName, "commands")
+        ProjectPluginsRelativePath: str = os.path.join(ProjectConfigDirName, "plugins")
+        ProjectAgentsRelativePath: str = os.path.join(ProjectConfigDirName, "agents")
+        ProjectConfigRelativePath: str = os.path.join(ProjectConfigDirName, "config.json")
+        ProjectSkillsPath: str = os.path.join(RootPath, ProjectSkillsRelativePath)
 
         AppPath: str = os.path.join(RootPath, "we0_server")
         ResourcesPath: str = os.path.join(RootPath, "resources")
@@ -262,16 +268,16 @@ class Constants:
         We0clawDir: str = os.path.join(os.path.expanduser("~"), ".we0claw")
         We0clawAgentsDir: str = os.path.join(We0clawDir, "agents")
         ConfigPath: str = os.path.join(We0clawDir, "config.json")
-        RuntimeConfig: str = os.path.join(We0clawDir, "runtime.json")
-        SettingsPath: str = os.path.join(ResourcesPath, "settings.json")
 
         Home: str = os.path.expanduser("~")
-        AgentsPath: str = os.path.join(Home, ".agents")
+        AgentsPath: str = We0clawDir
         We0Path: str = AgentsPath
         TeamsPath: str = os.path.join(AgentsPath, "teams")
         We0TasksPath: str = os.path.join(AgentsPath, "tasks")
         StoragePath: str = os.path.join(We0clawAgentsDir, "storage")
-        SkillsPath: str = os.path.join(AgentsPath, "skills")
+        SkillsPath: str = os.path.join(We0clawDir, "skills")
+        CommandsPath: str = os.path.join(We0clawDir, "commands")
+        PluginsPath: str = os.path.join(We0clawDir, "plugins")
         PlansPath: str = os.path.join(AgentsPath, "plans")
         OptPutPath: str = os.path.join(AgentsPath, "output")
         BinPath: str = os.path.join(AgentsPath, "bin")
@@ -323,6 +329,56 @@ class Constants:
         @staticmethod
         def team_tasks_dir(team_name: str) -> Path:
             return Path(Constants.PathConstants.We0TasksPath) / team_name
+
+        @staticmethod
+        def user_config_dir() -> Path:
+            return Path(Constants.PathConstants.We0clawDir)
+
+        @staticmethod
+        def resolve_project_root(cwd: str | os.PathLike[str]) -> Path:
+            from we0_agent.core.project.project import Project
+
+            return Path(
+                Project.resolve_root_sync(
+                    cwd,
+                    fallback_markers=(Constants.PathConstants.ProjectConfigDirName,),
+                )
+            )
+
+        @staticmethod
+        def project_config_dir(cwd: str | os.PathLike[str]) -> Path:
+            return (
+                Constants.PathConstants.resolve_project_root(cwd)
+                / Constants.PathConstants.ProjectConfigDirName
+            )
+
+        @staticmethod
+        def project_config_path(cwd: str | os.PathLike[str]) -> Path:
+            return Constants.PathConstants.project_config_dir(cwd) / "config.json"
+
+        @staticmethod
+        def layered_extension_paths(
+                *suffix: str | os.PathLike[str],
+                cwd: str | os.PathLike[str] | None = None,
+        ) -> tuple[Path, ...]:
+            relative = Path(*[os.fspath(part) for part in suffix]) if suffix else Path()
+            candidates = [Constants.PathConstants.user_config_dir() / relative]
+            if cwd is not None:
+                candidates.append(Constants.PathConstants.project_config_dir(cwd) / relative)
+
+            seen: set[Path] = set()
+            result: list[Path] = []
+            for candidate in candidates:
+                resolved = candidate.expanduser()
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                result.append(resolved)
+            return tuple(result)
+
+        @staticmethod
+        def project_commands_dir(cwd: str | os.PathLike[str]) -> Path:
+            return Constants.PathConstants.project_config_dir(cwd) / "commands"
 
 
 Constants.ToolPermissionMap.BY_TOOL_NAME = {

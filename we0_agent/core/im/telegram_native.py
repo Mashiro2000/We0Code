@@ -47,7 +47,7 @@ class TelegramNativePlan:
 
 
 class TelegramStickerStore:
-    """Persistent sticker cache under ``~/.agents/storage/im/telegram``."""
+    """Persistent sticker cache under ``~/.we0claw/storage/im/telegram``."""
 
     _ROOT: ClassVar[Path] = Path(Constants.PathConstants.StoragePath) / "im" / "telegram"
     _PATH: ClassVar[Path] = _ROOT / "stickers.json"
@@ -253,13 +253,13 @@ class TelegramNativeExperience:
     @staticmethod
     def _sticker_emojis(reaction: str | None) -> tuple[str, ...]:
         if reaction == "😂":
-            return ("😂", "🤣")
+            return "😂", "🤣"
         if reaction == "❤️":
-            return ("❤️", "🥰", "😘")
+            return "❤️", "🥰", "😘"
         if reaction == "🫂":
-            return ("🫂", "😭", "🥺")
+            return "🫂", "😭", "🥺"
         if reaction == "🎉":
-            return ("🎉", "✨", "🥳")
+            return "🎉", "✨", "🥳"
         return (reaction,) if reaction else ()
 
     @staticmethod

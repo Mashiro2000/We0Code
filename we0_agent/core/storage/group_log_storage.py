@@ -126,7 +126,7 @@ class GroupSearchMatch(BaseModel):
 
 
 class GroupLogStorage:
-    """Persist Telegram group history under ``~/.agents/groups``."""
+    """Persist Telegram group history under ``~/.we0claw/groups``."""
 
     ROOT = Path(Constants.PathConstants.AlmaGroupsPath)
     README_NAME = "README.md"

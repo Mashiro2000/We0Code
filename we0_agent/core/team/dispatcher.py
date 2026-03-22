@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from we0_agent.core.agent.agent import Agent as _Agent
 from we0_agent.core.background.session_dispatcher import BaseSessionDispatcher
 from we0_agent.core.provider.model_provider import model_card_manager
-from we0_agent.core.session.message import MessageModel, TextPart, TimeCreated, UserMessage
+from we0_agent.core.session.message import MessageModel, TimeCreated, UserMessage
 from we0_agent.core.session.processor import ascending_id, _now
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.status import SessionStatus
@@ -40,6 +40,7 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
     def __init__(self) -> None:
         super().__init__("TeamMessage")
         self._lead_watchers: dict[str, asyncio.Task[None]] = {}
+        self._dispatching: set[str] = set()
 
     def push(self, session_id: str, payload: TeamMessageNotification) -> None:
         existing = self._pending.get(session_id, [])
@@ -55,7 +56,20 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
         super().push(session_id, payload)
 
     async def dispatch_now(self, session_id: str, payload: TeamMessageNotification) -> None:
-        await self.inject_as_user_turn(session_id, payload)
+        if session_id in self._dispatching:
+            await self.on_busy(session_id, payload)
+            return
+        self._dispatching.add(session_id)
+        try:
+            await self.inject_as_user_turn(session_id, payload)
+        finally:
+            self._dispatching.discard(session_id)
+
+    async def push_or_resume(self, session_id: str, payload: TeamMessageNotification) -> None:
+        if session_id in self._dispatching:
+            await self.on_busy(session_id, payload)
+            return
+        await super().push_or_resume(session_id, payload)
 
     @staticmethod
     def _sender_from_unread(unread: list["InboxMessage"]) -> str:
@@ -80,6 +94,8 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
                 if info is None or not info.is_lead:
                     return
                 if SessionStatus.get(session_id).type == "busy":
+                    continue
+                if session_id in self._dispatching:
                     continue
                 if self.has_pending(session_id):
                     continue
@@ -167,22 +183,21 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
             time=TimeCreated(created=_now()),
             agent=agent_name,
             model=model,
+            variant="team_message",
         )
 
         await Session.update_message(info)
-        await Session.update_part(TextPart(
-            id=ascending_id("part"),
-            message_id=msg_id,
-            session_id=session_id,
-            text=attachment,
-            synthetic=True,
-            metadata={
-                "source": "team_message",
-                "team_name": payload.team_name,
-                "sender": payload.sender,
-                "count": payload.count,
-            },
-        ))
+        for part in TeamMailbox.build_injected_turn_parts(
+                team_name=payload.team_name,
+                sender=payload.sender,
+                attachment=attachment,
+                count=payload.count,
+        ):
+            await Session.update_part(part.model_copy(update={
+                "id": ascending_id("part"),
+                "message_id": msg_id,
+                "session_id": session_id,
+            }))
 
         from we0_agent.common.domain.entities.loop_input import LoopInput
         from we0_agent.core.session.prompt import SessionPrompt

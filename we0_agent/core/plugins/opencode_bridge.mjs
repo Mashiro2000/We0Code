@@ -1,6 +1,6 @@
-import { Console } from "node:console"
-import { spawn } from "node:child_process"
-import { pathToFileURL } from "node:url"
+import {Console} from "node:console"
+import {spawn} from "node:child_process"
+import {pathToFileURL} from "node:url"
 import readline from "node:readline"
 
 const protocolWrite = process.stdout.write.bind(process.stdout)

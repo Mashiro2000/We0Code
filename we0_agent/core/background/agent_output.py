@@ -14,7 +14,7 @@ JSONL 格式（每行一个 JSON）：
 """
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Literal, Optional, Union
+from typing import Callable, Literal, Optional, Union
 
 import aiofiles
 from loguru import logger
@@ -23,8 +23,9 @@ from pydantic import BaseModel
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.session.message import (
     Message, Part,
-    StepFinishPart, ToolPart, ToolStateCompleted, ToolStateError, ToolStateRunning,
+    StepFinishPart, Tokens, ToolPart, ToolStateCompleted, ToolStateError, ToolStateRunning,
 )
+from we0_agent.core.session.message_access import TokenUsageReader
 
 
 class MessageEntry(BaseModel):
@@ -40,18 +41,8 @@ class PartEntry(BaseModel):
 OutputEntry = Union[MessageEntry, PartEntry]
 
 
-def _token_total(tokens: Any) -> int:
-    total = getattr(tokens, "total", None)
-    if isinstance(total, (int, float)) and total > 0:
-        return int(total)
-
-    input_tokens = int(getattr(tokens, "input", 0) or 0)
-    output_tokens = int(getattr(tokens, "output", 0) or 0)
-    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
-    cache = getattr(tokens, "cache", None)
-    cache_read = int(getattr(cache, "read", 0) or 0) if cache is not None else 0
-    cache_write = int(getattr(cache, "write", 0) or 0) if cache is not None else 0
-    return max(input_tokens + output_tokens + reasoning_tokens + cache_read + cache_write, 0)
+def _token_total(tokens: Tokens | None) -> int:
+    return TokenUsageReader.score(tokens)
 
 
 class AgentOutputWriter:

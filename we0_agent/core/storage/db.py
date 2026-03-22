@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Dict
+from typing import AsyncIterator, Callable, Dict
 
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -34,6 +34,7 @@ def _db_path() -> str:
 
 _engines: Dict[str, AsyncEngine] = {}
 _session_factories: Dict[str, async_sessionmaker] = {}
+_close_registration: list[Callable[[], None] | None] = [None]
 
 
 class StorageSchemaMaintainer:
@@ -85,6 +86,24 @@ class StorageSchemaMaintainer:
         }
 
 
+async def _dispose_registered_db(_state: None) -> None:
+    await close()
+
+
+def _register_instance_close_hook() -> None:
+    try:
+        Instance.directory()
+    except LookupError:
+        return
+
+    if _close_registration[0] is None:
+        _close_registration[0] = Instance.state(
+            init=lambda: None,
+            dispose=_dispose_registered_db,
+        )
+    _close_registration[0]()
+
+
 def _get_engine(path: str) -> AsyncEngine:
     if path not in _engines:
         logger.info(f"opening database path={path!r}")
@@ -111,6 +130,7 @@ def _get_session_factory(path: str) -> async_sessionmaker:
 # ---------------------------------------------------------------------------
 
 async def init() -> None:
+    _register_instance_close_hook()
     path = _db_path()
     engine = _get_engine(path)
     async with engine.begin() as conn:

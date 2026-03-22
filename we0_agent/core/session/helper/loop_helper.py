@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.settings.settings import SettingsStore
-from we0_agent.core.agent.agent import Agent
+from we0_agent.core.agent.agent import Agent, AgentInfo
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.notification import notification_manager
 from we0_agent.core.file.time import FileTime
@@ -134,7 +134,7 @@ async def record_tool_batch_patch(
 
 
 def _should_restart_after_mode_switch(
-        pending_calls: List[tuple[str, Any]],
+        pending_calls: List[tuple[str, ToolPart]],
         raw_results: List[Any],
 ) -> bool:
     switch_tools = {
@@ -144,7 +144,7 @@ def _should_restart_after_mode_switch(
     for (_call_id, tool_part), outcome in zip(pending_calls, raw_results):
         if isinstance(outcome, BaseException):
             continue
-        if getattr(tool_part, "tool", None) in switch_tools:
+        if tool_part.tool in switch_tools:
             return True
     return False
 
@@ -167,12 +167,13 @@ async def _should_compact_after_tool_results(
     )
 
 
-def resolve_stream_reasoning_options(
+async def resolve_stream_reasoning_options(
         *,
-        agent: Any | None,
+        agent: AgentInfo | None,
         provider_id: str,
+        session_id: str | None = None,
 ) -> Dict[str, Any]:
-    options = dict(getattr(agent, "options", {}) or {})
+    options = dict(agent.options or {}) if agent is not None else {}
     if any(key in options for key in ("thinking", "reasoning_effort", "verbosity")):
         return {
             key: options[key]
@@ -182,7 +183,12 @@ def resolve_stream_reasoning_options(
 
     from we0_agent.core.session.tool_resolver import ToolResolver
 
-    if not get_thinking_enabled():
+    thinking_enabled = (
+        (await Session.get_config(session_id)).thinking_enabled
+        if session_id
+        else get_thinking_enabled()
+    )
+    if not thinking_enabled:
         return {}
 
     reasoning = SettingsStore.current().chat.reasoning
@@ -391,7 +397,7 @@ def messages_to_model(
     将 MessageWithParts 列表转换为 litellm 格式的 messages。
     """
     result: List[Dict[str, Any]] = []
-    for mwp in msgs:
+    for mwp in _order_messages_for_model(msgs):
         msg = mwp.info
         if isinstance(msg, UserMessage):
             content = build_user_model_content(mwp.parts)
@@ -479,6 +485,56 @@ def messages_to_model(
                 result.append({"role": "assistant", "content": text_content})
 
     return result
+
+
+def _order_messages_for_model(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
+    """
+    Reorder persisted history for model serialization.
+
+    Queued user messages can land in storage before an in-flight assistant finishes
+    replying to an earlier user. Persisted time order then becomes:
+
+      user(old) -> assistant(tool_calls) -> user(new) -> assistant(reply to old)
+
+    Some providers reject this because the serialized conversation ends with an
+    assistant while the newest logical turn is still the newer user. Group each
+    assistant with its parent user when building model history so the effective
+    order stays conversational.
+    """
+    user_ids = {
+        mwp.info.id
+        for mwp in msgs
+        if isinstance(mwp.info, UserMessage)
+    }
+    assistant_children: Dict[str, List[MessageWithParts]] = {}
+    for mwp in msgs:
+        if not isinstance(mwp.info, AssistantMessage):
+            continue
+        parent_id = mwp.info.parent_id
+        if not parent_id or parent_id not in user_ids:
+            continue
+        assistant_children.setdefault(parent_id, []).append(mwp)
+
+    ordered: List[MessageWithParts] = []
+    emitted_assistant_ids: set[str] = set()
+    for mwp in msgs:
+        if isinstance(mwp.info, UserMessage):
+            ordered.append(mwp)
+            for child in assistant_children.get(mwp.info.id, []):
+                if child.info.id in emitted_assistant_ids:
+                    continue
+                ordered.append(child)
+                emitted_assistant_ids.add(child.info.id)
+            continue
+
+        if isinstance(mwp.info, AssistantMessage):
+            parent_id = mwp.info.parent_id
+            if parent_id and parent_id in user_ids:
+                continue
+
+        ordered.append(mwp)
+
+    return ordered
 
 
 def _file_part_to_user_content_block(part: FilePart) -> Optional[Dict[str, Any]]:
@@ -648,7 +704,7 @@ async def load_agent_md_reminder() -> Optional[tuple[str, str]]:
 
     for base in (Instance.worktree(), Instance.directory()):
         try:
-            candidate = (Path(base) / "AGENT.md").resolve()
+            candidate = (Path(base) / "AGENTS.md").resolve()
         except Exception:
             continue
         candidate_path = candidate.as_posix()
@@ -664,7 +720,7 @@ async def load_agent_md_reminder() -> Optional[tuple[str, str]]:
         try:
             content = (await Filesystem.read_text(candidate_path)).strip()
         except Exception as e:
-            logger.warning("[inject] failed to read AGENT.md from {}: {}", candidate_path, e)
+            logger.warning("[inject] failed to read AGENTS.md from {}: {}", candidate_path, e)
             continue
         if not content:
             return None
@@ -1039,13 +1095,13 @@ async def inject_system_reminders(
             break
         mwp.parts.insert(insert_idx, part)
 
-    # --- (0) AGENT.md 注入（第一轮持久化到首条 user message）---
+    # --- (0) AGENTS.md 注入（第一轮持久化到首条 user message）---
     if step == 1:
         loaded = await load_agent_md_reminder()
         if loaded is not None:
             agent_path, agent_block = loaded
             if has_synthetic_text(msgs, agent_block):
-                logger.info("[inject] skip duplicated AGENT.md reminder")
+                logger.info("[inject] skip duplicated AGENTS.md reminder")
             else:
                 anchor = _persistent_anchor()
                 if anchor is not None:
@@ -1059,7 +1115,7 @@ async def inject_system_reminders(
                     )
                     await Session.update_part(reminder_part)
                     _insert_persistent_part(anchor, reminder_part)
-                    logger.info("[inject] AGENT.md persisted from {}", agent_path)
+                    logger.info("[inject] AGENTS.md persisted from {}", agent_path)
 
     # --- (1) available-deferred-tools 注入（优先级最高，第一轮持久化）---
     from we0_agent.core.session.tool_resolver import ToolResolver

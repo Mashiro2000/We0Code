@@ -46,12 +46,14 @@ from we0_agent.core.session.message import (
     TimeRangeCompacted,
     TimeStart,
     TimeStartOnly,
+    Tokens,
     ToolPart,
     ToolStatePending,
     ToolStateRunning,
     ToolStateCompleted,
     ToolStateError, from_error,
 )
+from we0_agent.core.session.message_access import TokenUsageReader
 from we0_agent.core.session.retry import SessionRetry
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle, StatusRetry
@@ -80,20 +82,8 @@ def _safe_metadata_dict(metadata: Any) -> dict[str, Any]:
     return {}
 
 
-def _token_score(tokens: Any) -> int:
-    if tokens is None:
-        return 0
-    total = getattr(tokens, "total", None)
-    if isinstance(total, (int, float)) and total > 0:
-        return int(total)
-
-    input_tokens = int(getattr(tokens, "input", 0) or 0)
-    output_tokens = int(getattr(tokens, "output", 0) or 0)
-    reasoning_tokens = int(getattr(tokens, "reasoning", 0) or 0)
-    cache = getattr(tokens, "cache", None)
-    cache_read = int(getattr(cache, "read", 0) or 0) if cache is not None else 0
-    cache_write = int(getattr(cache, "write", 0) or 0) if cache is not None else 0
-    return input_tokens + output_tokens + reasoning_tokens + cache_read + cache_write
+def _token_score(tokens: Tokens | None) -> int:
+    return TokenUsageReader.score(tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -438,6 +428,7 @@ class SessionProcessor:
                     text="[Request interrupted by user]",
                     time=TimeStart(start=_now()),
                 ))
+                self._assistant_message.finish = "interrupted"
                 self._assistant_message.error = AbortedError(message="aborted")
             except Exception as e:
                 logger.exception(f"process error: {type(e).__name__}: {e}")

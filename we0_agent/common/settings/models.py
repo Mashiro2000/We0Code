@@ -49,7 +49,7 @@ class MemorySettings(BaseModel):
 class ChatSettings(BaseModel):
     default: ModelRef | None = None
     tiers: ChatTierSettings = Field(default_factory=ChatTierSettings)
-    on_missing: Literal["fallback", "error"] = "fallback"
+    on_missing: Literal["fallback", "error"] = "error"
     reasoning: ChatReasoningSettings = Field(default_factory=ChatReasoningSettings)
 
 
@@ -99,11 +99,18 @@ class RuntimeCompactionSettings(BaseModel):
     reserved: float | None = None
 
 
+class RuntimeACPSettings(BaseModel):
+    permission_mode: Literal["ask", "allow_once", "bypass", "reject"] = "ask"
+    reasoning_visibility: Literal["show", "hide"] = "show"
+    usage_updates: Literal["on", "off"] = "on"
+
+
 class RuntimeSettings(BaseModel):
     snapshot: bool = True
     prompt_suggestions: bool = True
     experimental: RuntimeExperimentalSettings = Field(default_factory=RuntimeExperimentalSettings)
     compaction: RuntimeCompactionSettings = Field(default_factory=RuntimeCompactionSettings)
+    acp: RuntimeACPSettings = Field(default_factory=RuntimeACPSettings)
 
 
 class WebSettings(BaseModel):
@@ -142,7 +149,7 @@ class ProjectSettings(BaseSettings):
     embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     paths: PathSettings = Field(default_factory=PathSettings)
-    lsp: LspSettings = Field(default_factory=LspSettings)
+    lsp: LspSettings | Literal[False] = Field(default_factory=LspSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
     web: WebSettings = Field(default_factory=WebSettings)
@@ -150,11 +157,11 @@ class ProjectSettings(BaseSettings):
     heartbeat: HeartbeatSettings = Field(default_factory=HeartbeatSettings)
 
     _project_root: Path = PrivateAttr(default=Path("."))
-    _settings_path: Path = PrivateAttr(default=Path("settings.json"))
+    _config_path: Path = PrivateAttr(default=Path("config.json"))
 
-    def bind_paths(self, *, project_root: Path, settings_path: Path) -> ProjectSettings:
+    def bind_paths(self, *, project_root: Path, config_path: Path) -> ProjectSettings:
         self._project_root = project_root.resolve()
-        self._settings_path = settings_path.resolve()
+        self._config_path = config_path.resolve()
         return self
 
     @property
@@ -162,8 +169,8 @@ class ProjectSettings(BaseSettings):
         return str(self._project_root)
 
     @property
-    def settings_path(self) -> str:
-        return str(self._settings_path)
+    def config_path(self) -> str:
+        return str(self._config_path)
 
     @property
     def workdir(self) -> str:
@@ -183,8 +190,12 @@ class ProjectSettings(BaseSettings):
 
     @property
     def lsp_disable_download(self) -> bool:
+        if self.lsp is False:
+            return False
         return self.lsp.disable_download
 
     @property
     def lsp_experimental_ty(self) -> bool:
+        if self.lsp is False:
+            return False
         return self.lsp.experimental_ty

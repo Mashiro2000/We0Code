@@ -14,9 +14,7 @@ async def list_session_modes() -> list[SessionMode]:
     modes: list[SessionMode] = []
     seen_ids: set[str] = set()
 
-    for agent in await Agent.list():
-        if agent.mode == "subagent" or agent.hidden is True:
-            continue
+    for agent in await Agent.list_session_mode_agents():
         if agent.name in seen_ids:
             continue
         seen_ids.add(agent.name)

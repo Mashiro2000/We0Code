@@ -6,9 +6,10 @@ from typing import Dict, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.plugins.opencode_bridge import load_opencode_plugin
 from we0_agent.core.plugins.types import Plugin
+from we0_agent.core.project.instance import Instance
 
 
 class PluginConfigEntry(BaseModel):
@@ -79,21 +80,53 @@ class PluginConfig(BaseModel):
 
 
 def get_plugin_config_loader() -> PluginConfig:
-    path = Path(Constants.PathConstants.RuntimeConfig)
-    key = str(path.resolve())
+    paths = _config_paths()
+    key = "::".join(str(path.expanduser()) for path in paths)
     cached = _PLUGIN_CONFIG_CACHE.get(key)
     if cached is not None:
         return cached
-    if not path.exists():
-        config = PluginConfig()
-    else:
-        config = PluginConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    config = PluginConfig()
+    for path in paths:
+        config = _merge_plugin_configs(config, _load_plugin_config(path))
     _PLUGIN_CONFIG_CACHE[key] = config
     return config
 
 
 def clear_plugin_config_loader_cache() -> None:
     _PLUGIN_CONFIG_CACHE.clear()
+
+
+def _current_project_cwd() -> str | None:
+    try:
+        return Instance.worktree()
+    except LookupError:
+        return None
+
+
+def _config_paths() -> tuple[Path, ...]:
+    return LayeredConfigHelper.config_paths(_current_project_cwd())
+
+
+def _load_plugin_config(path: Path) -> PluginConfig:
+    if not path.exists():
+        return PluginConfig()
+
+    config = PluginConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    for entry in config.plugins.values():
+        entry._base_dir = path.parent
+    return config
+
+
+def _merge_plugin_configs(base: PluginConfig, override: PluginConfig) -> PluginConfig:
+    merged = {
+        name: entry.model_copy(deep=True)
+        for name, entry in base.plugins.items()
+    }
+    for name, entry in override.plugins.items():
+        copied = entry.model_copy(deep=True)
+        copied._base_dir = entry._base_dir
+        merged[name] = copied
+    return PluginConfig(plugins=merged)
 
 
 _PLUGIN_CONFIG_CACHE: dict[str, PluginConfig] = {}

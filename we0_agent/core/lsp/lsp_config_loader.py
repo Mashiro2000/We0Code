@@ -5,13 +5,15 @@ LSP 配置加载器
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+from copy import deepcopy
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any, Literal
+from typing import Dict, List, Optional, Union, Any, Literal, cast
 
 import aiofiles
 from pydantic import BaseModel, Field, model_validator
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.core.config.layered_config import LayeredConfigHelper
 
 
 class DisabledLSPServerConfig(BaseModel):
@@ -183,22 +185,73 @@ class LSPConfig(BaseModel):
         return cls.model_validate(config)
 
 
+class LSPRuntimeConfigLoader:
+    _CACHE: dict[str, LSPConfig] = {}
+
+    @staticmethod
+    async def get() -> LSPConfig:
+        paths = LayeredConfigHelper.config_paths()
+        key = LayeredConfigHelper.cache_key(paths)
+        cached = LSPRuntimeConfigLoader._CACHE.get(key)
+        if cached is not None:
+            return cached
+
+        lsp_section: Any = None
+        for path in paths:
+            lsp_section = LSPRuntimeConfigLoader._merge_sections(
+                lsp_section,
+                LayeredConfigHelper.load_named_section(path, "lsp"),
+            )
+
+        config = LSPConfig.from_dict({"lsp": lsp_section})
+        LSPRuntimeConfigLoader._CACHE[key] = config
+        return config
+
+    @staticmethod
+    def clear_cache() -> None:
+        LSPRuntimeConfigLoader._CACHE.clear()
+
+    @staticmethod
+    def _merge_sections(base: Any, override: Any) -> Any:
+        if override is None:
+            return deepcopy(base)
+        if base is None or base is False or override is False:
+            return deepcopy(override)
+        if not isinstance(base, Mapping) or not isinstance(override, Mapping):
+            return deepcopy(override)
+
+        merged = LayeredConfigHelper.mapping_to_object_dict(base)
+        for server_id, override_config in override.items():
+            if (
+                    server_id in merged
+                    and isinstance(merged[server_id], Mapping)
+                    and isinstance(override_config, Mapping)
+            ):
+                merged[server_id] = LSPRuntimeConfigLoader._merge_server_dicts(
+                    LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], merged[server_id])),
+                    LayeredConfigHelper.mapping_to_object_dict(override_config),
+                )
+            else:
+                merged[server_id] = deepcopy(override_config)
+        return merged
+
+    @staticmethod
+    def _merge_server_dicts(base: dict[str, object], override: dict[str, object]) -> dict[str, object]:
+        if LSPRuntimeConfigLoader._is_disabled_marker(base) or LSPRuntimeConfigLoader._is_disabled_marker(override):
+            return deepcopy(override)
+        return LayeredConfigHelper.deep_merge_mapping(base, override)
+
+    @staticmethod
+    def _is_disabled_marker(value: Mapping[str, object]) -> bool:
+        return set(value.keys()) == {"disabled"} and value.get("disabled") is True
+
+
 async def get_lsp_config_loader() -> LSPConfig:
     """
-    从 ~/.we0claw/runtime.json 加载 LSP 配置
+    从 layered config.json 加载 LSP 配置
     """
-    file = Path(Constants.PathConstants.RuntimeConfig)
-    key = str(file.resolve())
-    cached = _LSP_CONFIG_CACHE.get(key)
-    if cached is not None:
-        return cached
-    lsp_config_loader: LSPConfig = await LSPConfig.from_file(file)
-    _LSP_CONFIG_CACHE[key] = lsp_config_loader
-    return lsp_config_loader
+    return await LSPRuntimeConfigLoader.get()
 
 
 def clear_lsp_config_loader_cache() -> None:
-    _LSP_CONFIG_CACHE.clear()
-
-
-_LSP_CONFIG_CACHE: dict[str, LSPConfig] = {}
+    LSPRuntimeConfigLoader.clear_cache()

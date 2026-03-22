@@ -14,20 +14,35 @@ from loguru import logger
 from prompt_toolkit.enums import EditingMode
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
+from we0_agent.common.domain.entities.loop_input import LoopInput
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.background.cron_scheduler import CronSchedulerManager
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.commands import (
+    CommandRegistry,
+    CommandSurface,
+    CommandSpec,
+    CommandTemplateRenderer,
+    ModelReferenceParser,
+)
 from we0_agent.core.permission.permission import get_permission_state, PermissionNext
-from we0_agent.core.project.bootstrap import instance_bootstrap
+from we0_agent.core.project.bootstrap import (
+    instance_bootstrap_background,
+    instance_bootstrap_foreground,
+)
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.btw import ask_btw
-from we0_agent.core.session.helper.loop_helper import PromptInput
-from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
-from we0_agent.core.session.message import CompactionPart, FilePart, MessageModel, TextPart, UserMessage
+from we0_agent.core.session.foreground_session import foreground_session_store
+from we0_agent.core.session.helper.loop_helper import PromptInput, extract_markers, resolve_prompt_parts
+from we0_agent.core.session.message import AssistantMessage, CompactionPart, FilePart, MessageModel, TextPart, \
+    UserMessage
 from we0_agent.core.session.prompt import SessionPrompt
 from we0_agent.core.session.session import Session
+from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.storage import db as storage_db
 from we0_agent.core.team.runtime import TeamRuntimeRecovery
+from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.ui.activity_status import ActivityStatus
 from we0_agent.ui.btw_panel import BtwPanel
 from we0_agent.ui.console import console
@@ -43,6 +58,7 @@ from we0_agent.ui.prompt import (
     set_context_tokens,
     set_current_model_label,
     set_processing_state,
+    set_thinking_stream_enabled,
     toast,
 )
 from we0_agent.ui.slash import (
@@ -50,7 +66,6 @@ from we0_agent.ui.slash import (
     SlashCommand,
     parse_slash_command_call,
     registry as shell_slash_registry,
-    shell_mode_registry,
 )
 from we0_agent.ui.tasks_panel import TaskPanelController, build_task_snapshot
 from we0_agent.ui.transcript import load_session_visible_token_total, repaint_session_transcript
@@ -110,15 +125,22 @@ class Shell:
         self._bus_unsubs: list[Any] = []
         self._input_drafts: dict[str, str] = {}
         self._task_panel_controller = TaskPanelController()
-        self._available_slash_commands: dict[str, SlashCommand] = {
-            cmd.name: cmd for cmd in shell_slash_registry.list_commands()
-        }
+        self._agent_command_specs: dict[str, CommandSpec] = {}
+        self._agent_command_map: dict[str, CommandSpec] = {}
+        self._shell_command_specs: dict[str, CommandSpec] = {}
+        self._shell_command_map: dict[str, CommandSpec] = {}
+        self._available_slash_commands: dict[str, SlashCommand] = {}
+        self._available_shell_slash_commands: dict[str, SlashCommand] = {}
         self._pending_shell_context: PendingShellContext | None = None
         self._editor_mode: EditingMode = EditingMode.EMACS
         self._prompt_session: CustomPromptSession | None = None
         self._notification_watcher_attached: bool = False
+        self._pending_background_watch_sessions: set[str] = set()
         self._team_recovery_attempted: set[str] = set()
-        self._pending_prompt_spacing: bool = False
+        self._pending_prompt_spacing: int = 0
+        self._runtime_init_task: asyncio.Task[None] | None = None
+        self._runtime_init_error: str | None = None
+        self._refresh_slash_commands()
 
     @property
     def available_slash_commands(self) -> dict[str, SlashCommand]:
@@ -139,17 +161,113 @@ class Shell:
             return
         self._input_drafts.pop(sid, None)
 
-    def _queue_prompt_spacing(self) -> None:
-        self._pending_prompt_spacing = True
+    def _queue_prompt_spacing(self, *, lines: int = 1) -> None:
+        if lines <= 0:
+            return
+        self._pending_prompt_spacing = max(self._pending_prompt_spacing, lines)
+
+    def attach_runtime_initialization(self, task: asyncio.Task[None] | None) -> None:
+        self._runtime_init_task = task
+        self._runtime_init_error = None
+        if task is None:
+            return
+
+        def _done(completed: asyncio.Task[None]) -> None:
+            try:
+                completed.result()
+            except asyncio.CancelledError:
+                return
+            except Exception as exc:
+                self._runtime_init_error = f"{type(exc).__name__}: {exc}"
+                logger.error("[TUI] runtime initialization failed: {}", self._runtime_init_error, exc_info=True)
+
+        task.add_done_callback(_done)
+
+    async def _await_runtime_initialization(self) -> bool:
+        task = self._runtime_init_task
+        if task is None:
+            return True
+        try:
+            await task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._runtime_init_error = f"{type(exc).__name__}: {exc}"
+            console.print(f"[red]Initialization failed: {exc}[/red]")
+            return False
+        return True
 
     def _flush_prompt_spacing(self) -> None:
-        if not self._pending_prompt_spacing:
+        if self._pending_prompt_spacing <= 0:
             return
-        console.print()
-        self._pending_prompt_spacing = False
+        for _ in range(self._pending_prompt_spacing):
+            console.print()
+        self._pending_prompt_spacing = 0
+
+    @staticmethod
+    async def _session_has_pending_followup(session_id: str) -> bool:
+        messages = await Session.stream_messages(session_id)
+        last_user, last_user_idx, _last_assistant, _last_assistant_idx, _last_finished, _tasks = extract_markers(
+            messages
+        )
+        if last_user is None:
+            return False
+        if last_user.variant == "team_message":
+            return False
+        return not any(
+            isinstance(mwp.info, AssistantMessage)
+            and mwp.info.parent_id == last_user.id
+            and bool(mwp.info.finish)
+            and mwp.info.finish not in ("tool-calls", "unknown")
+            for mwp in messages[last_user_idx + 1:]
+        )
 
     def open_tasks_panel(self) -> None:
         self._task_panel_controller.open()
+
+    def _command_root(self) -> str:
+        try:
+            return str(Path(Instance.directory()).resolve())
+        except LookupError:
+            return str(Path.cwd().resolve())
+
+    @staticmethod
+    def _default_model() -> MessageModel:
+        mgr = model_card_manager
+        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
+        return MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+
+    async def _session_model_or_default(self, session_id: str) -> MessageModel:
+        try:
+            return await Session.get_last_model(session_id)
+        except Exception:
+            return self._default_model()
+
+    @staticmethod
+    def _placeholder_slash_command(command: CommandSpec, surface: CommandSurface) -> SlashCommand:
+        return SlashCommand(
+            name=command.name,
+            description=command.description_for(surface),
+            func=lambda *_args, **_kwargs: None,
+            aliases=list(command.aliases),
+        )
+
+    def _refresh_slash_commands(self) -> None:
+        cwd = self._command_root()
+        agent_commands = CommandRegistry.list_for_surface(surface="tui", cwd=cwd)
+        shell_commands = CommandRegistry.list_for_surface(surface="shell", cwd=cwd)
+        self._agent_command_specs = {command.name: command for command in agent_commands}
+        self._agent_command_map = CommandRegistry.build_invocation_map(agent_commands)
+        self._shell_command_specs = {command.name: command for command in shell_commands}
+        self._shell_command_map = CommandRegistry.build_invocation_map(shell_commands)
+        self._available_slash_commands = {
+            command.name: self._placeholder_slash_command(command, "tui")
+            for command in agent_commands
+        }
+        self._available_shell_slash_commands = {
+            command.name: self._placeholder_slash_command(command, "shell")
+            for command in shell_commands
+        }
 
     @property
     def editor_mode(self) -> EditingMode:
@@ -160,6 +278,64 @@ class Shell:
         if self._prompt_session is not None:
             self._prompt_session.set_editing_mode(mode)
         return self._editor_mode
+
+    def _set_foreground_processing_state(
+            self,
+            active: bool,
+            status: ActivityStatus = "responding",
+            *,
+            request_tokens: int | None = None,
+            allow_hint_fallback: bool = False,
+    ) -> None:
+        set_processing_state(active, status, request_tokens=request_tokens)
+        if not active:
+            return
+
+        if self._prompt_session is not None:
+            hint_style, hint_text = self._prompt_session.waiting_hint()
+        elif allow_hint_fallback:
+            hint_style, hint_text = build_waiting_prompt_hint(PromptMode.AGENT, self._editor_mode)
+        else:
+            return
+        set_current_prompt_hint(hint_text, style=hint_style)
+
+    def _foreground_session_is_teammate(self) -> bool:
+        session_id = (self._session_id or "").strip()
+        if not session_id:
+            return False
+        return teammate_manager.get_teammate(session_id) is not None
+
+    def _suppress_prompt_duplicates_from_live_view(self, view: Any) -> None:
+        if self._prompt_session is None:
+            return
+        notice_id_getter = getattr(view, "rendered_team_notice_part_ids", None)
+        suppressor = getattr(self._prompt_session, "suppress_rendered_team_notice_ids", None)
+        clear_overlays = getattr(self._prompt_session, "clear_live_team_overlays", None)
+        if callable(notice_id_getter) and callable(suppressor):
+            suppressor(notice_id_getter())
+        if callable(clear_overlays):
+            clear_overlays()
+
+    async def _suppress_prompt_team_notices_just_repainted(
+            self,
+            session_id: str,
+    ) -> None:
+        if self._prompt_session is None:
+            return
+        suppressor = getattr(self._prompt_session, "suppress_rendered_team_notice_ids", None)
+        if not callable(suppressor):
+            return
+        try:
+            parts = await Session.stream_recent_team_notice_parts(session_id)
+        except Exception as exc:
+            logger.debug(
+                "[shell] failed to suppress repainted team notices session_id={} error={}: {}",
+                session_id,
+                type(exc).__name__,
+                exc,
+            )
+            return
+        suppressor([part.id for part in parts if part.id])
 
     def toggle_editor_mode(self) -> EditingMode:
         next_mode = EditingMode.VI if self._editor_mode != EditingMode.VI else EditingMode.EMACS
@@ -187,22 +363,17 @@ class Shell:
     async def _switch_foreground_session(self, session_id: str, *, repaint: bool = True) -> None:
         if not session_id:
             return
+        previous_session_id = self._session_id
         self._session_id = session_id
+        if previous_session_id and previous_session_id != session_id:
+            foreground_session_store.clear(previous_session_id)
+        foreground_session_store.set(session_id)
         await self._recover_team_runtime(session_id)
         if repaint:
             await repaint_session_transcript(session_id, show_welcome=True, app_name=self.name)
+            await self._suppress_prompt_team_notices_just_repainted(session_id)
         await self.sync_session_context_tokens(session_id)
-
-        try:
-            model = await Session.get_last_model(session_id)
-            set_current_model_label(f"{model.provider_id}/{model.model_id}")
-        except Exception:
-            try:
-                mgr = model_card_manager
-                mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-                set_current_model_label(f"{mc.provider_id}/{mc.id}")
-            except Exception:
-                set_current_model_label("")
+        await self._sync_session_runtime_preferences(session_id)
 
     def _summarize_live_tasks(self, *, include_foreground_note: bool = True) -> str:
         snapshot = build_task_snapshot()
@@ -230,12 +401,12 @@ class Shell:
 
     async def _handle_live_command(self, text: str, *, session_id: str | None = None) -> str | None:
         _ = session_id
-        cmd_call = parse_slash_command_call(text)
+        cmd_call = parse_slash_command_call(text, known_command_names=self._agent_command_map.keys())
         if cmd_call is None:
             return None
 
         name, args = cmd_call
-        command = shell_slash_registry.find_command(name)
+        command = self._agent_command_map.get(name)
         if command is None:
             return f'Unknown slash command "/{name}".'
 
@@ -255,10 +426,34 @@ class Shell:
     async def _ensure_session(self) -> tuple[str, bool]:
         if self._session_id is not None:
             await self._recover_team_runtime(self._session_id)
+            await self._sync_session_runtime_preferences(self._session_id)
             return self._session_id, False
         row = await Session.create()
         self._session_id = row.id
+        await self._sync_session_runtime_preferences(row.id)
         return row.id, True
+
+    async def _sync_session_runtime_preferences(self, session_id: str | None = None) -> None:
+        sid = session_id or self._session_id
+        if sid:
+            try:
+                config = await Session.get_config(sid)
+                set_current_model_label(f"{config.model.provider_id}/{config.model.model_id}")
+                set_thinking_stream_enabled(config.thinking_enabled)
+                return
+            except Exception:
+                pass
+
+        try:
+            project_root = self._command_root()
+            settings = SettingsStore.current(project_root)
+            provider_id = model_card_manager.default_provider_for_project(project_root)
+            model_id = model_card_manager.default_model_for_project(project_root)
+            set_current_model_label(f"{provider_id}/{model_id}")
+            set_thinking_stream_enabled(bool(settings.chat.reasoning.enabled))
+        except Exception:
+            set_current_model_label("")
+            set_thinking_stream_enabled(False)
 
     async def _recover_team_runtime(self, session_id: str) -> None:
         if session_id in self._team_recovery_attempted:
@@ -298,15 +493,15 @@ class Shell:
         if not session_id:
             console.print("[yellow]No active session to summarize.[/yellow]")
             return False
+        if not await self._await_runtime_initialization():
+            return False
 
         messages = await Session.stream_messages(session_id)
         if not any(isinstance(mwp.info, UserMessage) for mwp in messages):
             console.print("[yellow]No conversation history to summarize in the current session.[/yellow]")
             return False
 
-        mgr = model_card_manager
-        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-        model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        model = await self._session_model_or_default(session_id)
 
         try:
             compaction_parts = [
@@ -346,9 +541,6 @@ class Shell:
             streaming_updates: bool = True,
             request_tokens: int | None = None,
     ) -> bool:
-        mgr = model_card_manager
-        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-        model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
         cancel_event = asyncio.Event()
 
         async def _queue_live_user_message(target_session_id: str, text: str) -> None:
@@ -356,7 +548,7 @@ class Shell:
             await SessionPrompt.prompt(
                 await self._build_prompt_input(
                     session_id=target_session_id,
-                    model=model,
+                    model=await self._session_model_or_default(target_session_id),
                     no_reply=True,
                     parts=await resolve_prompt_parts(text),
                 )
@@ -415,6 +607,12 @@ class Shell:
         async def _run_session_prompt() -> None:
             try:
                 await SessionPrompt.prompt(prompt_input)
+                while (
+                    interactive_keyboard
+                    and not cancel_event.is_set()
+                    and await self._session_has_pending_followup(session_id)
+                ):
+                    await SessionPrompt.loop(LoopInput(session_id=session_id))
             except Exception as e:
                 console.print(f"[red]Error: {e}[/red]")
             finally:
@@ -430,14 +628,12 @@ class Shell:
             SessionPrompt.cancel(session_id)
 
         self._active_command = True
-        set_processing_state(True, processing_status, request_tokens=request_tokens)
-        if interactive_keyboard:
-            hint_style, hint_text = (
-                self._prompt_session.waiting_hint()
-                if self._prompt_session is not None
-                else build_waiting_prompt_hint(PromptMode.AGENT, self._editor_mode)
-            )
-            set_current_prompt_hint(hint_text, style=hint_style)
+        self._set_foreground_processing_state(
+            True,
+            processing_status,
+            request_tokens=request_tokens,
+            allow_hint_fallback=interactive_keyboard,
+        )
         try:
             await asyncio.gather(_run_session_prompt(), view.run(), _watch_cancel())
         except Exception as e:
@@ -445,7 +641,12 @@ class Shell:
             return False
         finally:
             self._active_command = False
-            set_processing_state(False)
+            if interactive_keyboard:
+                self._suppress_prompt_duplicates_from_live_view(view)
+            self._set_foreground_processing_state(False)
+            self._start_background_task(self._sync_session_runtime_preferences(session_id))
+            if session_id in self._pending_background_watch_sessions:
+                self._maybe_start_background_watch(session_id)
         return True
 
     def _consume_pending_shell_context_part(self) -> TextPart | None:
@@ -508,27 +709,25 @@ class Shell:
         if command is not None:
             return await self.run_command(command)
 
-        await self.sync_session_context_tokens(self._session_id)
-
-        try:
-            mgr = model_card_manager
-            mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-            set_current_model_label(f"{mc.provider_id}/{mc.id}")
-        except Exception:
-            pass
-
-        print_welcome_card(
-            name=self.name,
-            info_items=build_default_info_items(session_id=self._session_id) + self._welcome_info,
-            session_id=self._session_id,
-        )
-        console.print()  # 欢迎信息和输入框之间加空行
+        self._refresh_slash_commands()
+        if self._session_id is not None:
+            await self._switch_foreground_session(self._session_id, repaint=True)
+            self._queue_prompt_spacing(lines=2)
+        else:
+            await self.sync_session_context_tokens(self._session_id)
+            await self._sync_session_runtime_preferences()
+            print_welcome_card(
+                name=self.name,
+                info_items=build_default_info_items(session_id=self._session_id) + self._welcome_info,
+                session_id=self._session_id,
+            )
+            console.print()  # 欢迎信息和输入框之间加空行
         await self._ensure_command_worker()
         self._attach_notification_watcher()
 
         with CustomPromptSession(
                 agent_mode_slash_commands=list(self._available_slash_commands.values()),
-                shell_mode_slash_commands=shell_mode_registry.list_commands(),
+                shell_mode_slash_commands=list(self._available_shell_slash_commands.values()),
                 editing_mode=self._editor_mode,
                 session_id_provider=lambda: self._session_id,
                 draft_provider=lambda: self._get_session_draft(),
@@ -558,10 +757,14 @@ class Shell:
                     if not user_input:
                         continue
 
-                    switch_session_id = getattr(user_input, "switch_session_id", None)
+                    if user_input.resume_background_live_view:
+                        await self._watch_resumed_session()
+                        continue
+
+                    switch_session_id = user_input.switch_session_id
                     if switch_session_id:
                         await self._switch_foreground_session(switch_session_id)
-                        self._queue_prompt_spacing()
+                        self._queue_prompt_spacing(lines=2)
                         continue
 
                     if user_input.command in ["exit", "quit"]:
@@ -578,7 +781,10 @@ class Shell:
                         self._queue_prompt_spacing()
                         continue
 
-                    if cmd_call := parse_slash_command_call(user_input.command):
+                    if cmd_call := parse_slash_command_call(
+                            user_input.command,
+                            known_command_names=self._agent_command_map.keys(),
+                    ):
                         try:
                             await self._run_slash_command(cmd_call[0], cmd_call[1])
                         except ShellExit:
@@ -593,13 +799,13 @@ class Shell:
                         except ShellExit:
                             self._print_goodbye()
                             break
-                        self._queue_prompt_spacing()
+                        self._queue_prompt_spacing(lines=2)
                         continue
 
-                    self._enqueue_command(user_input)
-                    await self._command_queue.join()
-                    self._queue_prompt_spacing()
+                    await self.run_command(user_input, interactive_keyboard=True)
+                    self._queue_prompt_spacing(lines=2)
             finally:
+                foreground_session_store.clear(self._session_id)
                 self._prompt_session = None
                 await self._stop_command_worker()
                 CronSchedulerManager.stop_all()
@@ -610,11 +816,11 @@ class Shell:
         command = command.strip()
         if not command:
             return
+        if not await self._await_runtime_initialization():
+            return
 
         session_id, _ = await self._ensure_session()
-        mgr = model_card_manager
-        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-        model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        model = await self._session_model_or_default(session_id)
         resolved_parts = await resolve_prompt_parts(command)
         prompt_input = await self._build_prompt_input(
             session_id=session_id,
@@ -636,8 +842,9 @@ class Shell:
         if not command.strip():
             return
 
-        if cmd_call := parse_slash_command_call(command):
-            if shell_mode_registry.find_command(cmd_call[0]):
+        self._refresh_slash_commands()
+        if cmd_call := parse_slash_command_call(command, known_command_names=self._shell_command_map.keys()):
+            if self._shell_command_map.get(cmd_call[0]) is not None:
                 await self._run_slash_command(cmd_call[0], cmd_call[1])
                 return
             else:
@@ -680,16 +887,40 @@ class Shell:
             console.print(f"[red]Failed to run shell command: {e}[/red]")
 
     async def _run_slash_command(self, name: str, args: str) -> None:
-        if name not in self._available_slash_commands:
+        self._refresh_slash_commands()
+        command_spec = self._agent_command_map.get(name)
+        if command_spec is None:
             console.print(
                 f'[red]Unknown slash command "/{name}", type "/" for all available commands[/red]'
             )
             return
 
+        if command_spec.kind == "markdown":
+            from we0_agent.ui.prompt import PromptMode, get_current_prompt_indicator
+
+            rendered = await CommandTemplateRenderer.render(
+                command_spec,
+                args,
+                cwd=self._command_root(),
+            )
+            _mode, status = get_current_prompt_indicator()
+            await self.run_command(
+                UserInput(
+                    mode=PromptMode.AGENT,
+                    command=rendered,
+                    status=status,
+                    override_agent=command_spec.agent,
+                    override_model=ModelReferenceParser.parse(command_spec.model),
+                ),
+                interactive_keyboard=True,
+            )
+            return
+
         command = shell_slash_registry.find_command(name)
         if command is None:
-            self._enqueue_command(f"/{name} {args}".strip())
-            await self._command_queue.join()
+            console.print(
+                f'[red]Unknown slash command "/{name}", type "/" for all available commands[/red]'
+            )
             return
 
         try:
@@ -706,36 +937,32 @@ class Shell:
             console.print(f"[red]Unknown error: {e}[/red]")
 
     def _attach_notification_watcher(self) -> None:
-        """订阅 SessionStatus，当 session 被通知唤醒（idle→busy）且无活跃命令时，自动 attach LiveView。"""
+        """Only the foreground session can drive terminal rendering."""
         if self._notification_watcher_attached:
-            return
-
-        def _on_message_part_updated(msg: Any) -> None:
-            payload = msg.payload
-            part = getattr(payload, "part", None)
-            if not isinstance(part, TextPart):
-                return
-            if part.session_id != self._session_id:
-                return
-            metadata = part.metadata or {}
-            if not isinstance(metadata, dict):
-                return
-            if metadata.get("source") != "team_message":
-                return
             return
 
         def _on_session_status(msg: Any) -> None:
             p = msg.payload
             if p.session_id != self._session_id:
                 return
-            if p.status.get("type") != "busy":
+            status_type = p.status.get("type")
+            if status_type == "idle":
+                if self._prompt_session is not None and not self._active_command:
+                    self._set_foreground_processing_state(False)
+                self._pending_background_watch_sessions.discard(p.session_id)
                 return
-            if self._active_command:
+            if status_type != "busy":
                 return
-            self._active_command = True
-            self._start_background_task(self._watch_resumed_session())
+            if self._prompt_session is not None and not self._active_command:
+                request_live_view = getattr(self._prompt_session, "request_background_live_view", None)
+                if self._foreground_session_is_teammate() and callable(request_live_view):
+                    if request_live_view():
+                        return
+                self._set_foreground_processing_state(True, "responding")
+                return
+            self._pending_background_watch_sessions.add(p.session_id)
+            self._maybe_start_background_watch(p.session_id, assume_busy=True)
 
-        self._bus_unsubs.append(Bus.subscribe(BusEvents.MessagePartUpdated, _on_message_part_updated))
         self._bus_unsubs.append(Bus.subscribe(BusEvents.SessionStatus, _on_session_status))
         self._notification_watcher_attached = True
 
@@ -744,32 +971,47 @@ class Shell:
         sid = self._session_id
         if sid is None:
             return
+        try:
+            if SessionStatus.get(sid).type != "busy":
+                await repaint_session_transcript(sid, show_welcome=True, app_name=self.name)
+                await self._suppress_prompt_team_notices_just_repainted(sid)
+                self._queue_prompt_spacing(lines=2)
+                return
+        except LookupError:
+            return
         self._active_command = True
         cancel_event = asyncio.Event()
         view = LiveView(
             session_id=sid,
             cancel_event=cancel_event,
             interactive_keyboard=False,
-            streaming_updates=False,
+            streaming_updates=True,
             draft_provider=lambda: self._get_session_draft(sid),
             draft_setter=lambda text: self._set_session_draft(text, session_id=sid),
+            idle_status="responding",
             show_thinking_footer=False,
         )
         try:
             await view.run()
         finally:
             self._active_command = False
+            self._suppress_prompt_duplicates_from_live_view(view)
+            self._queue_prompt_spacing(lines=2)
 
     async def run_command(self, user_input: str | UserInput, *, interactive_keyboard: bool = True) -> bool:
         logger.info("[TUI] run_command called with input={}",
-                    user_input if isinstance(user_input, str) else getattr(user_input, 'command', '?'))
+                    user_input if isinstance(user_input, str) else user_input.command)
+        if not await self._await_runtime_initialization():
+            return False
         session_id, _ = await self._ensure_session()
-
-        mgr = model_card_manager
-        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-        set_current_model_label(f"{mc.provider_id}/{mc.id}")
-        model = MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        if interactive_keyboard:
+            foreground_session_store.set(session_id)
+        await self._sync_session_runtime_preferences(session_id)
+        model = await self._session_model_or_default(session_id)
         override_agent = user_input.override_agent if isinstance(user_input, UserInput) else None
+        if isinstance(user_input, UserInput) and user_input.override_model is not None:
+            model = user_input.override_model
+            set_current_model_label(f"{model.provider_id}/{model.model_id}")
         if isinstance(user_input, UserInput):
             set_current_prompt_indicator(user_input.mode, user_input.status)
         else:
@@ -814,20 +1056,20 @@ class Shell:
         with suppress(asyncio.CancelledError):
             await self._command_worker_task
         self._command_worker_task = None
-        set_processing_state(False)
+        self._set_foreground_processing_state(False)
 
     async def _command_worker(self) -> None:
         while True:
             queued_command = await self._command_queue.get()
             try:
-                set_processing_state(True, "responding")
+                self._set_foreground_processing_state(True, "responding")
                 await self.run_command(queued_command, interactive_keyboard=True)
             except Exception as _worker_exc:
                 logger.error("[TUI] _command_worker exception: {}", _worker_exc, exc_info=True)
             finally:
                 self._command_queue.task_done()
                 if self._command_queue.qsize() == 0:
-                    set_processing_state(False)
+                    self._set_foreground_processing_state(False)
 
     def _start_background_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
@@ -842,6 +1084,29 @@ class Shell:
 
         task.add_done_callback(_cleanup)
         return task
+
+    def _maybe_start_background_watch(
+            self,
+            session_id: str | None,
+            *,
+            assume_busy: bool = False,
+    ) -> bool:
+        sid = (session_id or "").strip()
+        if not sid or sid != self._session_id:
+            return False
+        if self._active_command:
+            self._pending_background_watch_sessions.add(sid)
+            return False
+        if not assume_busy:
+            try:
+                if SessionStatus.get(sid).type != "busy":
+                    return False
+            except LookupError:
+                return False
+        self._pending_background_watch_sessions.discard(sid)
+        self._active_command = True
+        self._start_background_task(self._watch_resumed_session())
+        return True
 
 
 def _image_parts_from_payloads(images: list[dict[str, Any]]) -> list[FilePart]:
@@ -885,9 +1150,19 @@ async def main(session_id: str | None = None) -> None:
                 Constants.PermissionNames.EDIT: "ask",
             })
         )
+        await instance_bootstrap_foreground()
+        runtime_init_task = asyncio.create_task(instance_bootstrap_background())
+        shell.attach_runtime_initialization(runtime_init_task)
         await shell.run()
+        if runtime_init_task.done():
+            with suppress(asyncio.CancelledError, Exception):
+                await runtime_init_task
+        else:
+            runtime_init_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await runtime_init_task
 
-    await Instance.provide(".", _run, init=instance_bootstrap)
+    await Instance.provide(".", _run)
 
 
 if __name__ == "__main__":

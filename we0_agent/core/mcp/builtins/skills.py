@@ -12,6 +12,7 @@ from pydantic import Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.skills.skills_scanner import skill_scanner
+from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 
 mcp = FastMCP()
 
@@ -94,7 +95,7 @@ async def skill_tool(
 
     async with aiofiles.open(skill_md, mode="r") as f:
         content = await f.read()
-    _, body = skill_scanner.parse_frontmatter(content)
+    body = MarkdownFrontmatterParser.parse(content, require_frontmatter=True).body
     text = (
         f'<skill name="{_xml_attr(skill_card.name)}" '
         f'location="{_xml_attr(skill_card.location)}"'

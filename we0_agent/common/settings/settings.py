@@ -6,13 +6,14 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 from pydantic import BaseModel, SecretStr
-from pydantic_settings import JsonConfigSettingsSource
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.settings.models import (
     ProjectSettings,
 )
+from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.project.project import Project
 
 
 class SettingsStore:
@@ -25,10 +26,10 @@ class SettingsStore:
             *,
             refresh: bool = False,
     ) -> ProjectSettings:
-        settings_path = cls.resolve_settings_path(project_root)
-        key = str(settings_path)
+        config_path = cls.resolve_settings_path(project_root)
+        key = str(config_path)
         if refresh or key not in cls._cache:
-            cls._cache[key] = cls._load_project_settings(settings_path)
+            cls._cache[key] = cls._load_project_settings(config_path)
         return cls._cache[key]
 
     @classmethod
@@ -48,7 +49,13 @@ class SettingsStore:
             project_root: str | os.PathLike[str] | None = None,
     ) -> Path:
         if project_root is not None:
-            return Path(project_root).expanduser().resolve()
+            return Path(Project.resolve_root_sync(
+                str(project_root),
+                fallback_markers=(
+                    Constants.PathConstants.ProjectConfigDirName,
+                    ".git",
+                ),
+            )).expanduser().resolve()
 
         try:
             resolved = Path(Instance.project().worktree).expanduser().resolve()
@@ -57,14 +64,33 @@ class SettingsStore:
         except Exception:
             pass
 
-        return Path(Constants.PathConstants.RootPath).resolve()
+        return Path(Project.resolve_root_sync(
+            Constants.PathConstants.RootPath,
+            fallback_markers=(
+                Constants.PathConstants.ProjectConfigDirName,
+                ".git",
+            ),
+        )).resolve()
 
     @classmethod
     def resolve_settings_path(
             cls,
             project_root: str | os.PathLike[str] | None = None,
     ) -> Path:
-        return cls.resolve_project_root(project_root) / "resources" / "settings.json"
+        return LayeredConfigHelper.project_config_path(cls.resolve_project_root(project_root))
+
+    @classmethod
+    def resolve_user_settings_path(cls) -> Path:
+        return LayeredConfigHelper.user_config_path()
+
+    @classmethod
+    def resolve_config_paths(
+            cls,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> tuple[Path, ...]:
+        project_path = cls.resolve_settings_path(project_root)
+        user_path = cls.resolve_user_settings_path()
+        return user_path, project_path
 
     @classmethod
     def save(
@@ -72,16 +98,19 @@ class SettingsStore:
             settings: ProjectSettings,
             project_root: str | os.PathLike[str] | None = None,
     ) -> Path:
-        settings_path = cls.resolve_settings_path(project_root or settings.project_root)
-        settings_path.parent.mkdir(parents=True, exist_ok=True)
-        payload = cls._to_plain_data(settings)
-        settings_path.write_text(
+        config_path = cls.resolve_settings_path(project_root or settings.project_root)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = cls._preserve_unknown_sections(
+            base=LayeredConfigHelper.load_json_object(config_path),
+            settings=settings,
+        )
+        config_path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
         cls.clear_cache()
-        cls.refresh(settings_path.parent.parent)
-        return settings_path
+        cls.refresh(config_path.parent.parent)
+        return config_path
 
     @classmethod
     def set_default_chat_model_selection(
@@ -128,69 +157,65 @@ class SettingsStore:
         return cls.current(project_root, refresh=True)
 
     @classmethod
-    def _load_project_settings(cls, settings_path: Path) -> ProjectSettings:
-        raw = cls._load_merged_settings(settings_path)
+    def set_acp_permission_mode(
+            cls,
+            permission_mode: str,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        settings = cls.current(project_root)
+        settings.runtime.acp.permission_mode = permission_mode  # type: ignore[assignment]
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def set_acp_reasoning_visibility(
+            cls,
+            reasoning_visibility: str,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        settings = cls.current(project_root)
+        settings.runtime.acp.reasoning_visibility = reasoning_visibility  # type: ignore[assignment]
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def set_acp_usage_updates(
+            cls,
+            usage_updates: str,
+            project_root: str | os.PathLike[str] | None = None,
+    ) -> ProjectSettings:
+        settings = cls.current(project_root)
+        settings.runtime.acp.usage_updates = usage_updates  # type: ignore[assignment]
+        cls.save(settings, project_root)
+        return cls.current(project_root, refresh=True)
+
+    @classmethod
+    def _load_project_settings(cls, config_path: Path) -> ProjectSettings:
+        raw = cls._load_merged_settings(config_path)
         settings = ProjectSettings.model_validate(raw)
         settings = settings.bind_paths(
-            project_root=settings_path.parent.parent,
-            settings_path=settings_path,
+            project_root=config_path.parent.parent,
+            config_path=config_path,
         )
-        cls._apply_shared_chat_settings(settings)
         return settings
-
-    @staticmethod
-    def _load_shared_settings() -> dict[str, Any] | None:
-        try:
-            from we0_agent.core.provider.shared_config import CONFIG_PATH, _read_json
-
-            data = _read_json(CONFIG_PATH)
-            if data and isinstance(data.get("settings"), dict):
-                return data["settings"]
-        except Exception:
-            pass
-        return None
 
     @classmethod
     def _load_merged_settings(cls, settings_path: Path) -> dict[str, Any]:
-        local: dict[str, Any] = {}
-        if settings_path.exists():
-            source = JsonConfigSettingsSource(
-                ProjectSettings,
-                json_file=settings_path,
-                json_file_encoding="utf-8",
-            )
-            local = dict(source())
-
-        shared = cls._load_shared_settings()
-        if shared is not None:
-            for key, value in shared.items():
-                if isinstance(value, dict) and isinstance(local.get(key), dict):
-                    local[key] = {**local[key], **value}
-                else:
-                    local[key] = value
-
-        return local
+        merged: dict[str, Any] = {}
+        for path in cls.resolve_config_paths(settings_path.parent.parent):
+            merged = cls._deep_merge(merged, LayeredConfigHelper.load_json_object(path))
+        return merged
 
     @staticmethod
-    def _apply_shared_chat_settings(settings: ProjectSettings) -> None:
-        try:
-            from we0_agent.common.settings.models import ModelRef
-            from we0_agent.core.provider.shared_config import load_shared_chat_settings
-
-            shared = load_shared_chat_settings()
-            if shared is None:
-                return
-
-            settings.chat.default = ModelRef(**shared.default) if shared.default else None
-
-            for tier_name in ("fast", "pro", "max"):
-                raw = shared.tiers.get(tier_name)
-                setattr(settings.chat.tiers, tier_name, ModelRef(**raw) if raw else None)
-
-            settings.chat.reasoning.enabled = shared.reasoning_enabled
-            settings.chat.reasoning.budget_tokens = shared.reasoning_budget_tokens
-        except Exception:
-            pass
+    def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(base)
+        for key, value in override.items():
+            existing = merged.get(key)
+            if isinstance(existing, dict) and isinstance(value, dict):
+                merged[key] = SettingsStore._deep_merge(existing, value)
+            else:
+                merged[key] = value
+        return merged
 
     @classmethod
     def _to_plain_data(cls, value: Any) -> Any:
@@ -211,3 +236,19 @@ class SettingsStore:
         if isinstance(value, list):
             return [cls._to_plain_data(item) for item in value]
         return value
+
+    @classmethod
+    def _preserve_unknown_sections(
+            cls,
+            *,
+            base: dict[str, object],
+            settings: ProjectSettings,
+    ) -> dict[str, object]:
+        payload = dict(base)
+        settings_payload = cast(dict[str, object], cls._to_plain_data(settings))
+        for field_name in ProjectSettings.model_fields:
+            if field_name in settings_payload:
+                payload[field_name] = settings_payload[field_name]
+            else:
+                payload.pop(field_name, None)
+        return payload

@@ -1,10 +1,9 @@
-"""Read ~/.we0claw/config.json and convert to ProviderCard / ModelCard / chat settings."""
+"""Read ~/.we0claw/config.json and convert provider definitions to ProviderCard / ModelCard."""
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -19,17 +18,6 @@ CONFIG_PATH = WE0CLAW_DIR / "config.json"
 CAPABILITIES_CACHE_PATH = WE0CLAW_DIR / "model-capabilities-cache.json"
 
 _capabilities_cache: dict[str, Any] | None = None
-
-
-@dataclass
-class SharedChatSettings:
-    default: dict[str, str] | None = None
-    tiers: dict[str, dict[str, str] | None] = field(default_factory=lambda: {
-        "fast": None, "pro": None, "max": None,
-    })
-    reasoning_enabled: bool = False
-    reasoning_budget_tokens: int = 2048
-
 
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
@@ -83,6 +71,16 @@ def _build_model_card(
     opts = (model_options or {}).get(model_id, {})
     ctx = opts.get("contextWindow")
     max_out = opts.get("maxOutputTokens")
+    raw_features = opts.get("features")
+    features: list[str] | None
+    if raw_features is None:
+        features = None
+    else:
+        features = [
+            str(feature).strip()
+            for feature in raw_features
+            if str(feature).strip()
+        ]
 
     # 2. models.dev capabilities cache
     if ctx is None or max_out is None:
@@ -112,6 +110,7 @@ def _build_model_card(
         context_window=ctx or 16384,
         enabled=True,
         provider_id=provider_key,
+        features=features,
     )
 
 
@@ -164,41 +163,3 @@ def load_shared_config() -> dict[str, ProviderCard] | None:
         )
 
     return result if result else None
-
-
-def load_shared_chat_settings() -> SharedChatSettings | None:
-    """Load chat settings (default model, tiers, reasoning) from config.json.
-
-    Returns None if config does not exist.
-    """
-    data = _read_config()
-    if data is None:
-        return None
-
-    model_section: dict[str, Any] = data.get("model") or {}
-
-    default_raw = model_section.get("default")
-    default_ref = default_raw if isinstance(default_raw, dict) and "provider" in default_raw and "model" in default_raw else None
-
-    tiers_raw: dict[str, Any] = model_section.get("tiers") or {}
-    tiers: dict[str, dict[str, str] | None] = {}
-    for name in ("fast", "pro", "max"):
-        t = tiers_raw.get(name)
-        tiers[name] = t if isinstance(t, dict) and "provider" in t and "model" in t else None
-
-    reasoning_raw: dict[str, Any] = model_section.get("reasoning") or {}
-
-    return SharedChatSettings(
-        default=default_ref,
-        tiers=tiers,
-        reasoning_enabled=reasoning_raw.get("enabled", False),
-        reasoning_budget_tokens=reasoning_raw.get("budgetTokens", 2048),
-    )
-
-
-def load_shared_default_model() -> tuple[str, str] | None:
-    """Return (provider_key, model_id) from config's model.default field."""
-    settings = load_shared_chat_settings()
-    if settings is None or settings.default is None:
-        return None
-    return settings.default["provider"], settings.default["model"]

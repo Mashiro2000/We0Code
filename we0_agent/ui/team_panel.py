@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import md5
 from typing import Callable, cast
 
@@ -16,7 +16,7 @@ from we0_agent.core.session.message import (
     ToolStateCompleted,
     ToolStateRunning,
 )
-from we0_agent.core.session.session import Session
+from we0_agent.core.session.session import Session, SessionHistoryStats
 from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.team.teammate_manager import teammate_manager
@@ -74,10 +74,24 @@ class _TeamPanelMetrics:
     permission_mode: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class _TeamPanelMetricsCacheKey:
+    session_updated_at: int = 0
+    revert_raw: str = ""
+    history: SessionHistoryStats = field(default_factory=SessionHistoryStats)
+
+
+@dataclass(frozen=True, slots=True)
+class _TeamPanelMetricsCacheEntry:
+    key: _TeamPanelMetricsCacheKey
+    value: _TeamPanelMetrics
+
+
 class TeamPanelStore:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._status_since: dict[str, tuple[str, float]] = {}
+        self._metrics_cache: dict[str, _TeamPanelMetricsCacheEntry] = {}
 
     async def refresh(self, session_id: str | None) -> TeamPanelSnapshot:
         if not session_id:
@@ -186,13 +200,21 @@ class TeamPanelStore:
         permission = getattr(request, "permission", "")
         return str(permission or "permission request")
 
-    @staticmethod
-    async def _load_metrics(session_id: str) -> _TeamPanelMetrics:
+    async def _load_metrics(self, session_id: str) -> _TeamPanelMetrics:
         row = await Session.get(session_id)
         if row is None:
             return _TeamPanelMetrics()
 
         info = Session.from_row(row)
+        cache_key = _TeamPanelMetricsCacheKey(
+            session_updated_at=int(row.time_updated or 0),
+            revert_raw=str(row.revert or ""),
+            history=await Session.history_stats(session_id),
+        )
+        cached = self._metrics_cache.get(session_id)
+        if cached is not None and cached.key == cache_key:
+            return cached.value
+
         messages = await Session.stream_messages(session_id)
         visible = visible_messages(messages, revert=info.revert)
 
@@ -217,12 +239,17 @@ class TeamPanelStore:
             if latest_tool:
                 break
 
-        return _TeamPanelMetrics(
+        metrics = _TeamPanelMetrics(
             token_count=visible_token_total(messages, revert=info.revert),
             tool_use_count=len(tool_ids),
             latest_tool=latest_tool,
             permission_mode=TeamPanelStore._permission_mode_label(info.permission),
         )
+        self._metrics_cache[session_id] = _TeamPanelMetricsCacheEntry(
+            key=cache_key,
+            value=metrics,
+        )
+        return metrics
 
     @staticmethod
     def _permission_mode_label(raw_rules: object) -> str:
@@ -277,7 +304,7 @@ class TeamPanelStore:
             return state.title.strip()
         label = fallback_tool_label(part.tool, getattr(state, "input", {}))
         if label:
-            return f"{part.tool}({label})"
+            return f"{part.tool} · {label}"
         return part.tool
 
     @staticmethod
@@ -295,6 +322,17 @@ class TeamPanelStore:
 class TeamPanel:
     HIDE_SELECTION = "__hide__"
     LEAD_AGENT_NAME = "team-lead"
+
+    @staticmethod
+    def has_expandable_teammates(snapshot: TeamPanelSnapshot) -> bool:
+        if not snapshot.available:
+            return False
+        return any(
+            not member.is_lead
+            and member.agent_name != TeamPanel.LEAD_AGENT_NAME
+            and bool((member.session_id or "").strip())
+            for member in snapshot.members
+        )
 
     @staticmethod
     def resolve_member_color(
@@ -346,7 +384,7 @@ class TeamPanel:
             *,
             active_session_id: str | None,
     ) -> FormattedText:
-        if not snapshot.available:
+        if not TeamPanel.has_expandable_teammates(snapshot):
             return FormattedText([])
 
         del active_session_id
@@ -365,9 +403,9 @@ class TeamPanel:
                 f"@{TeamPanel._display_name(member, compact=True)}",
             ))
         if fragments:
-            fragments.append(("fg:#6b7280", " · shift + ↓ to expand"))
+            fragments.append(("fg:#6b7280", " · ↓ to expand"))
         else:
-            fragments.append(("fg:#6b7280", "shift + ↓ to expand"))
+            fragments.append(("fg:#6b7280", "↓ to expand"))
         return FormattedText(fragments)
 
     @staticmethod
@@ -420,7 +458,7 @@ class TeamPanel:
             selected_agent_name: str | None,
             active_session_id: str | None,
     ) -> FormattedText:
-        if not snapshot.available:
+        if not TeamPanel.has_expandable_teammates(snapshot):
             return FormattedText([])
 
         lines: list[FormattedText] = []
@@ -466,7 +504,7 @@ class TeamPanel:
             *,
             active_session_id: str | None,
     ) -> tuple[str, ...]:
-        if not snapshot.available:
+        if not TeamPanel.has_expandable_teammates(snapshot):
             return tuple()
         keys: list[str] = []
         lead = TeamPanel._lead_member(snapshot)
@@ -544,7 +582,7 @@ class TeamPanel:
             fragments.append((TeamPanel._body_style(), f" · {member.tool_use_count} tool uses"))
         fragments.append((TeamPanel._body_style(), f" · {TeamPanel._format_tokens(member.token_count)}"))
         if selected or foregrounded:
-            fragments.append((TeamPanel._body_style(), " · shift + ↑/↓ to select"))
+            fragments.append((TeamPanel._body_style(), " · ↑/↓ to select"))
         if selected:
             fragments.append((TeamPanel._body_style(), " · enter to view"))
         return FormattedText(fragments)

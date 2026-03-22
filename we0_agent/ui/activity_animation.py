@@ -5,6 +5,10 @@ import time
 from prompt_toolkit.formatted_text import FormattedText
 from rich.text import Text
 
+_ACTIVITY_SCAN_SPEED = 10.0
+_ACTIVITY_SCAN_BAND = 2
+_ACTIVITY_SCAN_SLOPE = 0
+
 
 def _scan_style_name(distance: float) -> tuple[str, str]:
     if distance <= 0.5:
@@ -20,9 +24,9 @@ def scan_activity_formatted_text(
         text: str,
         *,
         now: float | None = None,
-        speed: float = 20.0,
-        band: int = 2,
-        slope: int = 0,
+        speed: float = _ACTIVITY_SCAN_SPEED,
+        band: int = _ACTIVITY_SCAN_BAND,
+        slope: int = _ACTIVITY_SCAN_SLOPE,
 ) -> FormattedText:
     lines = text.splitlines(keepends=True)
     max_width = max((len(line.rstrip("\n")) for line in lines), default=0)
@@ -50,9 +54,9 @@ def scan_activity_rich_text(
         text: str,
         *,
         now: float | None = None,
-        speed: float = 20.0,
-        band: int = 2,
-        slope: int = 0,
+        speed: float = _ACTIVITY_SCAN_SPEED,
+        band: int = _ACTIVITY_SCAN_BAND,
+        slope: int = _ACTIVITY_SCAN_SLOPE,
 ) -> Text:
     lines = text.splitlines(keepends=True)
     max_width = max((len(line.rstrip("\n")) for line in lines), default=0)

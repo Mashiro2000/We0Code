@@ -139,7 +139,7 @@ class ShellManager:
             # 生成 shell ID
             shell_id = self._generate_shell_id()
 
-            # 构造输出文件路径: ~/.agents/output/{session_id}/{shell_id}.output
+            # 构造输出文件路径: ~/.we0claw/output/{session_id}/{shell_id}.output
             output_file = str(self.output_dir / f"{shell_id}.output")
 
             # 创建 shell 对象

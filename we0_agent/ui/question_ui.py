@@ -19,6 +19,7 @@ SelectionUI — 通用多选/单选交互组件
 from __future__ import annotations
 
 import asyncio
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -35,6 +36,16 @@ from we0_agent.ui.keyboard import KeyEvent, KeyInput
 
 TYPE_SOMETHING_PLACEHOLDER = "Type something."
 TERMINAL_BLOCK_CURSOR = "█"
+
+
+def blinking_terminal_cursor(*, now: float | None = None) -> str:
+    current = time.monotonic() if now is None else now
+    return TERMINAL_BLOCK_CURSOR if int(current * 2) % 2 == 0 else " "
+
+
+def blinking_terminal_cursor_text(text: str = "", *, now: float | None = None) -> str:
+    cursor = blinking_terminal_cursor(now=now)
+    return f"{text}{cursor}" if text else cursor
 
 
 # ---------------------------------------------------------------------------
@@ -559,10 +570,10 @@ class SelectionUI(ABC):
             label_style = "grey50"
             if focused:
                 if display_label == TYPE_SOMETHING_PLACEHOLDER:
-                    display_label = TERMINAL_BLOCK_CURSOR
+                    display_label = blinking_terminal_cursor_text()
                     label_style = "grey50"
                 else:
-                    display_label = f"{display_label}{TERMINAL_BLOCK_CURSOR}"
+                    display_label = blinking_terminal_cursor_text(display_label)
                     label_style = "bold white"
             elif display_label != TYPE_SOMETHING_PLACEHOLDER:
                 label_style = "bold white" if selected else ""

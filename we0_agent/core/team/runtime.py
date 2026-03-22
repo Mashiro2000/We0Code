@@ -41,6 +41,23 @@ class TeamRuntimeState(BaseModel):
 
 class TeamRuntimeStore:
     @staticmethod
+    async def _read_path_unlocked(path: Path) -> Optional[TeamRuntimeState]:
+        if not path.exists():
+            return None
+        async with aiofiles.open(path, "r", encoding="utf-8") as handle:
+            raw = await handle.read()
+        return TeamRuntimeState.model_validate_json(raw)
+
+    @staticmethod
+    async def _write_path_unlocked(path: Path, state: TeamRuntimeState) -> TeamRuntimeState:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiofiles.open(path, "w", encoding="utf-8") as handle:
+            await handle.write(
+                json.dumps(state.model_dump(exclude_none=True), ensure_ascii=False, indent=2)
+            )
+        return state
+
+    @staticmethod
     def runtime_path(team_name: str) -> Path:
         return Constants.PathConstants.team_runtime_path(team_name)
 
@@ -51,9 +68,7 @@ class TeamRuntimeStore:
             return None
 
         async with await Lock.read(path.as_posix()):
-            async with aiofiles.open(path, "r", encoding="utf-8") as handle:
-                raw = await handle.read()
-        return TeamRuntimeState.model_validate_json(raw)
+            return await TeamRuntimeStore._read_path_unlocked(path)
 
     @staticmethod
     async def write(state: TeamRuntimeState) -> TeamRuntimeState:
@@ -61,11 +76,7 @@ class TeamRuntimeStore:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         async with await Lock.write(path.as_posix()):
-            async with aiofiles.open(path, "w", encoding="utf-8") as handle:
-                await handle.write(
-                    json.dumps(state.model_dump(exclude_none=True), ensure_ascii=False, indent=2)
-                )
-        return state
+            return await TeamRuntimeStore._write_path_unlocked(path, state)
 
     @staticmethod
     async def create(team_name: str, lead_session_id: str) -> TeamRuntimeState:
@@ -74,45 +85,51 @@ class TeamRuntimeStore:
 
     @staticmethod
     async def set_lead_session(team_name: str, lead_session_id: str) -> TeamRuntimeState:
-        state = await TeamRuntimeStore.read(team_name)
-        if state is None:
-            state = TeamRuntimeState(team_name=team_name, lead_session_id=lead_session_id)
-        else:
-            state = state.model_copy(update={"lead_session_id": lead_session_id})
-        return await TeamRuntimeStore.write(state)
+        path = TeamRuntimeStore.runtime_path(team_name)
+        async with await Lock.write(path.as_posix()):
+            state = await TeamRuntimeStore._read_path_unlocked(path)
+            if state is None:
+                state = TeamRuntimeState(team_name=team_name, lead_session_id=lead_session_id)
+            else:
+                state = state.model_copy(update={"lead_session_id": lead_session_id})
+            return await TeamRuntimeStore._write_path_unlocked(path, state)
 
     @staticmethod
     async def upsert_teammate(team_name: str, member: TeamRuntimeMember) -> TeamRuntimeState:
-        state = await TeamRuntimeStore.read(team_name)
-        if state is None:
-            state = TeamRuntimeState(team_name=team_name, lead_session_id="")
+        path = TeamRuntimeStore.runtime_path(team_name)
+        async with await Lock.write(path.as_posix()):
+            state = await TeamRuntimeStore._read_path_unlocked(path)
+            if state is None:
+                state = TeamRuntimeState(team_name=team_name, lead_session_id="")
 
-        updated = False
-        teammates: list[TeamRuntimeMember] = []
-        for existing in state.teammates:
-            if existing.agent_name == member.agent_name or existing.session_id == member.session_id:
+            updated = False
+            teammates: list[TeamRuntimeMember] = []
+            for existing in state.teammates:
+                if existing.agent_name == member.agent_name or existing.session_id == member.session_id:
+                    teammates.append(member)
+                    updated = True
+                else:
+                    teammates.append(existing)
+            if not updated:
                 teammates.append(member)
-                updated = True
-            else:
-                teammates.append(existing)
-        if not updated:
-            teammates.append(member)
 
-        state = state.model_copy(update={"teammates": teammates})
-        return await TeamRuntimeStore.write(state)
+            state = state.model_copy(update={"teammates": teammates})
+            return await TeamRuntimeStore._write_path_unlocked(path, state)
 
     @staticmethod
     async def remove_teammate(team_name: str, agent_name: str) -> Optional[TeamRuntimeState]:
-        state = await TeamRuntimeStore.read(team_name)
-        if state is None:
-            return None
+        path = TeamRuntimeStore.runtime_path(team_name)
+        async with await Lock.write(path.as_posix()):
+            state = await TeamRuntimeStore._read_path_unlocked(path)
+            if state is None:
+                return None
 
-        next_teammates = [member for member in state.teammates if member.agent_name != agent_name]
-        if len(next_teammates) == len(state.teammates):
-            return state
+            next_teammates = [member for member in state.teammates if member.agent_name != agent_name]
+            if len(next_teammates) == len(state.teammates):
+                return state
 
-        state = state.model_copy(update={"teammates": next_teammates})
-        return await TeamRuntimeStore.write(state)
+            state = state.model_copy(update={"teammates": next_teammates})
+            return await TeamRuntimeStore._write_path_unlocked(path, state)
 
     @staticmethod
     async def find_by_lead_session(lead_session_id: str) -> Optional[TeamRuntimeState]:
@@ -221,7 +238,7 @@ class TeamRuntimeRecovery:
 
     @staticmethod
     async def recover_for_session(session_id: str) -> bool:
-        from we0_agent.core.team.teammate_loop import run_teammate_loop
+        from we0_agent.core.team.teammate_loop import TeammateLoopConfig, TeammateLoopRunner
 
         if teammate_manager.get_by_session(session_id) is not None:
             return False
@@ -281,16 +298,18 @@ class TeamRuntimeRecovery:
                 initial_prompt = member.initial_prompt
 
             loop_task = asyncio.create_task(
-                run_teammate_loop(
-                    session_id=member.session_id,
-                    team_name=state.team_name,
-                    agent_name=member.agent_name,
-                    initial_prompt=initial_prompt,
-                    initial_agent=member.initial_agent,
-                    initial_model=await TeamRuntimeRecovery._resolve_model(member),
-                    mode=member.mode,
-                    source=member.source,
-                    user_id=member.user_id,
+                TeammateLoopRunner.run(
+                    TeammateLoopConfig(
+                        session_id=member.session_id,
+                        team_name=state.team_name,
+                        agent_name=member.agent_name,
+                        initial_prompt=initial_prompt,
+                        initial_agent=member.initial_agent,
+                        initial_model=await TeamRuntimeRecovery._resolve_model(member),
+                        mode=member.mode,
+                        source=member.source,
+                        user_id=member.user_id,
+                    )
                 ),
                 name=f"teammate:{state.team_name}:{member.agent_name}",
             )

@@ -1,6 +1,6 @@
 import warnings
 
-from typing import Any, Optional, ParamSpec, TextIO, cast
+from typing import Any, Optional, ParamSpec, Protocol, TextIO, cast
 
 
 def _ignore_warning(
@@ -186,9 +186,15 @@ def _extract_im_sender_label(message: MessageWithParts) -> str | None:
     return None
 
 
+class ThreadPreviewSessionRow(Protocol):
+    id: str
+    title: str
+    parent_id: str | None
+
+
 def _format_thread_messages_preview(
         *,
-        session_row: object,
+        session_row: "ThreadPreviewSessionRow",
         messages: list[MessageWithParts],
         limit: int,
 ) -> str:
@@ -207,9 +213,9 @@ def _format_thread_messages_preview(
 
     tail = visible[-max(limit, 1):]
     header = AlmaCliRuntime.format_lines([
-        ("thread_id", getattr(session_row, "id", "")),
-        ("title", getattr(session_row, "title", "")),
-        ("parent_id", getattr(session_row, "parent_id", None) or "(none)"),
+        ("thread_id", session_row.id),
+        ("title", session_row.title),
+        ("parent_id", session_row.parent_id or "(none)"),
         ("total_messages", len(visible)),
         ("showing", len(tail)),
     ])

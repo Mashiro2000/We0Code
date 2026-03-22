@@ -31,6 +31,23 @@ class TeamConfig(BaseModel):
 
 class TeamConfigStore:
     @staticmethod
+    async def _read_path_unlocked(path: Path) -> Optional[TeamConfig]:
+        if not path.exists():
+            return None
+        async with aiofiles.open(path, "r", encoding="utf-8") as handle:
+            raw = await handle.read()
+        return TeamConfig.model_validate_json(raw)
+
+    @staticmethod
+    async def _write_path_unlocked(path: Path, config: TeamConfig) -> TeamConfig:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiofiles.open(path, "w", encoding="utf-8") as handle:
+            await handle.write(
+                json.dumps(config.model_dump(exclude_none=True), ensure_ascii=False, indent=2)
+            )
+        return config
+
+    @staticmethod
     def team_dir(team_name: str) -> Path:
         return Constants.PathConstants.team_dir(team_name)
 
@@ -57,9 +74,7 @@ class TeamConfigStore:
             return None
 
         async with await Lock.read(str(path)):
-            async with aiofiles.open(path, "r", encoding="utf-8") as handle:
-                raw = await handle.read()
-        return TeamConfig.model_validate_json(raw)
+            return await TeamConfigStore._read_path_unlocked(path)
 
     @staticmethod
     async def write(config: TeamConfig) -> TeamConfig:
@@ -67,11 +82,7 @@ class TeamConfigStore:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         async with await Lock.write(str(path)):
-            async with aiofiles.open(path, "w", encoding="utf-8") as handle:
-                await handle.write(
-                    json.dumps(config.model_dump(exclude_none=True), ensure_ascii=False, indent=2)
-                )
-        return config
+            return await TeamConfigStore._write_path_unlocked(path, config)
 
     @staticmethod
     async def create(
@@ -108,35 +119,45 @@ class TeamConfigStore:
             agent_type: str,
             color: Optional[str] = None,
     ) -> TeamConfig:
-        config = await TeamConfigStore.read(team_name)
-        if config is None:
-            raise FileNotFoundError(f"Team config not found: {team_name}")
+        path = TeamConfigStore.team_config_path(team_name)
+        async with await Lock.write(str(path)):
+            config = await TeamConfigStore._read_path_unlocked(path)
+            if config is None:
+                raise FileNotFoundError(f"Team config not found: {team_name}")
 
-        member_id = TeamConfigStore.agent_id(agent_name, team_name)
-        for index, member in enumerate(config.members):
-            if member.name == agent_name or member.agentId == member_id:
-                config.members[index] = member.model_copy(update={"agentType": agent_type, "color": color})
-                return await TeamConfigStore.write(config)
+            member_id = TeamConfigStore.agent_id(agent_name, team_name)
+            for index, member in enumerate(config.members):
+                if member.name == agent_name or member.agentId == member_id:
+                    config.members[index] = member.model_copy(
+                        update={"agentType": agent_type, "color": color}
+                    )
+                    return await TeamConfigStore._write_path_unlocked(path, config)
 
-        config.members.append(
-            TeamMember(
-                name=agent_name,
-                agentId=member_id,
-                agentType=agent_type,
-                color=color,
-                joinedAt=int(datetime.now(timezone.utc).timestamp() * 1000),
+            config.members.append(
+                TeamMember(
+                    name=agent_name,
+                    agentId=member_id,
+                    agentType=agent_type,
+                    color=color,
+                    joinedAt=int(datetime.now(timezone.utc).timestamp() * 1000),
+                )
             )
-        )
-        return await TeamConfigStore.write(config)
+            return await TeamConfigStore._write_path_unlocked(path, config)
 
     @staticmethod
     async def remove_member(team_name: str, agent_name: str) -> TeamConfig | None:
-        config = await TeamConfigStore.read(team_name)
-        if config is None:
-            return None
+        path = TeamConfigStore.team_config_path(team_name)
+        async with await Lock.write(str(path)):
+            config = await TeamConfigStore._read_path_unlocked(path)
+            if config is None:
+                return None
 
-        config.members = [member for member in config.members if member.name != agent_name]
-        return await TeamConfigStore.write(config)
+            next_members = [member for member in config.members if member.name != agent_name]
+            if len(next_members) == len(config.members):
+                return config
+
+            config.members = next_members
+            return await TeamConfigStore._write_path_unlocked(path, config)
 
     @staticmethod
     def delete_team_dir(team_name: str) -> None:

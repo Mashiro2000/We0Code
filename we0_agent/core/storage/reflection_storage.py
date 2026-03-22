@@ -11,7 +11,7 @@ from we0_agent.core.utils.lock import Lock
 
 
 class ReflectionStorage:
-    """Persist the last reflection date marker under ``~/.agents``."""
+    """Persist the last reflection date marker under ``~/.we0claw``."""
 
     @classmethod
     def marker_path(cls) -> Path:

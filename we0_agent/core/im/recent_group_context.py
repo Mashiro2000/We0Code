@@ -11,6 +11,7 @@ from we0_agent.core.project.bootstrap import instance_bootstrap
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import AssistantMessage, TextPart, UserMessage
 from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.core.storage.schema import SessionRow
 
 _SENDER_ID_RE = re.compile(r"^Sender ID:\s*(.+)$", re.MULTILINE)
 _SENDER_NAME_RE = re.compile(r"^Sender Name:\s*(.+)$", re.MULTILINE)
@@ -113,7 +114,7 @@ class RecentGroupInteractionsService:
             chat_id: str,
             identity: IMIdentity,
     ) -> str | None:
-        async def _load() -> tuple[object | None, list[MessageWithParts]]:
+        async def _load() -> tuple[SessionRow | None, list[MessageWithParts]]:
             row = await Session.get(session_id)
             messages = await Session.stream_messages(session_id)
             return row, messages
@@ -134,7 +135,11 @@ class RecentGroupInteractionsService:
         last_match = match_indexes[-1]
         start = max(0, last_match - cls.WINDOW_BEFORE)
         end = min(len(visible), last_match + cls.WINDOW_AFTER)
-        title = getattr(row, "title", "").strip() or chat_id
+        title = chat_id
+        if row is not None:
+            normalized_title = row.title.strip()
+            if normalized_title:
+                title = normalized_title
         excerpt = "\n".join(
             f"[{cls._format_time(message.timestamp)}] [{message.label}]: {message.text}"
             for message in visible[start:end]

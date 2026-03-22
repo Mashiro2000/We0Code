@@ -6,7 +6,8 @@ from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
 from we0_agent.core.im.background_tasks import BackgroundTaskTracker
-from we0_agent.core.im.models import IMConversationRef, IMHandleResult, IMInboundMessage, IMOutboundMessage, IMSendResult
+from we0_agent.core.im.models import IMConversationRef, IMHandleResult, IMInboundMessage, IMOutboundMessage, \
+    IMSendResult
 
 if TYPE_CHECKING:
     from we0_agent.core.im.service import IMService

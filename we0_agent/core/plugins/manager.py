@@ -4,7 +4,7 @@ import asyncio
 import copy
 import inspect
 from collections.abc import Mapping
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, cast
 
 from pydantic import BaseModel, ConfigDict
 
@@ -17,6 +17,7 @@ from we0_agent.core.plugins.types import (
     EventHookInput,
     HookName,
     Plugin,
+    PluginHookMap,
     PluginInstance,
     PluginContext,
     SUPPORTED_HOOK_NAMES,
@@ -131,9 +132,16 @@ class PluginManager:
             await result
 
     @staticmethod
+    def _plugin_hook_map(plugin: object) -> PluginHookMap | None:
+        if not isinstance(plugin, Mapping):
+            return None
+        return cast(PluginHookMap, plugin)
+
+    @staticmethod
     async def _invoke_hook(plugin: PluginInstance, name: HookName, _input: Any, output: Any) -> None:
-        if isinstance(plugin, Mapping):
-            mapped = plugin.get(name)
+        hook_map = PluginManager._plugin_hook_map(plugin)
+        if hook_map is not None:
+            mapped = hook_map.get(name)
             if callable(mapped):
                 await PluginManager._run_hook(mapped(_input, output))
             return
@@ -155,8 +163,9 @@ class PluginManager:
 
     @staticmethod
     async def _invoke_event_hook(plugin: PluginInstance, event_payload: dict[str, Any]) -> None:
-        if isinstance(plugin, Mapping):
-            generic = plugin.get("event")
+        hook_map = PluginManager._plugin_hook_map(plugin)
+        if hook_map is not None:
+            generic = hook_map.get("event")
             if callable(generic):
                 await PluginManager._run_hook(generic(EventHookInput(event=copy.deepcopy(event_payload))))
             return
@@ -189,20 +198,21 @@ class PluginManager:
 
     @staticmethod
     def _validate_plugin(name: str, plugin: object) -> PluginInstance:
-        if isinstance(plugin, Mapping):
-            if len(plugin) == 0:
-                return plugin
+        hook_map = PluginManager._plugin_hook_map(plugin)
+        if hook_map is not None:
+            if len(hook_map) == 0:
+                return cast(PluginInstance, hook_map)
             for hook_name in SUPPORTED_HOOK_NAMES:
-                if callable(plugin.get(hook_name)):
-                    return plugin
-            if callable(plugin.get("event")):
-                return plugin
+                if callable(hook_map.get(hook_name)):
+                    return cast(PluginInstance, hook_map)
+            if callable(hook_map.get("event")):
+                return cast(PluginInstance, hook_map)
         else:
             for method_name in _HOOK_METHOD_NAMES.values():
                 if callable(getattr(plugin, method_name, None)):
-                    return plugin
+                    return cast(PluginInstance, plugin)
             if callable(getattr(plugin, "event", None)):
-                return plugin
+                return cast(PluginInstance, plugin)
         supported = ", ".join(sorted(SUPPORTED_HOOK_NAMES))
         raise ValueError(f"Plugin {name} must implement at least one supported hook: {supported}, event")
 

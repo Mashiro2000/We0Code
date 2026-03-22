@@ -86,7 +86,7 @@ def print_welcome_card(
         cwd=_pick_info(items, "cwd", "."),
         log_path=log_path or "No log file",
         tips_title="Tips for getting started",
-        tips_body="Run /init to create a agent.md file with instructions for we0",
+        tips_body="Run /init to create an AGENTS.md file for this repository",
         greeting=_random_welcome_greeting(),
     )
     console.print(_WELCOME_CARD_RENDERER.render(card, terminal_width=console.width))

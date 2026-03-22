@@ -1,6 +1,16 @@
-# AGENT.md
+# AGENTS.md
 
 This file provides guidance to We0 Cli when working with code in this repository.
+
+## Repo Coding Conventions
+
+- Prefer `pydantic` models or `TypedDict`-style typed structures over passing raw untyped `dict` objects through the system.
+- Avoid `getattr` for normal application flow. Prefer explicit typed fields, dedicated adapter/helper methods, or small boundary objects. Reserve `getattr` for true dynamic interop boundaries such as plugin hooks, third-party SDK objects, or narrowly scoped test shims.
+- Prefer `class` + `@staticmethod` helper organization over scattered free functions when the logic belongs to a parser, loader, or service domain.
+- Reuse existing repository patterns and elegant implementations before introducing a new parsing or loading approach.
+- If a behavior, intent, or tradeoff is unclear, ask the user instead of guessing. The user is willing to clarify.
+- Favor object-oriented structure for runtime and service code.
+- After finishing a change, run targeted `pytest` coverage and `uvx ty check` before handing off.
 
 ## Development commands
 

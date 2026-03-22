@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +104,78 @@ class SessionIdlePayload(BaseModel):
 class SessionCompactedPayload(BaseModel):
     """payload for session.compacted"""
     session_id: str
+
+
+# ---------------------------------------------------------------------------
+# Agent Runtime Events
+# ---------------------------------------------------------------------------
+
+
+class AgentRuntimeSpawnedPayload(BaseModel):
+    """payload for agent.runtime.spawned"""
+    session_id: str
+    parent_session_id: str
+    kind: Literal["subagent", "teammate"]
+    persistent: bool
+    title: str
+    description: str
+    agent_type: Optional[str] = None
+    teammate_name: Optional[str] = None
+    team_name: Optional[str] = None
+    mode: Optional[str] = None
+    plan_mode_required: Optional[bool] = None
+    color: Optional[str] = None
+    model: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentRuntimeClosedPayload(BaseModel):
+    """payload for agent.runtime.closed"""
+    session_id: str
+    parent_session_id: Optional[str] = None
+    kind: Literal["subagent", "teammate"]
+    persistent: bool
+    reason: str
+    final_status: Optional[str] = None
+    agent_type: Optional[str] = None
+    teammate_name: Optional[str] = None
+    team_name: Optional[str] = None
+
+
+class AgentRuntimeModeChangedPayload(BaseModel):
+    """payload for agent.runtime.mode_changed"""
+    session_id: str
+    parent_session_id: Optional[str] = None
+    mode: str
+    agent: Optional[str] = None
+    trigger: str
+    team_name: Optional[str] = None
+    teammate_name: Optional[str] = None
+    request_id: Optional[str] = None
+    permission_mode: Optional[str] = None
+
+
+class TeamMessageSentPayload(BaseModel):
+    """payload for team.message.sent"""
+    message_id: str
+    team_name: str
+    recipient_agent: str
+    from_agent: str
+    summary: Optional[str] = None
+    structured: bool = False
+    message_type: Optional[str] = None
+
+
+class TeamMessageReceivedPayload(BaseModel):
+    """payload for team.message.received"""
+    message_id: str
+    session_id: str
+    team_name: str
+    recipient_agent: str
+    from_agent: str
+    delivery: Literal["claim", "read"]
+    summary: Optional[str] = None
+    structured: bool = False
+    message_type: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

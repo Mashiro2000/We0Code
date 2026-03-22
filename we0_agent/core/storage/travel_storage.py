@@ -1,8 +1,8 @@
 """Travel state storage — read/write travels/status.json and history.json.
 
 Directory layout:
-  ~/.agents/travels/status.json    — current travel state
-  ~/.agents/travels/history.json   — past trips
+  ~/.we0claw/travels/status.json    — current travel state
+  ~/.we0claw/travels/history.json   — past trips
 """
 import json
 from datetime import datetime, timezone

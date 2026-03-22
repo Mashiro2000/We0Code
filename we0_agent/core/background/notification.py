@@ -138,6 +138,12 @@ class NotificationManager(BaseSessionDispatcher[TaskNotification]):
             session_id=parent_session_id,
             text=notification.to_system_reminder(),
             synthetic=True,
+            metadata={
+                "source": "notification",
+                "task_id": notification.task_id,
+                "task_type": notification.task_type,
+                "status": notification.status,
+            },
         )
 
         await Session.update_message(info)

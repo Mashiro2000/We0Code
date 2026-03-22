@@ -32,7 +32,7 @@ async def _is_incognito(ctx: ToolContext | None) -> bool:
     except Exception as exc:
         logger.debug("[MemoryTool] incognito lookup failed: {}", exc)
         return False
-    return bool(row and getattr(row, "is_incognito", False))
+    return bool(row and row.is_incognito)
 
 
 def _incognito_disabled_result() -> ToolResult:

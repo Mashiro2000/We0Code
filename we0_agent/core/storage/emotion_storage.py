@@ -16,8 +16,8 @@ from loguru import logger
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
-from we0_agent.core.skills.skills_scanner import SkillScanner
 from we0_agent.core.utils.lock import Lock
+from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 
 _EMOTIONS_DIR = Path(Constants.PathConstants.AlmaEmotionsPath)
 _CONFIG_DIR = Path(Constants.PathConstants.AlmaConfigPath)
@@ -148,12 +148,13 @@ class EmotionStorage:
         if raw is None:
             return None
         try:
-            meta, body = SkillScanner.parse_frontmatter(raw)
+            document = MarkdownFrontmatterParser.parse(raw, require_frontmatter=True)
+            meta = document.metadata
             return EmotionData(
                 mood=str(meta.get("mood", defaults.mood)),
                 energy=int(meta.get("energy", defaults.energy)),
                 valence=int(meta.get("valence", defaults.valence)),
-                description=body.strip() or defaults.description,
+                description=document.body.strip() or defaults.description,
                 updated=str(meta.get("updated", "")),
             )
         except Exception as exc:

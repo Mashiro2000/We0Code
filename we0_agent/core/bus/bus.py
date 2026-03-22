@@ -6,6 +6,9 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.domain.entities.bus_message import (
+    AgentRuntimeClosedPayload,
+    AgentRuntimeModeChangedPayload,
+    AgentRuntimeSpawnedPayload,
     InstanceDisposedPayload,
     MessagePartDeltaPayload,
     MessagePartRemovedPayload,
@@ -18,6 +21,8 @@ from we0_agent.common.domain.entities.bus_message import (
     SessionIdlePayload,
     SessionInfoPayload,
     SessionStatusPayload,
+    TeamMessageReceivedPayload,
+    TeamMessageSentPayload,
 )
 from we0_agent.common.domain.entities.permission import (
     PermissionAskedPayload,
@@ -63,6 +68,15 @@ class BusEvents:
     SessionStatus: BusEventDef[SessionStatusPayload] = BusEventDef(type="session.status")
     SessionIdle: BusEventDef[SessionIdlePayload] = BusEventDef(type="session.idle")  # deprecated
     SessionCompacted: BusEventDef[SessionCompactedPayload] = BusEventDef(type="session.compacted")
+
+    # --- Agent Runtime Events ---
+    AgentRuntimeSpawned: BusEventDef[AgentRuntimeSpawnedPayload] = BusEventDef(type="agent.runtime.spawned")
+    AgentRuntimeClosed: BusEventDef[AgentRuntimeClosedPayload] = BusEventDef(type="agent.runtime.closed")
+    AgentRuntimeModeChanged: BusEventDef[AgentRuntimeModeChangedPayload] = BusEventDef(type="agent.runtime.mode_changed")
+
+    # --- Team Message Events ---
+    TeamMessageSent: BusEventDef[TeamMessageSentPayload] = BusEventDef(type="team.message.sent")
+    TeamMessageReceived: BusEventDef[TeamMessageReceivedPayload] = BusEventDef(type="team.message.received")
 
     # --- Message Events ---
     MessageUpdated: BusEventDef[MessageUpdatedPayload] = BusEventDef(type="message.updated")

@@ -10,6 +10,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -49,9 +50,16 @@ from rich.console import Group, RenderableType
 from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.bus_message import (
+    SessionErrorPayload,
+    TeamMessageReceivedPayload,
+    TeamMessageSentPayload,
+)
 from we0_agent.common.domain.entities.permission import PermissionRequest, PermissionRule
+from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.session.message import AssistantMessage, MessageModel, TextPart, UserMessage
 from we0_agent.core.session.prompt_suggestion import (
     clear_prompt_suggestion,
     get_prompt_suggestion,
@@ -85,17 +93,28 @@ from we0_agent.ui.clipboard import (
     read_image_file,
     split_pasted_paths,
 )
-from we0_agent.ui.console import console
+from we0_agent.ui.console import console, is_rejection_text
 from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
 from we0_agent.ui.tasks.session_summary_render import render_session_task_summary_formatted
 from we0_agent.ui.tasks_panel import TaskPanel, TaskPanelController
+from we0_agent.ui.team_message_notice import TeamMessageNoticeFormatter, TeamViewIdentity
 from we0_agent.ui.team_panel import TeamPanel, TeamPanelSnapshot, TeamPanelStore
 
 PROMPT_SYMBOL = "❯"
 PROMPT_SYMBOL_SHELL = "$"
 TIP_PREFIX = "⎿  "
+_PROMPT_TEAM_NOTICE_LIMIT = 8
+_PROMPT_TEAM_MESSAGE_BLOCK_RE = re.compile(
+    r"<teammate-message(?P<attrs>[^>]*)>\s*(?P<body>.*?)\s*</teammate-message>",
+    re.DOTALL,
+)
+_PROMPT_TEAM_MESSAGE_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+_PROMPT_INLINE_MARKDOWN_RE = re.compile(
+    r"`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|(?<!\*)\*[^*\n]+\*(?!\*)|(?<!_)_[^_\n]+_(?!_)"
+)
+_PROMPT_BACKGROUND_RESPONSE_SOURCES = {"cron", "notification"}
 
 from we0_agent.ui.slash import (
     SlashCommand,
@@ -640,7 +659,9 @@ class UserInput(BaseModel):
     command: str
     status: PromptStatus = PromptStatus.DEFAULT
     override_agent: str | None = None
+    override_model: MessageModel | None = None
     switch_session_id: str | None = None
+    resume_background_live_view: bool = False
     images: list[dict[str, Any]] = Field(default_factory=list)
     system_reminders: list[str] = Field(default_factory=list)
     """The plain text representation of the user input."""
@@ -649,7 +670,7 @@ class UserInput(BaseModel):
         return self.command
 
     def __bool__(self) -> bool:
-        return bool(self.command or self.images or self.switch_session_id)
+        return bool(self.command or self.images or self.switch_session_id or self.resume_background_live_view)
 
 
 _PLAN_EXIT_REMINDER = (
@@ -701,12 +722,14 @@ _SHELL_PLACEHOLDER_HINTS = (
 # ---------------------------------------------------------------------------
 
 _REFRESH_INTERVAL = 0.2
+_ANIMATION_REFRESH_INTERVAL = 0.1
+_DATA_REFRESH_INTERVAL = 0.25
 
 
 class _ToastEntry(BaseModel):
     topic: str | None
     message: str
-    duration: float
+    expires_at: float
 
 
 @dataclass(slots=True, frozen=True)
@@ -763,7 +786,11 @@ def toast(
 ) -> None:
     queue = _toast_queues[position]
     duration = max(duration, _REFRESH_INTERVAL)
-    entry = _ToastEntry(topic=topic, message=message, duration=duration)
+    entry = _ToastEntry(
+        topic=topic,
+        message=message,
+        expires_at=time.monotonic() + duration,
+    )
     if topic is not None:
         for existing in list(queue):
             if existing.topic == topic:
@@ -805,6 +832,7 @@ _EXIT_PROMPT = object()
 _OPEN_REWIND_PICKER = object()
 _CLOSE_TASK_PANEL = object()
 _SWITCH_TEAM_SESSION = object()
+_OPEN_BACKGROUND_LIVE_VIEW = object()
 _current_prompt_mode: PromptMode = PromptMode.AGENT
 _current_prompt_status: PromptStatus = PromptStatus.DEFAULT
 _PROMPT_HINT_BASE_COLOR = "#6b7280"
@@ -833,6 +861,33 @@ class ProcessingSnapshot:
 _current_prompt_hint = _PromptHintState()
 
 
+def _processing_refresh_signature(snapshot: ProcessingSnapshot) -> tuple[bool, ActivityStatus | None, int, int, bool]:
+    return (
+        snapshot.active,
+        snapshot.status,
+        snapshot.request_tokens,
+        snapshot.response_tokens,
+        snapshot.paused,
+    )
+
+
+def _should_invalidate_status_refresh(
+        *,
+        snapshot: ProcessingSnapshot,
+        previous_signature: tuple[bool, ActivityStatus | None, int, int, bool] | None,
+        has_toast: bool,
+        previous_has_toast: bool | None,
+        editing_permission_input: bool,
+) -> bool:
+    if snapshot.active or has_toast or editing_permission_input:
+        return True
+    if previous_signature is not None and previous_signature != _processing_refresh_signature(snapshot):
+        return True
+    if previous_has_toast is not None and previous_has_toast != has_toast:
+        return True
+    return False
+
+
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
     cleaned = value.lstrip("#")
     if len(cleaned) != 6:
@@ -850,6 +905,42 @@ def _formatted_fragments(value: FormattedText) -> list[tuple[str, str]]:
 
 def _formatted_text_length(value: FormattedText) -> int:
     return sum(len(fragment[1]) for fragment in value)
+
+
+def _rich_style(style: str) -> str:
+    tokens: list[str] = []
+    for token in (style or "").split():
+        if token.startswith("fg:"):
+            tokens.append(token[3:])
+        elif token.startswith("bg:"):
+            tokens.append(f"on {token[3:]}")
+        elif token == "noreverse":
+            continue
+        else:
+            tokens.append(token)
+    return " ".join(tokens)
+
+
+def _formatted_text_to_rich_lines(value: FormattedText) -> list[Text]:
+    lines: list[Text] = [Text()]
+    for style, fragment, *_ in value:
+        parts = str(fragment).split("\n")
+        rich_style = _rich_style(style)
+        for index, part in enumerate(parts):
+            if part:
+                lines[-1].append(part, style=rich_style)
+            if index != len(parts) - 1:
+                lines.append(Text())
+    return lines
+
+
+def _formatted_text_to_renderable(value: FormattedText) -> RenderableType:
+    lines = _formatted_text_to_rich_lines(value)
+    if not lines:
+        return Text("")
+    if len(lines) == 1:
+        return lines[0]
+    return Group(*lines)
 
 
 def _truncate_formatted_text(value: FormattedText, width: int) -> FormattedText:
@@ -922,7 +1013,8 @@ def get_current_model_label() -> str:
 
 
 def set_thinking_stream_enabled(enabled: bool, *, persist: bool = False) -> None:
-    _set_thinking_enabled(enabled, persist=persist)
+    del persist
+    _set_thinking_enabled(enabled, persist=False)
 
 
 def get_thinking_stream_enabled() -> bool:
@@ -930,7 +1022,8 @@ def get_thinking_stream_enabled() -> bool:
 
 
 def toggle_thinking_stream_enabled(*, persist: bool = False) -> bool:
-    return _toggle_thinking_enabled(persist=persist)
+    del persist
+    return _toggle_thinking_enabled(persist=False)
 
 
 def format_thinking_token_status() -> str:
@@ -1059,6 +1152,133 @@ def _render_footer_box_row(
         ("fg:#6b7280", right_suffix),
     ])
     return FormattedText(fragments)
+
+
+def _append_footer_box_row_fragments(
+        parts: list[tuple[str, str]],
+        *,
+        width: int,
+        left_text: str = "",
+        right_text: str = "",
+        left_fragments: FormattedText | None = None,
+        right_fragments: FormattedText | None = None,
+) -> None:
+    row = _render_footer_box_row(
+        width=width,
+        left_text=left_text,
+        right_text=right_text,
+        left_fragments=left_fragments,
+        right_fragments=right_fragments,
+    )
+    if not _formatted_text_length(row):
+        return
+    parts.append(("", "\n"))
+    parts.extend(_formatted_fragments(row))
+
+
+def _append_footer_row_fragments(
+        parts: list[tuple[str, str]],
+        row: FormattedText,
+) -> None:
+    if not _formatted_text_length(row):
+        return
+    parts.append(("", "\n"))
+    parts.extend(_formatted_fragments(row))
+
+
+def _footer_status_box_fragments(text: str) -> FormattedText:
+    value = (text or "").strip()
+    if not value:
+        return FormattedText([])
+    return FormattedText([("fg:#9ca3af", value)])
+
+
+def _render_footer_status_row(
+        *,
+        width: int,
+        right_text: str = "",
+        left_fragments: FormattedText | None = None,
+        right_fragments: FormattedText | None = None,
+        box_left: bool = True,
+) -> FormattedText:
+    left_content = left_fragments if left_fragments is not None else FormattedText([])
+    right_value = (right_text or "").strip()
+    right_content = right_fragments if right_fragments is not None else (
+        FormattedText([("fg:#6b7280", right_value)]) if right_value else FormattedText([])
+    )
+
+    has_left = _formatted_text_length(left_content) > 0
+    has_right = _formatted_text_length(right_content) > 0
+    if not has_left and not has_right:
+        return FormattedText([])
+
+    if not has_left:
+        right_content = _truncate_formatted_text(right_content, width)
+        padding = max(width - _formatted_text_length(right_content), 0)
+        return FormattedText([
+            ("", " " * padding),
+            *_formatted_fragments(right_content),
+        ])
+
+    if not box_left:
+        gap = 2 if has_right else 0
+        left_len = _formatted_text_length(left_content)
+        right_len = _formatted_text_length(right_content)
+        if left_len + gap + right_len <= width:
+            spacer_width = max(width - left_len - right_len, gap)
+            return FormattedText([
+                *_formatted_fragments(left_content),
+                ("", " " * spacer_width),
+                *_formatted_fragments(right_content),
+            ])
+
+        right_content = _truncate_formatted_text(right_content, max(min(right_len, width), 1))
+        right_len = _formatted_text_length(right_content)
+        left_budget = max(width - right_len - gap, 1)
+        left_content = _truncate_formatted_text(left_content, left_budget)
+        left_len = _formatted_text_length(left_content)
+        right_content = _truncate_formatted_text(right_content, max(width - left_len - gap, 1))
+        right_len = _formatted_text_length(right_content)
+        spacer_width = max(width - left_len - right_len, gap)
+        return FormattedText([
+            *_formatted_fragments(left_content),
+            ("", " " * spacer_width),
+            *_formatted_fragments(right_content),
+        ])
+
+    left_prefix = "[ " if box_left else ""
+    left_suffix = " ]" if box_left else ""
+    gap = 2 if has_right else 0
+    reserved = len(left_prefix) + len(left_suffix) + gap
+    available = max(width - reserved, 1)
+    left_budget = max(16, available // 2)
+    right_budget = max(24, available - left_budget) if has_right else 0
+    if has_right and left_budget + right_budget > available:
+        overflow = left_budget + right_budget - available
+        if right_budget > 24:
+            shrink = min(overflow, right_budget - 24)
+            right_budget -= shrink
+            overflow -= shrink
+        if overflow > 0:
+            left_budget = max(left_budget - overflow, 1)
+
+    left_content = _truncate_formatted_text(left_content, left_budget)
+    if has_right:
+        right_content = _truncate_formatted_text(
+            right_content,
+            max(available - _formatted_text_length(left_content), 1),
+        )
+
+    left_box_len = len(left_prefix) + _formatted_text_length(left_content) + len(left_suffix)
+    right_len = _formatted_text_length(right_content)
+    spacer_width = max(width - left_box_len - right_len, gap)
+    return FormattedText([
+        ("fg:#6b7280", left_prefix),
+        *_formatted_fragments(left_content),
+        ("fg:#6b7280", left_suffix),
+        ("", " " * spacer_width),
+        *_formatted_fragments(right_content),
+    ])
 
 
 def _processing_elapsed(now: float | None = None) -> float:
@@ -1227,9 +1447,9 @@ def _processing_banner(
     if not snapshot.active:
         if has_task_summary and has_incomplete_tasks:
             return (
-                "scan",
+                "fg:#9ca3af",
                 format_activity_status_head(
-                    "Working…",
+                    "Processing…",
                     frame=activity_status_frame(),
                 ),
                 " (tasks pending)",
@@ -1307,6 +1527,8 @@ class CustomPromptSession:
             draft_setter: Callable[[str], None] = lambda _text: None,
             task_panel_controller: TaskPanelController | None = None,
             task_summary_store: SessionTaskSummaryStore | None = None,
+            input_enabled: Callable[[], bool] = lambda: True,
+            input_block_message: Callable[[], tuple[str, str] | None] | None = None,
     ) -> None:
         history_dir = _SHARE_DIR / "user-history"
         history_dir.mkdir(parents=True, exist_ok=True)
@@ -1320,6 +1542,8 @@ class CustomPromptSession:
         self._session_id_provider = session_id_provider
         self._draft_provider = draft_provider
         self._draft_setter = draft_setter
+        self._input_enabled = input_enabled
+        self._input_block_message = input_block_message
         self._editing_mode = editing_mode
         self._last_history_content: str | None = None
         self._mode: PromptMode = PromptMode.AGENT
@@ -1364,6 +1588,27 @@ class CustomPromptSession:
         self._pending_images: list[ImagePayload] = []
         self._image_strip_active = False
         self._selected_image_index = 0
+        self._bus_unsubs: list[Callable[[], None]] = []
+        self._task_summary_render_key: tuple[SessionTaskSummarySnapshot, int] | None = None
+        self._task_summary_rendered: FormattedText = FormattedText([])
+        self._live_team_notice_blocks: dict[str, str] = {}
+        self._live_team_notice_rendered: dict[str, FormattedText] = {}
+        self._live_team_notice_order: list[str] = []
+        self._live_team_notice_hydrated_session_id: str | None = None
+        self._suppressed_live_team_notice_ids: set[str] = set()
+        self._live_team_turn_message_ids: set[str] = set()
+        self._live_team_response_message_ids: set[str] = set()
+        self._live_team_response_blocks: dict[str, str] = {}
+        self._live_team_response_rendered: dict[str, FormattedText] = {}
+        self._live_team_response_order: list[str] = []
+        self._live_background_turn_message_ids: set[str] = set()
+        self._live_background_response_message_ids: set[str] = set()
+        self._live_background_response_blocks: dict[str, str] = {}
+        self._live_background_response_rendered: dict[str, FormattedText] = {}
+        self._live_background_response_order: list[str] = []
+        self._live_team_overlay_order: list[tuple[str, str]] = []
+        self._live_session_error_text: str = ""
+        self._live_session_error_rendered: FormattedText = FormattedText([])
 
         # clipboard support is optional
         try:
@@ -1430,7 +1675,11 @@ class CustomPromptSession:
 
         @Condition
         def team_panel_available() -> bool:
-            return self._team_panel_snapshot.available and self._mode == PromptMode.AGENT and not self._task_panel.is_open
+            return (
+                TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
+                and self._mode == PromptMode.AGENT
+                and not self._task_panel.is_open
+            )
 
         @Condition
         def team_panel_active() -> bool:
@@ -1445,6 +1694,28 @@ class CustomPromptSession:
             return self._prompt_permission_panel is not None
 
         @Condition
+        def permission_prompt_input_editing() -> bool:
+            panel = self._prompt_permission_panel
+            return panel is not None and panel.is_editing_selected_input()
+
+        @Condition
+        def permission_prompt_selected_input_supported() -> bool:
+            panel = self._prompt_permission_panel
+            return panel is not None and panel.supports_selected_input()
+
+        @Condition
+        def external_input_blocked() -> bool:
+            return self._external_input_block_message() is not None
+
+        @Condition
+        def editable_prompt_input() -> bool:
+            return (
+                not self._task_panel.is_open
+                and self._prompt_permission_panel is None
+                and not external_input_blocked()
+            )
+
+        @Condition
         def vi_insert_mode() -> bool:
             return self._is_vi_insert_mode()
 
@@ -1453,6 +1724,12 @@ class CustomPromptSession:
             app = get_app_or_none()
             buffer = getattr(app, "current_buffer", None) or self._session.default_buffer
             return self._can_accept_prompt_suggestion(buffer)
+
+        @Condition
+        def can_expand_team_panel_with_down() -> bool:
+            app = get_app_or_none()
+            buffer = getattr(app, "current_buffer", None) or self._session.default_buffer
+            return self._can_expand_team_panel_with_down(buffer)
 
         _task_panel_kb = KeyBindings()
 
@@ -1516,6 +1793,25 @@ class CustomPromptSession:
             event.app.create_background_task(self._submit_prompt_permission())
             event.app.invalidate()
 
+        @_kb.add("enter", filter=prompt_input_active & external_input_blocked, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            blocked = self._external_input_block_message()
+            toast(
+                blocked[1] if blocked is not None else "Runtime is still initializing.",
+                duration=3.0,
+                topic="prompt-disabled",
+                immediate=True,
+            )
+            event.app.invalidate()
+
+        @_kb.add("tab", filter=prompt_input_active & permission_prompt_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_permission_panel is not None:
+                self._prompt_permission_panel.begin_selected_input_edit()
+            event.app.invalidate()
+
         @_kb.add("enter", filter=prompt_input_active & team_panel_active & (~image_strip_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
@@ -1531,6 +1827,7 @@ class CustomPromptSession:
             "enter",
             filter=(
                     prompt_input_active
+                    & (~permission_prompt_active)
                     & (~team_panel_active)
                     & (~image_strip_active)
                     & (~should_apply_manual_completion_on_enter)
@@ -1548,6 +1845,7 @@ class CustomPromptSession:
             "enter",
             filter=(
                     prompt_input_active
+                    & (~permission_prompt_active)
                     & (~team_panel_active)
                     & (~image_strip_active)
                     & should_apply_manual_completion_on_enter
@@ -1613,6 +1911,33 @@ class CustomPromptSession:
                 self._prompt_permission_panel.move_down()
             event.app.invalidate()
 
+        @_kb.add("backspace", filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_permission_panel is not None:
+                self._prompt_permission_panel.pop_selected_input_char()
+            event.app.invalidate()
+
+        @_kb.add("space", filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_permission_panel is not None:
+                self._prompt_permission_panel.append_selected_input_text(" ")
+            event.app.invalidate()
+
+        @_kb.add(Keys.Any, filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_permission_panel is not None and event.data:
+                self._prompt_permission_panel.append_selected_input_text(event.data)
+            event.app.invalidate()
+
+        @_kb.add("down", filter=can_expand_team_panel_with_down, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._open_team_panel_selection():
+                event.app.invalidate()
+
         @_kb.add("up", filter=prompt_input_active & team_panel_active & (~image_strip_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
@@ -1656,7 +1981,7 @@ class CustomPromptSession:
 
         @_kb.add(
             "right",
-            filter=prompt_input_active & (~image_strip_active) & can_accept_prompt_suggestion,
+            filter=editable_prompt_input & (~image_strip_active) & can_accept_prompt_suggestion,
             eager=True,
         )
         def _(event: KeyPressEvent) -> None:
@@ -1676,7 +2001,7 @@ class CustomPromptSession:
             self._remove_selected_image()
             event.app.invalidate()
 
-        @_kb.add("tab", filter=prompt_input_active, eager=True)
+        @_kb.add("tab", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._advance_inline_manual_completion(event.current_buffer, 1):
@@ -1711,7 +2036,7 @@ class CustomPromptSession:
                 return
             event.app.invalidate()
 
-        @_kb.add("s-tab", filter=prompt_input_active, eager=True)
+        @_kb.add("s-tab", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._mode == PromptMode.SHELL:
@@ -1752,7 +2077,7 @@ class CustomPromptSession:
                 self._publish_prompt_indicator()
             event.app.invalidate()
 
-        @_kb.add("c-g", filter=prompt_input_active, eager=True)
+        @_kb.add("c-g", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._mode == PromptMode.AGENT and self._status == PromptStatus.PLAN:
@@ -1765,7 +2090,7 @@ class CustomPromptSession:
             self._apply_mode(event)
             event.app.invalidate()
 
-        @_kb.add("c-x", filter=prompt_input_active, eager=True)
+        @_kb.add("c-x", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._activate_line_selector(event.current_buffer):
@@ -1773,18 +2098,26 @@ class CustomPromptSession:
                 event.app.invalidate()
             return
 
-        @_kb.add("c-j", filter=prompt_input_active, eager=True)
+        @_kb.add("c-j", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             event.current_buffer.insert_text("\n")
 
-        @_kb.add("c-t", filter=prompt_input_active, eager=True)
+        @_kb.add("escape", "enter", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
-            toggle_thinking_stream_enabled(persist=True)
+            event.current_buffer.insert_text("\n")
+
+        @_kb.add("c-t", filter=editable_prompt_input, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            enabled = toggle_thinking_stream_enabled()
+            event.app.create_background_task(self._persist_session_thinking(enabled))
             event.app.invalidate()
 
-        @_kb.add("escape", filter=prompt_input_active & (~vi_insert_mode), eager=True)
+        # Bare Escape must not be eager, otherwise Meta/Option sequences like
+        # Escape+Enter get consumed before prompt_toolkit can resolve them.
+        @_kb.add("escape", filter=prompt_input_active & (~vi_insert_mode))
         def _(event: KeyPressEvent) -> None:
             if self._prompt_permission_panel is not None:
                 self._clear_pending_escape(disarm_ctrl_c=True)
@@ -1809,7 +2142,7 @@ class CustomPromptSession:
                 return
             self._pending_escape_at = time.monotonic()
 
-        @_kb.add("c-c", filter=prompt_input_active, eager=True)
+        @_kb.add("c-c", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape()
             if self._is_ctrl_c_exit_armed():
@@ -1818,7 +2151,16 @@ class CustomPromptSession:
             self._apply_single_ctrl_c_action(event.current_buffer)
             event.app.invalidate()
 
-        @_kb.add("c-v", filter=prompt_input_active, eager=True)
+        @_kb.add("c-c", filter=prompt_input_active & external_input_blocked, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape()
+            if self._is_ctrl_c_exit_armed():
+                self._request_prompt_exit(event)
+                return
+            self._apply_single_ctrl_c_action(event.current_buffer)
+            event.app.invalidate()
+
+        @_kb.add("c-v", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._mode == PromptMode.AGENT and self._attach_clipboard_image():
@@ -1828,7 +2170,7 @@ class CustomPromptSession:
                 clipboard_data = event.app.clipboard.get_data()
                 event.current_buffer.paste_clipboard_data(clipboard_data)
 
-        @_kb.add(Keys.BracketedPaste, filter=prompt_input_active, eager=True)
+        @_kb.add(Keys.BracketedPaste, filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             pasted_text = (event.data or "").replace("\r\n", "\n").replace("\r", "\n")
@@ -1837,43 +2179,19 @@ class CustomPromptSession:
                 return
             event.current_buffer.insert_text(pasted_text)
 
-        @_kb.add("s-down", filter=prompt_input_active & agent_mode & team_panel_available, eager=True)
+        @_kb.add("s-down", filter=editable_prompt_input & agent_mode & team_panel_available, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
-            if not self._team_panel_selection_active:
-                self._team_panel_selection_active = True
-                self._team_panel_selected_name = TeamPanel.default_selection_key(
-                    self._team_panel_snapshot,
-                    active_session_id=self._session_id_provider(),
-                )
-            else:
+            if not self._open_team_panel_selection():
                 self._move_team_panel_selection(1)
             event.app.invalidate()
 
-        @_kb.add("s-up", filter=prompt_input_active & agent_mode & team_panel_available, eager=True)
+        @_kb.add("s-up", filter=editable_prompt_input & agent_mode & team_panel_available, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if not self._team_panel_selection_active:
                 return
             self._move_team_panel_selection(-1)
-            event.app.invalidate()
-
-        @_kb.add("1", filter=prompt_input_active & permission_prompt_active, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            self._clear_pending_escape(disarm_ctrl_c=True)
-            event.app.create_background_task(self._submit_prompt_permission(0))
-            event.app.invalidate()
-
-        @_kb.add("2", filter=prompt_input_active & permission_prompt_active, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            self._clear_pending_escape(disarm_ctrl_c=True)
-            event.app.create_background_task(self._submit_prompt_permission(1))
-            event.app.invalidate()
-
-        @_kb.add("3", filter=prompt_input_active & permission_prompt_active, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            self._clear_pending_escape(disarm_ctrl_c=True)
-            event.app.create_background_task(self._submit_prompt_permission(2))
             event.app.invalidate()
 
         self._session = PromptSession[str](
@@ -1923,7 +2241,7 @@ class CustomPromptSession:
             self._task_panel_window,
             filter=tasks_panel_open,
         )
-        self._session.default_buffer.read_only = tasks_panel_open
+        self._session.default_buffer.read_only = tasks_panel_open | permission_prompt_active | external_input_blocked
         self._session.app.timeoutlen = _ESCAPE_TIMEOUT
         self._session.app.ttimeoutlen = _TERMINAL_ESCAPE_TIMEOUT
         self._install_task_panel_container()
@@ -1950,6 +2268,196 @@ class CustomPromptSession:
 
         self._status_refresh_task: asyncio.Task[None] | None = None
         self._mode_sync_task: asyncio.Task[None] | None = None
+
+    def _attach_bus_watchers(self) -> None:
+        if self._bus_unsubs:
+            return
+        self._bus_unsubs.append(Bus.subscribe(BusEvents.MessagePartUpdated, self._on_message_part_updated))
+        self._bus_unsubs.append(Bus.subscribe(BusEvents.MessageUpdated, self._on_message_updated))
+        self._bus_unsubs.append(Bus.subscribe(BusEvents.MessagePartDelta, self._on_message_part_delta))
+        self._bus_unsubs.append(Bus.subscribe(BusEvents.SessionError, self._on_session_error))
+
+    def _remember_live_team_notice(self, notice_id: str, text: str) -> None:
+        normalized_id = (notice_id or "").strip()
+        value = (text or "").strip()
+        if not normalized_id or not value:
+            return
+        if normalized_id not in self._live_team_notice_blocks:
+            self._live_team_notice_order.append(normalized_id)
+            self._live_team_overlay_order.append(("notice", normalized_id))
+        self._live_team_notice_blocks[normalized_id] = value
+        self._live_team_notice_rendered[normalized_id] = self._render_live_team_notices_for_text(value)
+        while len(self._live_team_notice_order) > _PROMPT_TEAM_NOTICE_LIMIT:
+            stale_id = self._live_team_notice_order.pop(0)
+            self._live_team_notice_blocks.pop(stale_id, None)
+            self._live_team_notice_rendered.pop(stale_id, None)
+            self._live_team_overlay_order = [
+                item for item in self._live_team_overlay_order if item != ("notice", stale_id)
+            ]
+
+    def _clear_live_team_notices(self) -> None:
+        self._live_team_notice_blocks.clear()
+        self._live_team_notice_rendered.clear()
+        self._live_team_notice_order.clear()
+        self._live_team_overlay_order = [
+            item for item in self._live_team_overlay_order if item[0] != "notice"
+        ]
+
+    def _clear_live_team_overlays_for_submission(self) -> None:
+        # Prompt-side teammate notices are transient UI hints. Keep them in DB /
+        # transcript, but clear them from the idle prompt once the user submits
+        # a new command so old notices don't keep resurfacing at the bottom.
+        self._clear_live_team_notices()
+        self._live_team_turn_message_ids.clear()
+        self._clear_live_team_responses()
+        self._live_background_turn_message_ids.clear()
+        self._clear_live_background_responses()
+        self._clear_live_session_error()
+
+    def _remember_live_team_response(self, message_id: str, text: str) -> None:
+        normalized_id = (message_id or "").strip()
+        value = (text or "").strip()
+        if not normalized_id or not value:
+            return
+        if normalized_id not in self._live_team_response_blocks:
+            self._live_team_response_order.append(normalized_id)
+            self._live_team_overlay_order.append(("response", normalized_id))
+        self._live_team_response_blocks[normalized_id] = value
+        self._live_team_response_rendered[normalized_id] = self._render_live_team_response_for_text(value)
+        while len(self._live_team_response_order) > _PROMPT_TEAM_NOTICE_LIMIT:
+            stale_id = self._live_team_response_order.pop(0)
+            self._live_team_response_blocks.pop(stale_id, None)
+            self._live_team_response_rendered.pop(stale_id, None)
+            self._live_team_overlay_order = [
+                item for item in self._live_team_overlay_order if item != ("response", stale_id)
+            ]
+
+    def _clear_live_team_responses(self) -> None:
+        self._live_team_response_message_ids.clear()
+        self._live_team_response_blocks.clear()
+        self._live_team_response_rendered.clear()
+        self._live_team_response_order.clear()
+        self._live_team_overlay_order = [
+            item for item in self._live_team_overlay_order if item[0] != "response"
+        ]
+
+    def _remember_live_background_response(self, message_id: str, text: str) -> None:
+        normalized_id = (message_id or "").strip()
+        value = (text or "").strip()
+        if not normalized_id or not value:
+            return
+        if normalized_id not in self._live_background_response_blocks:
+            self._live_background_response_order.append(normalized_id)
+            self._live_team_overlay_order.append(("background_response", normalized_id))
+        self._live_background_response_blocks[normalized_id] = value
+        self._live_background_response_rendered[normalized_id] = self._render_live_background_response_for_text(value)
+        while len(self._live_background_response_order) > _PROMPT_TEAM_NOTICE_LIMIT:
+            stale_id = self._live_background_response_order.pop(0)
+            self._live_background_response_blocks.pop(stale_id, None)
+            self._live_background_response_rendered.pop(stale_id, None)
+            self._live_team_overlay_order = [
+                item for item in self._live_team_overlay_order if item != ("background_response", stale_id)
+            ]
+
+    def _clear_live_background_responses(self) -> None:
+        self._live_background_response_message_ids.clear()
+        self._live_background_response_blocks.clear()
+        self._live_background_response_rendered.clear()
+        self._live_background_response_order.clear()
+        self._live_team_overlay_order = [
+            item for item in self._live_team_overlay_order if item[0] != "background_response"
+        ]
+
+    def _clear_live_session_error(self) -> None:
+        self._live_session_error_text = ""
+        self._live_session_error_rendered = FormattedText([])
+
+    def suppress_rendered_team_notice_ids(self, notice_ids: Iterable[str]) -> None:
+        for notice_id in notice_ids:
+            normalized = str(notice_id or "").strip()
+            if normalized:
+                self._suppressed_live_team_notice_ids.add(normalized)
+
+    def clear_live_team_overlays(self) -> None:
+        self._clear_live_team_overlays_for_submission()
+
+    def request_background_live_view(self) -> bool:
+        app = get_app_or_none()
+        if app is None:
+            return False
+        self._clear_pending_escape(disarm_ctrl_c=True)
+        self._draft_setter(self._session.default_buffer.text)
+        app.exit(result=_OPEN_BACKGROUND_LIVE_VIEW)
+        return True
+
+    def live_team_notice_snapshot(self) -> list[tuple[str, str]]:
+        snapshot: list[tuple[str, str]] = []
+        for notice_id in self._live_team_notice_order:
+            text = self._live_team_notice_blocks.get(notice_id, "").strip()
+            if not text:
+                continue
+            snapshot.append((notice_id, text))
+        return snapshot
+
+    def _consume_live_team_overlay_renderables_for_submission(self) -> list[RenderableType]:
+        renderables: list[RenderableType] = []
+        for kind, block_id in self._live_team_overlay_order:
+            if kind == "notice":
+                fragments = self._live_team_notice_rendered.get(block_id)
+            elif kind == "response":
+                fragments = self._live_team_response_rendered.get(block_id)
+            else:
+                fragments = self._live_background_response_rendered.get(block_id)
+            if fragments is None or not _formatted_text_length(fragments):
+                continue
+            renderables.append(_formatted_text_to_renderable(fragments))
+        if self._live_session_error_text.strip() and _formatted_text_length(self._live_session_error_rendered):
+            renderables.append(_formatted_text_to_renderable(self._live_session_error_rendered))
+        self._clear_live_team_overlays_for_submission()
+        return renderables
+
+    async def _hydrate_live_team_notices_from_history(self) -> None:
+        session_id = (self._session_id_provider() or "").strip()
+        if not session_id:
+            self._clear_live_team_notices()
+            self._live_team_turn_message_ids.clear()
+            self._clear_live_session_error()
+            self._live_team_notice_hydrated_session_id = None
+            return
+        if session_id == self._live_team_notice_hydrated_session_id:
+            return
+
+        self._clear_live_team_notices()
+        self._live_team_turn_message_ids.clear()
+
+        try:
+            parts = await Session.stream_recent_team_notice_parts(
+                session_id,
+                limit=_PROMPT_TEAM_NOTICE_LIMIT,
+            )
+        except Exception as exc:
+            logger.debug(
+                "[prompt] failed to hydrate live team notices session_id={} error={}: {}",
+                session_id,
+                type(exc).__name__,
+                exc,
+            )
+            return
+
+        for part in parts:
+            if part.id in self._suppressed_live_team_notice_ids:
+                self._suppressed_live_team_notice_ids.discard(part.id)
+                continue
+            self._live_team_turn_message_ids.add(part.message_id)
+            self._remember_live_team_notice(part.id, part.text)
+        self._live_team_notice_hydrated_session_id = session_id
+
+    def _erase_prompt_ui(self) -> None:
+        renderer = getattr(getattr(self._session, "app", None), "renderer", None)
+        if renderer is None:
+            return
+        with suppress(Exception):
+            renderer.erase(leave_alternate_screen=False)
 
     def _render_message(self) -> FormattedText:
         if self._task_panel.is_open:
@@ -1994,6 +2502,9 @@ class CustomPromptSession:
             return badge[1]
         return "bold fg:#ffffff"
 
+    def _is_team_session(self) -> bool:
+        return self._current_team_session_badge() is not None
+
     def _input_frame_renderer(self) -> InputFrameRenderer:
         badge = self._current_team_session_badge()
         if badge is None:
@@ -2002,11 +2513,12 @@ class CustomPromptSession:
         return InputFrameRenderer(
             border_style=accent_style,
             left_style=self._input_frame._left_style,
-            right_style=accent_style,
+            right_style=self._input_frame._right_style,
         )
 
     def _render_message_header(self, frame_width: int) -> FormattedText:
-        hint_style, hint_text = get_current_prompt_hint()
+        external_hint = self._external_input_block_message()
+        hint_style, hint_text = external_hint or get_current_prompt_hint()
         show_task_summary = self._should_render_task_summary()
         has_incomplete_tasks = (
                 self._task_summary_snapshot.total_count > self._task_summary_snapshot.completed_count
@@ -2015,16 +2527,16 @@ class CustomPromptSession:
             has_task_summary=show_task_summary,
             has_incomplete_tasks=has_incomplete_tasks,
         )
+        if self._prompt_permission_panel is not None:
+            status_style, status_head, status_suffix = "", "", ""
         render_task_summary = show_task_summary
-        render_hint = hint_text and not show_task_summary
+        render_team_overlays = bool(self._live_team_overlay_order or self._live_session_error_text.strip())
+        render_status_after_team = bool(status_head and render_team_overlays)
+        render_hint = hint_text and self._prompt_permission_panel is None
 
-        parts: list[tuple[str, str]] = []
-        if status_head or render_task_summary or render_hint or (
-                self._mode == PromptMode.AGENT and self._pending_images
-        ):
-            parts.append(("", "\n"))
-
-        if status_head:
+        def append_status_banner() -> None:
+            if not status_head:
+                return
             if status_style == "scan":
                 parts.extend(_formatted_fragments(scan_activity_formatted_text(status_head)))
             else:
@@ -2032,17 +2544,31 @@ class CustomPromptSession:
             if status_suffix:
                 parts.append(("", status_suffix))
             parts.append(("", "\n"))
+
+        parts: list[tuple[str, str]] = []
+        if status_head or render_task_summary or render_hint or render_team_overlays or (
+                self._mode == PromptMode.AGENT and self._pending_images
+        ):
+            parts.append(("", "\n"))
+
+        if status_head and not render_status_after_team:
+            append_status_banner()
         if render_task_summary:
             parts.extend(
-                _formatted_fragments(render_session_task_summary_formatted(
-                    self._task_summary_snapshot,
-                    width=frame_width,
-                    input_frame=self._input_frame,
-                ))
+                _formatted_fragments(self._render_cached_task_summary(frame_width))
             )
             parts.append(("", "\n"))
-        elif render_hint:
-            parts.append((hint_style or "", f"{TIP_PREFIX}{hint_text}"))
+        if render_team_overlays:
+            if render_task_summary or (status_head and not render_status_after_team):
+                parts.append(("", "\n"))
+            parts.extend(_formatted_fragments(self._render_live_team_overlays()))
+            parts.append(("", "\n"))
+            if render_status_after_team:
+                parts.append(("", "\n"))
+                append_status_banner()
+        if render_hint:
+            hint_prefix = f"  {TIP_PREFIX}" if status_head else TIP_PREFIX
+            parts.append((hint_style or "", f"{hint_prefix}{hint_text}"))
             parts.append(("", "\n"))
         if self._mode == PromptMode.AGENT and self._pending_images:
             parts.extend(_formatted_fragments(self._render_image_strip()))
@@ -2051,6 +2577,230 @@ class CustomPromptSession:
         parts.append(("", "\n"))
         input_top = self._render_input_top_block(frame_width)
         parts.extend(_formatted_fragments(input_top))
+        return FormattedText(parts)
+
+    def _render_cached_task_summary(self, frame_width: int) -> FormattedText:
+        snapshot = self._task_summary_snapshot
+        if not snapshot.has_session or snapshot.total_count <= 0:
+            self._task_summary_render_key = None
+            self._task_summary_rendered = FormattedText([])
+            return self._task_summary_rendered
+
+        cache_key = (snapshot, frame_width)
+        if self._task_summary_render_key != cache_key:
+            self._task_summary_rendered = render_session_task_summary_formatted(
+                snapshot,
+                width=frame_width,
+                input_frame=self._input_frame,
+            )
+            self._task_summary_render_key = cache_key
+        return self._task_summary_rendered
+
+    @staticmethod
+    def _parse_prompt_teammate_message_attrs(raw: str) -> dict[str, str]:
+        return {
+            key: value
+            for key, value in _PROMPT_TEAM_MESSAGE_ATTR_RE.findall(raw)
+        }
+
+    @staticmethod
+    def _append_prompt_inline_markdown(
+        parts: list[tuple[str, str]],
+        text: str,
+        *,
+        base_style: str,
+    ) -> None:
+        if not text:
+            return
+
+        cursor = 0
+        for match in _PROMPT_INLINE_MARKDOWN_RE.finditer(text):
+            start, end = match.span()
+            if start > cursor:
+                parts.append((base_style, text[cursor:start]))
+            token = match.group(0)
+            if token.startswith("`") and token.endswith("`"):
+                parts.append(("bold fg:#60a5fa", token[1:-1]))
+            elif (
+                token.startswith("**") and token.endswith("**")
+            ) or (
+                token.startswith("__") and token.endswith("__")
+            ):
+                parts.append((f"bold {base_style}".strip(), token[2:-2]))
+            else:
+                parts.append((f"italic {base_style}".strip(), token[1:-1]))
+            cursor = end
+
+        if cursor < len(text):
+            parts.append((base_style, text[cursor:]))
+
+    def _render_live_team_notices(self) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        first_notice = True
+        for notice_id in self._live_team_notice_order:
+            raw_text = self._live_team_notice_blocks.get(notice_id, "").strip()
+            if not raw_text:
+                continue
+            matches = list(_PROMPT_TEAM_MESSAGE_BLOCK_RE.finditer(raw_text))
+            if not matches:
+                if not first_notice:
+                    parts.append(("", "\n"))
+                    parts.append(("", "\n"))
+                parts.append(("fg:#9ca3af", raw_text))
+                first_notice = False
+                continue
+
+            for match in matches:
+                if not first_notice:
+                    parts.append(("", "\n"))
+                    parts.append(("", "\n"))
+                attrs = self._parse_prompt_teammate_message_attrs(match.group("attrs"))
+                teammate_id = (attrs.get("teammate_id", "").strip() or "teammate")
+                header_style = self._teammate_header_style(attrs)
+                summary = attrs.get("summary", "").strip()
+                parts.append((header_style, f"@{teammate_id}"))
+                parts.append((header_style, "❯"))
+                if summary:
+                    parts.append(("fg:#d1d5db", " "))
+                    self._append_prompt_inline_markdown(
+                        parts,
+                        summary,
+                        base_style="fg:#d1d5db",
+                    )
+                body = match.group("body").strip("\n")
+                if body:
+                    for line in body.splitlines() or [""]:
+                        parts.append(("", "\n"))
+                        parts.append(("fg:#d1d5db", "│ "))
+                        self._append_prompt_inline_markdown(
+                            parts,
+                            line,
+                            base_style="fg:#d1d5db",
+                        )
+                first_notice = False
+        return FormattedText(parts)
+
+    def _render_live_team_responses(self) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        first_response = True
+        for message_id in self._live_team_response_order:
+            raw_text = self._live_team_response_blocks.get(message_id, "").strip()
+            if not raw_text:
+                continue
+            if not first_response:
+                parts.append(("", "\n"))
+                parts.append(("", "\n"))
+            lines = raw_text.splitlines() or [""]
+            for index, line in enumerate(lines):
+                prefix = "⏺ " if index == 0 else "  "
+                parts.append(("fg:#ffffff", f"{prefix}{line}"))
+                if index != len(lines) - 1:
+                    parts.append(("", "\n"))
+            first_response = False
+        return FormattedText(parts)
+
+    def _render_live_team_overlays(self) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        first_overlay = True
+        for kind, block_id in self._live_team_overlay_order:
+            if kind == "notice":
+                fragments = self._live_team_notice_rendered.get(block_id)
+            elif kind == "response":
+                fragments = self._live_team_response_rendered.get(block_id)
+            else:
+                fragments = self._live_background_response_rendered.get(block_id)
+            if fragments is None:
+                continue
+            if not first_overlay:
+                parts.append(("", "\n"))
+                parts.append(("", "\n"))
+            parts.extend(_formatted_fragments(fragments))
+            first_overlay = False
+        if self._live_session_error_text.strip():
+            if not first_overlay:
+                parts.append(("", "\n"))
+                parts.append(("", "\n"))
+            parts.extend(_formatted_fragments(self._live_session_error_rendered))
+        return FormattedText(parts)
+
+    @staticmethod
+    def _teammate_header_style(attrs: dict[str, str]) -> str:
+        teammate_id = (attrs.get("teammate_id", "").strip() or "teammate")
+        color = (attrs.get("color") or "").strip() or None
+        resolved = TeamPanel.resolve_member_color(
+            teammate_id,
+            color=color,
+            is_lead=teammate_id == TeamPanel.LEAD_AGENT_NAME,
+        )
+        return f"fg:{resolved}"
+
+    def _render_live_team_notices_for_text(self, raw_text: str) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        matches = list(_PROMPT_TEAM_MESSAGE_BLOCK_RE.finditer(raw_text))
+        if not matches:
+            return FormattedText([("fg:#9ca3af", raw_text)])
+
+        first_notice = True
+        for match in matches:
+            if not first_notice:
+                parts.append(("", "\n"))
+                parts.append(("", "\n"))
+            attrs = self._parse_prompt_teammate_message_attrs(match.group("attrs"))
+            teammate_id = (attrs.get("teammate_id", "").strip() or "teammate")
+            header_style = self._teammate_header_style(attrs)
+            summary = attrs.get("summary", "").strip()
+            parts.append((header_style, f"@{teammate_id}"))
+            parts.append((header_style, "❯"))
+            if summary:
+                parts.append(("fg:#d1d5db", " "))
+                self._append_prompt_inline_markdown(
+                    parts,
+                    summary,
+                    base_style="fg:#d1d5db",
+                )
+            body = match.group("body").strip("\n")
+            if body:
+                for line in body.splitlines() or [""]:
+                    parts.append(("", "\n"))
+                    parts.append(("fg:#d1d5db", "│ "))
+                    self._append_prompt_inline_markdown(
+                        parts,
+                        line,
+                        base_style="fg:#d1d5db",
+                    )
+            first_notice = False
+        return FormattedText(parts)
+
+    @classmethod
+    def _render_live_team_response_for_text(cls, raw_text: str) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        lines = raw_text.splitlines() or [""]
+        base_style = "fg:#f87171" if is_rejection_text(raw_text) else "fg:#ffffff"
+        for index, line in enumerate(lines):
+            prefix = "⏺ " if index == 0 else "  "
+            parts.append((base_style, prefix))
+            cls._append_prompt_inline_markdown(
+                parts,
+                line,
+                base_style=base_style,
+            )
+            if index != len(lines) - 1:
+                parts.append(("", "\n"))
+        return FormattedText(parts)
+
+    @classmethod
+    def _render_live_background_response_for_text(cls, raw_text: str) -> FormattedText:
+        return cls._render_live_team_response_for_text(raw_text)
+
+    @staticmethod
+    def _render_live_session_error_for_text(raw_text: str) -> FormattedText:
+        parts: list[tuple[str, str]] = []
+        lines = raw_text.splitlines() or [""]
+        for index, line in enumerate(lines):
+            prefix = "⏺ " if index == 0 else "  "
+            parts.append(("fg:#fca5a5", f"{prefix}{line}"))
+            if index != len(lines) - 1:
+                parts.append(("", "\n"))
         return FormattedText(parts)
 
     def _render_input_top_block(self, frame_width: int) -> FormattedText:
@@ -2095,6 +2845,9 @@ class CustomPromptSession:
         )
 
     async def _refresh_task_summary(self) -> None:
+        if self._is_team_session():
+            self._task_summary_snapshot = SessionTaskSummarySnapshot()
+            return
         if self._mode != PromptMode.AGENT:
             self._task_summary_snapshot = SessionTaskSummarySnapshot()
             return
@@ -2174,6 +2927,7 @@ class CustomPromptSession:
     def _should_render_task_summary(self) -> bool:
         return (
                 self._mode == PromptMode.AGENT
+                and not self._is_team_session()
                 and not self._task_panel.is_open
                 and self._task_summary_snapshot.total_count > 0
         )
@@ -2200,7 +2954,8 @@ class CustomPromptSession:
         session_id = (self._session_id_provider() or "").strip()
         if not session_id:
             return None
-        if teammate_manager.get_by_session(session_id) is not None:
+        current_active = TeamPanel.active_member(self._team_panel_snapshot, session_id)
+        if current_active is not None and current_active.session_id == session_id:
             return None
 
         previous_active = TeamPanel.active_member(previous_snapshot, session_id)
@@ -2212,7 +2967,7 @@ class CustomPromptSession:
                 return member.session_id
 
         row = await Session.get(session_id)
-        parent_id = str(getattr(row, "parent_id", "") or "").strip() if row is not None else ""
+        parent_id = str(row.parent_id or "").strip() if row is not None else ""
         return parent_id or None
 
     def _queue_deleted_teammate_fallback(self, target_session_id: str) -> None:
@@ -2238,7 +2993,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
                 and self._prompt_permission_panel is None
-                and self._team_panel_snapshot.available
+                and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and self._team_panel_selection_active
         )
 
@@ -2256,6 +3011,28 @@ class CustomPromptSession:
                 self._team_panel_snapshot,
                 active_session_id=self._session_id_provider(),
             )
+
+    def _can_expand_team_panel_with_down(self, buffer: Buffer | None = None) -> bool:
+        target = buffer or self._session.default_buffer
+        return (
+            self._mode == PromptMode.AGENT
+            and not self._task_panel.is_open
+            and self._prompt_permission_panel is None
+            and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
+            and not self._team_panel_selection_active
+            and not self._manual_completions
+            and not self._image_strip_active
+            and not target.text
+        )
+
+    def _open_team_panel_selection(self) -> bool:
+        if not self._team_panel_snapshot.available:
+            return False
+        if self._team_panel_selection_active:
+            return False
+        self._team_panel_selection_active = True
+        self._ensure_team_panel_selection()
+        return True
 
     def _selected_team_panel_member(self):
         return TeamPanel.selected_member(self._team_panel_snapshot, self._team_panel_selected_name)
@@ -2304,6 +3081,181 @@ class CustomPromptSession:
     def _perform_team_panel_action(self) -> bool:
         return self._activate_team_panel_selection()
 
+    def _current_team_identity(self) -> TeamViewIdentity | None:
+        session_id = self._session_id_provider()
+        identity = TeamMessageNoticeFormatter.identity_for_session(
+            session_id,
+            self._team_panel_snapshot,
+        )
+        if identity is not None:
+            return identity
+        info = teammate_manager.get_by_session((session_id or "").strip())
+        if info is None:
+            return None
+        return TeamViewIdentity(
+            team_name=info.team_name,
+            agent_name=info.agent_name,
+            is_lead=info.is_lead,
+        )
+
+    def _on_message_part_updated(self, msg: Any) -> None:
+        payload = msg.payload
+        part = getattr(payload, "part", None)
+        if not isinstance(part, TextPart):
+            return
+        session_id = (self._session_id_provider() or "").strip()
+        if not session_id or part.session_id != session_id:
+            return
+        metadata = part.metadata or {}
+        if isinstance(metadata, dict) and metadata.get("source") == "team_message":
+            self._live_team_turn_message_ids.add(part.message_id)
+            self._remember_live_team_notice(part.id, part.text)
+            app = get_app_or_none()
+            if app is not None:
+                app.invalidate()
+            return
+        if self._is_background_overlay_trigger_part(part):
+            self._live_background_turn_message_ids.add(part.message_id)
+            return
+        if part.message_id in self._live_team_response_message_ids and part.text.strip():
+            self._remember_live_team_response(part.message_id, part.text)
+            app = get_app_or_none()
+            if app is not None:
+                app.invalidate()
+            return
+        if part.message_id in self._live_background_response_message_ids and part.text.strip():
+            self._remember_live_background_response(part.message_id, part.text)
+            app = get_app_or_none()
+            if app is not None:
+                app.invalidate()
+            return
+
+    def _on_message_updated(self, msg: Any) -> None:
+        payload = msg.payload
+        info = getattr(payload, "info", None)
+        session_id = (self._session_id_provider() or "").strip()
+        if info is None or not session_id or getattr(info, "session_id", None) != session_id:
+            return
+        if isinstance(info, UserMessage) and info.variant == "team_message":
+            self._live_team_turn_message_ids.add(info.id)
+            return
+        if not isinstance(info, AssistantMessage):
+            return
+        parent_id = str(info.parent_id or "").strip()
+        if not parent_id:
+            return
+        if parent_id in self._live_team_turn_message_ids:
+            self._live_team_response_message_ids.add(info.id)
+        elif parent_id in self._live_background_turn_message_ids:
+            self._live_background_response_message_ids.add(info.id)
+        else:
+            return
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
+    def _on_message_part_delta(self, msg: Any) -> None:
+        payload = msg.payload
+        session_id = (self._session_id_provider() or "").strip()
+        if not session_id or payload.session_id != session_id:
+            return
+        if payload.field != "text" or not payload.delta:
+            return
+        if (
+                payload.message_id not in self._live_team_response_message_ids
+                and payload.message_id not in self._live_background_response_message_ids
+        ):
+            return
+        # Prompt-side transient overlays intentionally wait for the finalized
+        # TextPart so the block appears atomically instead of looking streamed.
+        return
+
+    @staticmethod
+    def _is_background_overlay_trigger_part(part: TextPart) -> bool:
+        metadata = part.metadata or {}
+        if isinstance(metadata, dict):
+            source = str(metadata.get("source") or "").strip()
+            if source in _PROMPT_BACKGROUND_RESPONSE_SOURCES:
+                return True
+        return bool(part.synthetic and "<task-notification>" in part.text)
+
+    @staticmethod
+    def _render_session_error_text(payload: SessionErrorPayload) -> str:
+        error = payload.error if isinstance(payload.error, dict) else {}
+        message = error.get("message")
+        response_body = error.get("response_body")
+
+        if isinstance(message, str) and message.strip():
+            rendered = message.strip()
+            if (
+                    isinstance(response_body, str)
+                    and response_body.strip()
+                    and response_body.strip() not in rendered
+            ):
+                return f"{rendered}\n{response_body.strip()}"
+            return rendered
+
+        try:
+            return json.dumps(error, ensure_ascii=False)
+        except Exception:
+            return str(error)
+
+    def _on_session_error(self, msg: Any) -> None:
+        payload = msg.payload
+        if not isinstance(payload, SessionErrorPayload):
+            return
+        session_id = (self._session_id_provider() or "").strip()
+        if not session_id or payload.session_id != session_id:
+            return
+
+        rendered_error = self._render_session_error_text(payload).strip()
+        if not rendered_error:
+            return
+
+        self._live_session_error_text = rendered_error
+        self._live_session_error_rendered = self._render_live_session_error_for_text(rendered_error)
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
+    def _on_team_message_sent(self, msg: Any) -> None:
+        payload = msg.payload
+        if not isinstance(payload, TeamMessageSentPayload):
+            return
+        notice = TeamMessageNoticeFormatter.format_sent_notice(
+            payload,
+            identity=self._current_team_identity(),
+        )
+        if not notice:
+            return
+        toast(
+            notice,
+            topic=f"team-message:{payload.message_id}",
+            immediate=True,
+        )
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
+    def _on_team_message_received(self, msg: Any) -> None:
+        payload = msg.payload
+        if not isinstance(payload, TeamMessageReceivedPayload):
+            return
+        notice = TeamMessageNoticeFormatter.format_received_notice(
+            payload,
+            identity=self._current_team_identity(),
+        )
+        if not notice:
+            return
+        toast(
+            notice,
+            topic=f"team-message-received:{payload.message_id}:{payload.delivery}",
+            immediate=True,
+        )
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
     def _consume_pending_team_switch_input(self) -> UserInput | None:
         target_session_id = self._pending_team_switch_session_id
         if not target_session_id:
@@ -2313,6 +3265,12 @@ class CustomPromptSession:
         self._set_buffer_text(self._session.default_buffer, "")
         self._sync_manual_completions(self._session.default_buffer)
         self._clear_pending_images()
+        self._clear_live_team_notices()
+        self._live_team_turn_message_ids.clear()
+        self._clear_live_team_responses()
+        self._live_background_turn_message_ids.clear()
+        self._clear_live_background_responses()
+        self._clear_live_session_error()
         return UserInput(
             mode=self._mode,
             command="",
@@ -2337,6 +3295,12 @@ class CustomPromptSession:
                 summary=summary,
             ),
         )
+
+    async def _persist_session_thinking(self, enabled: bool) -> None:
+        session_id = self._session_id_provider()
+        if not session_id:
+            return
+        await Session.set_thinking_enabled(session_id, enabled)
 
     async def _send_team_panel_mode_request(self, recipient: str, mode: str) -> None:
         session_id = self._session_id_provider()
@@ -2446,9 +3410,7 @@ class CustomPromptSession:
             self._set_buffer_text(buffer, "")
             self._sync_manual_completions(buffer)
             self._clear_pending_images()
-            toast("Input cleared. Press Ctrl-C again to exit", topic="ctrl-c-exit", immediate=True)
-        else:
-            toast("Press Ctrl-C again to exit", topic="ctrl-c-exit", immediate=True)
+        toast("Press Ctrl-C again to exit", duration=2.0, topic="ctrl-c-exit", immediate=True)
         self._ctrl_c_exit_armed_until = time.monotonic() + _CTRL_C_EXIT_WINDOW
 
     def _set_image_strip_active(self, active: bool) -> None:
@@ -2573,6 +3535,7 @@ class CustomPromptSession:
 
             await apply_rewind_request(session_id, request)
             await repaint_session_transcript(session_id, show_welcome=True)
+            console.print()
             set_context_tokens(await load_session_visible_token_total(session_id))
 
             choice = request.choice
@@ -2652,6 +3615,18 @@ class CustomPromptSession:
     def waiting_hint(self) -> tuple[str, str]:
         return self._build_waiting_hint(self._mode, self._current_editing_mode())
 
+    def _external_input_block_message(self) -> tuple[str, str] | None:
+        if self._input_enabled():
+            return None
+        if self._input_block_message is not None:
+            message = self._input_block_message()
+            if message is not None:
+                return message
+        return (
+            "fg:#9ca3af",
+            "Initializing…",
+        )
+
     def _current_prompt_suggestion_state(self):
         if self._mode != PromptMode.AGENT or not init_prompt_suggestion_enabled():
             return None
@@ -2673,7 +3648,12 @@ class CustomPromptSession:
         self._inline_suggestion_is_prompt_generated = False
         self._inline_suggestion_text = ""
 
-    def _seed_auto_suggestion(self, buffer: Buffer | None = None) -> None:
+    def _seed_auto_suggestion(
+            self,
+            buffer: Buffer | None = None,
+            *,
+            invalidate: bool = True,
+    ) -> bool:
         target = buffer or self._session.default_buffer
         try:
             if (
@@ -2684,12 +3664,19 @@ class CustomPromptSession:
                     and target.document.is_cursor_at_the_end
             ):
                 mark_prompt_suggestion_shown(self._session_id_provider())
-            target.suggestion = self._build_inline_suggestion(target.document)
-            app = get_app_or_none()
-            if app is not None:
-                app.invalidate()
+            previous_suggestion = target.suggestion
+            next_suggestion = self._build_inline_suggestion(target.document)
+            previous_text = previous_suggestion.text if previous_suggestion is not None else None
+            next_text = next_suggestion.text if next_suggestion is not None else None
+            target.suggestion = next_suggestion
+            changed = previous_text != next_text
+            if changed and invalidate:
+                app = get_app_or_none()
+                if app is not None:
+                    app.invalidate()
+            return changed
         except Exception:
-            pass
+            return False
 
     def _build_inline_suggestion(self, document: Document) -> Suggestion | None:
         if document.text_after_cursor:
@@ -2729,7 +3716,7 @@ class CustomPromptSession:
         return None
 
     def _accept_auto_suggestion(self, buffer: Buffer) -> bool:
-        suggestion = getattr(buffer, "suggestion", None)
+        suggestion = buffer.suggestion
         if suggestion is None:
             suggestion = self._inline_auto_suggest.get_suggestion(buffer, buffer.document)
         if suggestion is None or not suggestion.text or not buffer.document.is_cursor_at_the_end:
@@ -3028,7 +4015,7 @@ class CustomPromptSession:
             if isinstance(content, BufferControl) and content.buffer is default_buffer:
                 window.height = lambda: (
                     Dimension(min=0, max=0)
-                    if self._task_panel.is_open
+                    if self._task_panel.is_open or self._prompt_permission_panel is not None
                     else Dimension(min=1, max=_MAX_INPUT_ROWS)
                 )
                 # Keep the input collapsed to its content height instead of
@@ -3078,17 +4065,89 @@ class CustomPromptSession:
         if self._status_refresh_task is not None and not self._status_refresh_task.done():
             return self
 
+        def _prompt_permission_signature() -> tuple[str, int] | None:
+            panel = self._prompt_permission_panel
+            if panel is None:
+                return None
+            return panel.call_id, panel.selected
+
+        async def _refresh_prompt_state() -> bool:
+            app = get_app_or_none()
+            if app is None:
+                return False
+
+            changed = False
+
+            previous_task_summary = self._task_summary_snapshot
+            previous_permission = _prompt_permission_signature()
+            previous_team_snapshot = self._team_panel_snapshot
+            previous_team_selection = self._team_panel_selection_active
+            previous_team_selected_name = self._team_panel_selected_name
+            previous_inline_suggestion = (
+                self._inline_suggestion_text,
+                self._inline_suggestion_is_prompt_generated,
+            )
+            previous_hint = get_current_prompt_hint()
+            previous_external_block = self._external_input_block_message()
+
+            await self._refresh_task_summary()
+            changed = changed or self._task_summary_snapshot != previous_task_summary
+
+            await self._refresh_prompt_permission_panel()
+            changed = changed or _prompt_permission_signature() != previous_permission
+
+            await self._refresh_team_panel()
+            changed = changed or self._team_panel_snapshot != previous_team_snapshot
+            changed = changed or self._team_panel_selection_active != previous_team_selection
+            changed = changed or self._team_panel_selected_name != previous_team_selected_name
+
+            self._refresh_inline_suggestion()
+            current_inline_suggestion = (
+                self._inline_suggestion_text,
+                self._inline_suggestion_is_prompt_generated,
+            )
+            changed = changed or current_inline_suggestion != previous_inline_suggestion
+
+            changed = changed or self._seed_auto_suggestion(
+                self._session.default_buffer,
+                invalidate=False,
+            )
+            changed = changed or get_current_prompt_hint() != previous_hint
+            changed = changed or self._external_input_block_message() != previous_external_block
+
+            return changed or _current_toast("left") is not None
+
         async def _refresh(interval: float) -> None:
+            last_data_refresh_at = 0.0
+            previous_processing_signature: tuple[bool, ActivityStatus | None, int, int, bool] | None = None
+            previous_has_toast: bool | None = None
             try:
                 while True:
-                    await self._refresh_task_summary()
-                    await self._refresh_prompt_permission_panel()
-                    await self._refresh_team_panel()
-                    self._refresh_inline_suggestion()
-                    self._seed_auto_suggestion(self._session.default_buffer)
-                    app = get_app_or_none()
-                    if app is not None:
-                        app.invalidate()
+                    now = time.monotonic()
+                    changed = False
+                    if now - last_data_refresh_at >= _DATA_REFRESH_INTERVAL:
+                        changed = await _refresh_prompt_state()
+                        last_data_refresh_at = now
+                    processing_snapshot = get_processing_snapshot()
+                    has_toast = _current_toast("left") is not None
+                    editing_permission_input = (
+                        self._prompt_permission_panel is not None
+                        and self._prompt_permission_panel.is_editing_selected_input()
+                    )
+                    if _should_invalidate_status_refresh(
+                            snapshot=processing_snapshot,
+                            previous_signature=previous_processing_signature,
+                            has_toast=has_toast,
+                            previous_has_toast=previous_has_toast,
+                            editing_permission_input=editing_permission_input,
+                    ):
+                        changed = True
+                    previous_processing_signature = _processing_refresh_signature(processing_snapshot)
+                    previous_has_toast = has_toast
+                    if changed:
+                        app = get_app_or_none()
+                        if app is not None:
+                            app.invalidate()
                     try:
                         asyncio.get_running_loop()
                     except RuntimeError:
@@ -3098,12 +4157,16 @@ class CustomPromptSession:
             except asyncio.CancelledError:
                 pass
 
-        self._status_refresh_task = asyncio.create_task(_refresh(_REFRESH_INTERVAL))
+        self._attach_bus_watchers()
+        self._status_refresh_task = asyncio.create_task(_refresh(_ANIMATION_REFRESH_INTERVAL))
         return self
 
     def __exit__(self, *_: Any) -> None:
         self._clear_pending_escape(disarm_ctrl_c=True)
         clear_current_prompt_hint()
+        for unsub in self._bus_unsubs:
+            unsub()
+        self._bus_unsubs.clear()
         if self._status_refresh_task is not None and not self._status_refresh_task.done():
             self._status_refresh_task.cancel()
         self._status_refresh_task = None
@@ -3112,6 +4175,7 @@ class CustomPromptSession:
         await self._refresh_task_summary()
         await self._refresh_prompt_permission_panel()
         await self._refresh_team_panel()
+        await self._hydrate_live_team_notices_from_history()
         await self._sync_pending_status_from_session()
         self._publish_prompt_indicator()
         self._refresh_inline_suggestion()
@@ -3129,10 +4193,13 @@ class CustomPromptSession:
             else:
                 self._focus_input_buffer()
             with patch_stdout(raw=True):
-                result = await self._session.prompt_async(
-                    default=Document(text=default_text, cursor_position=len(default_text)),
-                    pre_run=lambda: self._seed_auto_suggestion(self._session.default_buffer),
-                )
+                try:
+                    result = await self._session.prompt_async(
+                        default=Document(text=default_text, cursor_position=len(default_text)),
+                        pre_run=lambda: self._seed_auto_suggestion(self._session.default_buffer),
+                    )
+                finally:
+                    self._erase_prompt_ui()
             if result is _EXIT_PROMPT:
                 raise EOFError
             if result is _CLOSE_TASK_PANEL:
@@ -3149,6 +4216,13 @@ class CustomPromptSession:
                 if pending_switch is not None:
                     return pending_switch
                 continue
+            if result is _OPEN_BACKGROUND_LIVE_VIEW:
+                return UserInput(
+                    mode=self._mode,
+                    command="",
+                    status=self._status,
+                    resume_background_live_view=True,
+                )
             command = str(result).strip()
             command = command.replace("\x00", "")
             command = _sanitize_surrogates(command)
@@ -3188,6 +4262,11 @@ class CustomPromptSession:
             self._draft_setter("")
 
         if command or images:
+            if self._mode == PromptMode.AGENT:
+                overlay_renderables = self._consume_live_team_overlay_renderables_for_submission()
+                for renderable in overlay_renderables:
+                    console.print(renderable)
+                    console.print()
             symbol = PROMPT_SYMBOL_SHELL if self._mode == PromptMode.SHELL else PROMPT_SYMBOL
             style = "#f0c040" if self._mode == PromptMode.SHELL else "white"
             console.print(
@@ -3436,34 +4515,46 @@ class CustomPromptSession:
         editor_style, editor_text = self._editor_mode_badge()
         compact_team_toolbar = self._render_team_compact_toolbar(width)
         parts: list[tuple[str, str]] = []
+        parts.extend(_formatted_fragments(input_frame.render_top_border_formatted(width)))
+        status_fragments = _footer_status_box_fragments(format_input_footer_status())
+        footer_rows: list[tuple[FormattedText, bool]] = []
         if compact_team_toolbar:
-            parts.extend(
-                _formatted_fragments(input_frame.render_top_border_formatted(width))
-            )
-            parts.append(("", "\n"))
-            parts.extend(_formatted_fragments(_render_footer_box_row(
-                width=width,
-                right_text=format_input_footer_status(),
-                left_fragments=compact_team_toolbar,
-            )))
-        else:
-            parts.extend(_formatted_fragments(input_frame.render_header_line(
-                width=width,
-                right_text=format_input_footer_status(),
-                right_style="fg:#6b7280",
-            )))
-
+            footer_rows.append((compact_team_toolbar, False))
         if left_text:
-            parts.append(("", "\n"))
-            parts.append((left_style or "", left_text))
-
+            footer_rows.append((FormattedText([(left_style or "", left_text)]), False))
         if editor_text:
-            parts.append(("", "\n"))
-            parts.append((editor_style or "", editor_text))
-
+            footer_rows.append((FormattedText([(editor_style or "", editor_text)]), False))
         if toast_text:
-            parts.append(("", "\n"))
-            parts.append(("fg:#9ca3af", toast_text))
+            footer_rows.append((FormattedText([("fg:#9ca3af", toast_text)]), True))
+
+        if footer_rows:
+            first_row, first_box_left = footer_rows[0]
+            _append_footer_row_fragments(
+                parts,
+                _render_footer_status_row(
+                    width=width,
+                    left_fragments=first_row,
+                    right_fragments=status_fragments,
+                    box_left=first_box_left,
+                ),
+            )
+            for row_fragments, box_left in footer_rows[1:]:
+                if box_left:
+                    _append_footer_box_row_fragments(
+                        parts,
+                        width=width,
+                        left_fragments=row_fragments,
+                    )
+                else:
+                    _append_footer_row_fragments(parts, row_fragments)
+        else:
+            _append_footer_row_fragments(
+                parts,
+                _render_footer_status_row(
+                    width=width,
+                    right_fragments=status_fragments,
+                ),
+            )
 
         completion_lines = self._render_fixed_completions()
         if completion_lines:
@@ -3505,9 +4596,11 @@ class CustomPromptSession:
         if current_toast_left is None:
             return ""
         message = current_toast_left.message
-        current_toast_left.duration -= _REFRESH_INTERVAL
-        if current_toast_left.duration <= 0.0:
+        if current_toast_left.expires_at <= time.monotonic():
             _toast_queues["left"].popleft()
+            app = get_app_or_none()
+            if app is not None:
+                app.invalidate()
         return message
 
     def _get_frame_width(self) -> int:

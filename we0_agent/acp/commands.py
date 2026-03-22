@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
-
 import acp
 from acp.schema import (
     AvailableCommand,
@@ -13,85 +10,46 @@ from acp.schema import (
 )
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.commands import (
+    CommandRegistry,
+    CommandSpec,
+    SlashCommandParser,
+)
 from we0_agent.core.session.message import CompactionPart
 from we0_agent.core.session.prompt_registry import prompts
 from .models import PromptBlock
 
-
-@dataclass(frozen=True, slots=True)
-class ACPCommandSpec:
-    name: str
-    description: str
-    hint: str | None = None
-    aliases: tuple[str, ...] = ()
-    visible: bool = True
-
-
-_COMMANDS: tuple[ACPCommandSpec, ...] = (
-    ACPCommandSpec(
-        name="/compact",
-        description="Compact the current session context.",
-        hint="[focus]",
-    ),
-    ACPCommandSpec(
-        name="/help",
-        description="Show ACP command help.",
-    ),
-    ACPCommandSpec(
-        name="/mode",
-        description="Show or switch the current ACP mode.",
-        hint="[mode-id]",
-    ),
-    ACPCommandSpec(
-        name="/model",
-        description="Show or switch the current ACP model.",
-        hint="[model-id]",
-    ),
-    ACPCommandSpec(
-        name="/thinking",
-        description="Show or switch thinking mode.",
-        hint="[on|off]",
-    ),
-    ACPCommandSpec(
-        name="/init",
-        description="Initialize the project and generate AGENT.md instructions.",
-        hint="[additional context]",
-    ),
-    ACPCommandSpec(
-        name="/todos",
-        description="Show the todo list for the current session.",
-    ),
-)
-_COMMAND_MAP = {
-    alias: command
-    for command in _COMMANDS
-    for alias in (command.name, *command.aliases)
-}
 _INIT_PROJECT_PROMPT = (
         prompts.get(Constants.PromptKeys.SLASH_INIT_PROJECT)
-        or "Initialize the project and generate AGENT.md instructions."
+        or "Initialize the project and generate AGENTS.md guidance."
 )
 
 
-def build_available_commands() -> list[AvailableCommand]:
+def _acp_commands(cwd: str | None) -> list[CommandSpec]:
+    return CommandRegistry.list_for_surface(surface="acp", cwd=cwd)
+
+
+def build_available_commands(cwd: str | None = None) -> list[AvailableCommand]:
     commands: list[AvailableCommand] = []
-    for command in _COMMANDS:
-        if not command.visible:
-            continue
+    for command in _acp_commands(cwd):
         command_input = None
-        if command.hint:
-            command_input = AvailableCommandInput.model_validate({"hint": command.hint})
+        if hint := command.hint_for("acp"):
+            command_input = AvailableCommandInput.model_validate({"hint": hint})
         commands.append(
             AvailableCommand(
-                name=command.name.removeprefix("/"),
-                description=command.description,
+                name=command.name,
+                description=command.description_for("acp"),
                 input=command_input,
             )
         )
     return commands
 
 
-def parse_command_prompt(prompt: list[PromptBlock]) -> tuple[ACPCommandSpec, str] | None:
+def parse_command_prompt(
+        prompt: list[PromptBlock],
+        *,
+        cwd: str | None = None,
+) -> tuple[CommandSpec, str] | None:
     if len(prompt) != 1:
         return None
 
@@ -99,33 +57,35 @@ def parse_command_prompt(prompt: list[PromptBlock]) -> tuple[ACPCommandSpec, str
     if not isinstance(block, TextContentBlock):
         return None
 
-    text = block.text.strip()
-    if not text.startswith("/") or _looks_like_path_input(text):
+    known_names: list[str] = []
+    for command in _acp_commands(cwd):
+        known_names.extend(command.names())
+
+    parsed = SlashCommandParser.parse(block.text.strip(), known_command_names=known_names)
+    if parsed is None:
         return None
 
-    rest = text[1:]
-    parts = rest.split(None, 1)
-    if not parts:
-        return None
-
-    name = f"/{parts[0]}"
-    command = _COMMAND_MAP.get(name)
+    command = next(
+        (
+            item for item in _acp_commands(cwd)
+            if parsed.name in item.names()
+        ),
+        None,
+    )
     if command is None:
         return None
 
-    return command, parts[1] if len(parts) > 1 else ""
+    return command, parsed.arguments
 
 
-def command_help_text() -> str:
+def command_help_text(cwd: str | None = None) -> str:
     lines = ["Available ACP commands:"]
-    for command in _COMMANDS:
-        if not command.visible:
-            continue
-        line = f"- {command.name}: {command.description}"
-        if command.hint:
-            line += f" Input: {command.hint}."
+    for command in _acp_commands(cwd):
+        line = f"- /{command.name}: {command.description_for('acp')}"
+        if hint := command.hint_for("acp"):
+            line += f" Input: {hint}."
         if command.aliases:
-            line += f" Alias: {', '.join(command.aliases)}."
+            line += f" Alias: {', '.join(f'/{alias}' for alias in command.aliases)}."
         lines.append(line)
     return "\n".join(lines)
 
@@ -199,15 +159,3 @@ def build_init_prompt(args: str) -> list[PromptBlock]:
     if extra:
         prompt = f"{prompt}\n\nAdditional context from the user:\n{extra}"
     return [acp.text_block(prompt)]
-
-
-def _looks_like_path_input(text: str) -> bool:
-    token = text.strip().split(None, 1)[0]
-    if not token.startswith("/") or len(token) <= 1:
-        return False
-    if "/" in token[1:] or token.startswith("/.") or "." in token[1:]:
-        return True
-    try:
-        return Path(token).exists()
-    except OSError:
-        return False

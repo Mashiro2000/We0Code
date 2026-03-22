@@ -25,6 +25,9 @@ from we0_agent.core.mcp.models import SessionToolOverlay
 class MCPServerManager:
     """MCP 服务器管理器"""
 
+    _LSP_BUILTIN_MODULE_SPEC = "we0_agent.core.mcp.builtins.lsp:mcp"
+    _DEFAULT_EXTERNAL_LIST_TOOLS_TIMEOUT_SECONDS = 5.0
+
     # 类变量：module_spec → FastMCP 实例缓存（key: "module.path:attr"）
     _builtin_cache: Dict[str, FastMCP] = {}
     _main_mcp: FastMCP | None = None
@@ -71,10 +74,15 @@ class MCPServerManager:
     async def initialize():
         """初始化：加载所有 builtin + 外部 MCP 到主实例"""
         mcp = MCPServerManager.get_main_mcp()
+        MCPServerManager._builtin_tool_names.clear()
+        MCPServerManager._module_tool_names.clear()
         await MCPServerManager.load_builtins_from_config(mcp)
         await MCPServerManager.load_servers_from_config(mcp)
+        builtin_configs_by_module = await MCPServerManager._get_effective_builtin_configs_by_module()
         # 缓存 builtin 工具名，initialize 后只需一次 list_tools
         for module_spec, mcp_instance in MCPServerManager._builtin_cache.items():
+            if module_spec not in builtin_configs_by_module:
+                continue
             tool_names: set[str] = set()
             for t in await mcp_instance.list_tools():
                 MCPServerManager._builtin_tool_names.add(t.name)
@@ -116,16 +124,36 @@ class MCPServerManager:
         return f"{prefix}_"
 
     @staticmethod
-    def _get_enabled_builtin_configs_by_module() -> Dict[str, List[BuiltinMCPServer]]:
-        """Group enabled builtin configs by module for raw FunctionTool filtering."""
+    async def _get_effective_builtin_configs_by_module() -> Dict[str, List[BuiltinMCPServer]]:
+        """Group builtin configs by module after runtime-aware filtering."""
         config = get_mcp_config_loader()
         builtin_configs_by_module: Dict[str, List[BuiltinMCPServer]] = {}
 
-        for server in config.get_enabled_servers().values():
-            if isinstance(server, BuiltinMCPServer):
-                builtin_configs_by_module.setdefault(server.module, []).append(server)
+        for server_name, server in config.mcpServers.items():
+            if not isinstance(server, BuiltinMCPServer):
+                continue
+            if await MCPServerManager._builtin_skip_reason(server_name, server) is not None:
+                continue
+            builtin_configs_by_module.setdefault(server.module, []).append(server)
 
         return builtin_configs_by_module
+
+    @staticmethod
+    async def _builtin_skip_reason(
+            server_name: str,
+            server_config: BuiltinMCPServer,
+    ) -> str | None:
+        if not server_config.enabled:
+            return "disabled"
+        if server_config.module != MCPServerManager._LSP_BUILTIN_MODULE_SPEC:
+            return None
+
+        from we0_agent.core.lsp.lsp_config_loader import get_lsp_config_loader
+
+        lsp_config = await get_lsp_config_loader()
+        if lsp_config.is_disabled():
+            return "disabled by lsp=false"
+        return None
 
     @staticmethod
     def _get_enabled_external_configs() -> Dict[str, EnhancedMCPServerTypes]:
@@ -191,7 +219,7 @@ class MCPServerManager:
 
         # builtin — 原始 FunctionTool（直接从子 mcp 收集）
         all_tools: List = []
-        builtin_configs_by_module = MCPServerManager._get_enabled_builtin_configs_by_module()
+        builtin_configs_by_module = await MCPServerManager._get_effective_builtin_configs_by_module()
 
         for module_spec, mcp_instance in MCPServerManager._builtin_cache.items():
             module_configs = builtin_configs_by_module.get(module_spec, [])
@@ -311,8 +339,9 @@ class MCPServerManager:
             return
 
         for server_name, server_config in builtin_servers.items():
-            if not server_config.enabled:
-                logger.debug(f"  ⊘ Skipped: {server_name} (disabled)")
+            skip_reason = await MCPServerManager._builtin_skip_reason(server_name, server_config)
+            if skip_reason is not None:
+                logger.debug(f"  ⊘ Skipped: {server_name} ({skip_reason})")
                 continue
 
             try:
@@ -349,6 +378,13 @@ class MCPServerManager:
         return True
 
     @staticmethod
+    def _external_server_timeout_seconds(config: EnhancedMCPServerTypes) -> float:
+        raw_timeout = getattr(config, "timeout", None)
+        if isinstance(raw_timeout, int | float) and raw_timeout > 0:
+            return float(raw_timeout)
+        return MCPServerManager._DEFAULT_EXTERNAL_LIST_TOOLS_TIMEOUT_SECONDS
+
+    @staticmethod
     async def load_server(
             server_name: str,
             config: EnhancedMCPServerTypes,
@@ -358,7 +394,8 @@ class MCPServerManager:
             from fastmcp.server import create_proxy
             standard_config = config.to_standard_mcp_server()
             proxy = create_proxy({"mcpServers": {server_name: standard_config.model_dump(exclude_none=True)}})
-            proxy_tools = await proxy.list_tools()
+            timeout_seconds = MCPServerManager._external_server_timeout_seconds(config)
+            proxy_tools = await asyncio.wait_for(proxy.list_tools(), timeout=timeout_seconds)
 
             disabled_names: set[str] = set()
             if config.tool_filters:
@@ -372,6 +409,9 @@ class MCPServerManager:
             target_mcp.mount(proxy, prefix=MCPServerManager.get_mount_prefix(server_name, config))
             active = len(proxy_tools) - len(disabled_names)
             logger.info(f"  ✓ Loaded external: {server_name} ({active}/{len(proxy_tools)} tools)")
+        except asyncio.TimeoutError:
+            timeout_seconds = MCPServerManager._external_server_timeout_seconds(config)
+            logger.error(f"  ✗ Failed to load '{server_name}': timed out after {timeout_seconds:.1f}s")
         except Exception as e:
             logger.error(f"  ✗ Failed to load '{server_name}': {e}")
 

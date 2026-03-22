@@ -23,7 +23,7 @@ class GroupRulesDocument(BaseModel):
 
 
 class GroupRulesStorage:
-    """Read/write helpers for ``~/.agents/groups/<chatId>.rules.md``."""
+    """Read/write helpers for ``~/.we0claw/groups/<chatId>.rules.md``."""
 
     ROOT = Path(Constants.PathConstants.AlmaGroupsPath)
     _BULLET_RE = re.compile(r"^\s*[-*]\s+")

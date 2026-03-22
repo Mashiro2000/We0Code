@@ -94,3 +94,13 @@ def fallback_tool_label(tool_name: str, tool_input: dict[str, Any]) -> str:
         if isinstance(value, str) and value.strip():
             return _truncate(value.splitlines()[0], max_length=120)
     return ""
+
+
+def format_tool_header(tool_name: str, label: str) -> str:
+    normalized_tool = (tool_name or "").strip()
+    normalized_label = (label or "").strip()
+    if not normalized_tool:
+        return normalized_label
+    if not normalized_label:
+        return normalized_tool
+    return f"{normalized_tool}({normalized_label})"

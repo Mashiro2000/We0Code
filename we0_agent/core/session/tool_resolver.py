@@ -32,7 +32,12 @@ from we0_agent.core.plugins.types import (
 )
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.helper.loop_helper import race_abort, truncate_output
-from we0_agent.core.session.message import ToolStateRunning
+from we0_agent.core.session.message import (
+    AssistantMessage,
+    ToolPart,
+    ToolStateRunning,
+    UserMessage,
+)
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.tool_activation import ToolActivationManager
 
@@ -176,6 +181,76 @@ class ToolResolver:
         ):
             schema["defer_loading"] = True
         return schema
+
+    @staticmethod
+    def _history_contains_tool_blocks(messages: Optional[List[Any]]) -> bool:
+        if not messages:
+            return False
+        for message in messages:
+            for part in getattr(message, "parts", []):
+                if isinstance(part, ToolPart):
+                    return True
+        return False
+
+    @staticmethod
+    def _infer_side_request_context(
+            messages: Optional[List[Any]],
+    ) -> tuple[str, AgentMode, Optional[ChannelSource], Optional[str]]:
+        agent_name = "main"
+        mode = AgentMode.TUI
+        source: Optional[ChannelSource] = None
+        user_id: Optional[str] = None
+
+        if not messages:
+            return agent_name, mode, source, user_id
+
+        for message in reversed(messages):
+            info = getattr(message, "info", None)
+            if isinstance(info, UserMessage):
+                return info.agent, info.mode, info.source, info.user_id
+
+        for message in reversed(messages):
+            info = getattr(message, "info", None)
+            if isinstance(info, AssistantMessage):
+                agent_name = info.agent
+                break
+
+        return agent_name, mode, source, user_id
+
+    @staticmethod
+    async def resolve_side_request_tools(
+            *,
+            session_id: str,
+            provider_id: str,
+            model_id: str,
+            messages: Optional[List[Any]],
+    ) -> Optional[List[Dict[str, Any]]]:
+        if not ToolResolver._history_contains_tool_blocks(messages):
+            return None
+
+        agent_name, mode, source, user_id = ToolResolver._infer_side_request_context(messages)
+
+        class _NoopProcessor:
+            @staticmethod
+            def part_from_tool_call(_call_id: str):
+                return None
+
+        resolved = await ToolResolver.resolve(
+            session_id=session_id,
+            message_id="side-request",
+            abort=asyncio.Event(),
+            agent_name=agent_name,
+            messages=messages,
+            processor=_NoopProcessor(),
+            provider_id=provider_id,
+            model_id=model_id,
+            mode=mode,
+            source=source,
+            user_id=user_id,
+            activation=ToolActivationManager(),
+            is_first_step=True,
+        )
+        return resolved.litellm_tools
 
     @staticmethod
     async def resolve(

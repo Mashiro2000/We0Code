@@ -36,13 +36,9 @@ When in doubt about whether a task warrants a team, prefer spawning a team.
 
 ## Choosing Agent Types for Teammates
 
-When spawning teammates via the Agent tool, choose the `subagent_type` based on what tools the agent needs for its task. Each agent type has a different set of available tools — match the agent to the work:
-
-- **Read-only agents** (e.g., Explore, Plan) cannot edit or write files. Only assign them research, search, or planning tasks. Never assign them implementation work.
-- **Full-capability agents** have access to all tools including file editing, writing, and bash. Use these for tasks that require making changes.
-- **Custom agents** may have their own tool restrictions. Check their descriptions to understand what they can and cannot do.
-
-Always review the agent type descriptions and their available tools listed in the Agent tool prompt before selecting a `subagent_type` for a teammate.
+When spawning teammates via the Agent tool with `name` and `team_name`, do **not** pass `subagent_type`.
+Teammate sessions use the shared team-agent flow with built-in messaging and task coordination tools.
+If you need a one-shot specialized subagent such as `explore`, omit `name` and launch a normal subagent instead.
 
 Create a new team to coordinate multiple agents working on a project. Teams have a 1:1 correspondence with task lists (Team = TaskList).
 
@@ -168,6 +164,129 @@ def _persisted_team_names() -> list[str]:
     })
 
 
+def _non_lead_config_member_names(config) -> list[str]:
+    return sorted(
+        member.name
+        for member in config.members
+        if member.name != "team-lead"
+    )
+
+
+def _runtime_teammate_names(state) -> list[str]:
+    return sorted(
+        {
+            member.agent_name
+            for member in state.teammates
+            if member.agent_name != "team-lead"
+        }
+    )
+
+
+def _format_reattach_message(
+        *,
+        team_name: str,
+        config_path: Path,
+        config,
+        runtime,
+) -> str:
+    configured_names = _non_lead_config_member_names(config)
+    runtime_names = _runtime_teammate_names(runtime) if runtime is not None else []
+    if not configured_names and not runtime_names:
+        return (
+            f"Reattached current session to existing team '{team_name}'. "
+            f"Team config: {config_path}"
+        )
+
+    resumed_names = runtime_names or configured_names
+    return (
+        f"Reattached current session to existing team '{team_name}'. "
+        f"Recovered teammates: {', '.join(resumed_names)}. "
+        "Using the same team name resumes prior team state rather than creating a clean team. "
+        f"Team config: {config_path}"
+    )
+
+
+async def _existing_team_create_result(
+        *,
+        team_name: str,
+        ctx: ToolContext,
+) -> ToolResult:
+    current_team = teammate_manager.get_by_session(ctx.tool_session_id)
+    if current_team is not None:
+        if current_team.team_name != team_name:
+            raise ToolError(
+                f"Current session is already registered in team '{current_team.team_name}'. "
+                "Delete that team or use a different session first."
+            )
+        if not current_team.is_lead:
+            raise ToolError("Only the team lead can reuse an existing team")
+        config = await TeamConfigStore.read(team_name)
+        if config is None:
+            raise ToolError(f"Team already exists: {team_name}")
+        await ctx.tool_metadata(title=f"Reuse team {team_name}")
+        return ToolResult(
+            content=[{
+                "type": "text",
+                "text": (
+                    f"Team '{team_name}' is already active in this session. "
+                    f"Team config: {TeamConfigStore.team_config_path(team_name)}"
+                ),
+            }],
+            structured_content={
+                "team": config.model_dump(exclude_none=True),
+                "team_config_path": str(TeamConfigStore.team_config_path(team_name)),
+                "task_dir": str(TeamConfigStore.team_tasks_dir(team_name)),
+                "created": False,
+                "recovered": False,
+            },
+        )
+
+    active_lead = teammate_manager.get_lead(team_name)
+    if active_lead is not None and active_lead.session_id != ctx.tool_session_id:
+        raise ToolError(
+            f"Team already exists and is active in another session: {team_name}"
+        )
+
+    runtime = await TeamRuntimeStore.read(team_name)
+    if runtime is None or runtime.lead_session_id != ctx.tool_session_id:
+        raise ToolError(
+            f"Team '{team_name}' already exists from a different session. "
+            "TeamCreate does not reuse prior team state across sessions. "
+            f"Use TeamDelete(force=true, team_name='{team_name}') to remove it, or pick a new team name."
+        )
+
+    await TeamRuntimeRecovery.recover_for_session(ctx.tool_session_id)
+    recovered_team = teammate_manager.get_by_session(ctx.tool_session_id)
+    if recovered_team is None or recovered_team.team_name != team_name or not recovered_team.is_lead:
+        raise ToolError(f"Team already exists: {team_name}")
+
+    config = await TeamConfigStore.read(team_name)
+    if config is None:
+        raise ToolError(f"Team already exists: {team_name}")
+
+    await ctx.tool_metadata(title=f"Reattach team {team_name}")
+    return ToolResult(
+        content=[{
+            "type": "text",
+            "text": _format_reattach_message(
+                team_name=team_name,
+                config_path=TeamConfigStore.team_config_path(team_name),
+                config=config,
+                runtime=runtime,
+            ),
+        }],
+        structured_content={
+            "team": config.model_dump(exclude_none=True),
+            "team_config_path": str(TeamConfigStore.team_config_path(team_name)),
+            "task_dir": str(TeamConfigStore.team_tasks_dir(team_name)),
+            "created": False,
+            "recovered": True,
+            "configured_teammates": _non_lead_config_member_names(config),
+            "runtime_teammates": _runtime_teammate_names(runtime) if runtime is not None else [],
+        },
+    )
+
+
 async def _resolve_team_delete_team_name(
         session_id: str,
         *,
@@ -240,7 +359,10 @@ async def team_create(
     normalized_team_name = _validate_team_name(team_name)
     existing = await TeamConfigStore.read(normalized_team_name)
     if existing is not None:
-        raise ToolError(f"Team already exists: {normalized_team_name}")
+        return await _existing_team_create_result(
+            team_name=normalized_team_name,
+            ctx=ctx,
+        )
 
     current_team = teammate_manager.get_by_session(ctx.tool_session_id)
     if current_team is not None:

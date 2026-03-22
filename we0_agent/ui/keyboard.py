@@ -237,6 +237,8 @@ def _listen_for_keyboard_unix(
                 emit(KeyEvent.TAB)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
+            elif c == b"\x03":  # Ctrl+C
+                emit("CtrlC")
             elif c in (b"\x7f", b"\x08"):
                 emit(KeyEvent.BACKSPACE)
             elif c == b"1":
@@ -334,6 +336,8 @@ def _listen_for_keyboard_windows(
                 emit(KeyEvent.TAB)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
+            elif c == b"\x03":  # Ctrl+C
+                emit("CtrlC")
             elif c in (b"\x08", b"\x7f"):
                 emit(KeyEvent.BACKSPACE)
             elif c == b"1":

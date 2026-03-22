@@ -7,6 +7,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import PermissionRequest, Reply
 from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.question_ui import blinking_terminal_cursor_text
 
 
 class PromptPermissionPanel:
@@ -15,26 +16,69 @@ class PromptPermissionPanel:
         ("Yes for session", "always"),
         ("No", "reject"),
     )
+    _CURSOR = "█"
 
     def __init__(self, request: PermissionRequest) -> None:
         self.request = request
         self.selected = 0
+        self._inputs: dict[int, str] = {0: "", 2: ""}
+        self._editing_input_idx: int | None = None
 
     @property
     def call_id(self) -> str:
         return self.request.id
 
     def move_up(self) -> None:
+        self._editing_input_idx = None
         self.selected = (self.selected - 1) % len(self.OPTIONS)
 
     def move_down(self) -> None:
+        self._editing_input_idx = None
         self.selected = (self.selected + 1) % len(self.OPTIONS)
 
     def resolve(self, idx: int | None = None) -> tuple[Reply, str | None]:
         if idx is None:
             idx = self.selected
         _, reply = self.OPTIONS[idx]
-        return reply, None
+        return reply, self._selected_message(idx)
+
+    def supports_selected_input(self) -> bool:
+        return self.selected in self._inputs
+
+    def selected_input(self) -> str:
+        return self._inputs.get(self.selected, "")
+
+    def set_selected_input(self, value: str) -> None:
+        if not self.supports_selected_input():
+            return
+        self._inputs[self.selected] = value.rstrip("\r\n")
+
+    def begin_selected_input_edit(self) -> None:
+        if not self.supports_selected_input():
+            self._editing_input_idx = None
+            return
+        self._editing_input_idx = self.selected
+
+    def end_selected_input_edit(self) -> None:
+        self._editing_input_idx = None
+
+    def is_editing_selected_input(self) -> bool:
+        return self._editing_input_idx == self.selected and self.supports_selected_input()
+
+    def append_selected_input_text(self, text: str) -> None:
+        if not self.supports_selected_input():
+            return
+        if not self.is_editing_selected_input():
+            self.begin_selected_input_edit()
+        self._inputs[self.selected] = self._inputs.get(self.selected, "") + text
+
+    def pop_selected_input_char(self) -> None:
+        if not self.supports_selected_input():
+            return
+        if not self.is_editing_selected_input():
+            self.begin_selected_input_edit()
+        current = self._inputs.get(self.selected, "")
+        self._inputs[self.selected] = current[:-1]
 
     def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
         lines: list[tuple[str, str]] = []
@@ -60,10 +104,15 @@ class PromptPermissionPanel:
             focused = index == self.selected
             pointer = "❯" if focused else " "
             style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
-            lines.append((style, f"  {pointer} {index + 1}. {label}"))
+            option_line = f"  {pointer} {label}"
+            if index in self._inputs:
+                rendered_inline = self._render_inline_input(index, focused=focused)
+                if rendered_inline:
+                    option_line = f"{option_line} {rendered_inline}"
+            lines.append((style, option_line))
 
         lines.append(("", ""))
-        lines.append(("fg:#6b7280", "  Enter confirm · 1/2/3 choose · ↑/↓ navigate · Esc reject"))
+        lines.append(("fg:#6b7280", "  ↑/↓ navigate · Enter confirm · Esc reject"))
 
         return self._compose_panel(width=width, input_frame=input_frame, lines=lines)
 
@@ -147,6 +196,14 @@ class PromptPermissionPanel:
             self.OPTIONS[2][0],
         ]
 
+    def _render_inline_input(self, idx: int, *, focused: bool) -> str:
+        typed = self._inputs.get(idx, "")
+        if focused and idx in self._inputs:
+            return blinking_terminal_cursor_text(typed)
+        if typed:
+            return typed
+        return ""
+
     def _detail_lines(self) -> list[tuple[str, str]]:
         lines: list[tuple[str, str]] = []
         lines.append(("fg:#9ca3af", f"  Permission: {self.request.permission}"))
@@ -174,6 +231,12 @@ class PromptPermissionPanel:
             if value and value != "*":
                 return value
         return ""
+
+    def _selected_message(self, idx: int) -> str | None:
+        if idx not in self._inputs:
+            return None
+        text = self._inputs.get(idx, "").strip()
+        return text or None
 
     @staticmethod
     def _compose_panel(

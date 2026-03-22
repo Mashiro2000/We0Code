@@ -12,11 +12,12 @@ from acp.schema import (
 )
 from pydantic import BaseModel
 
-from we0_agent.core.session.thinking_state import get_thinking_enabled
+from we0_agent.core.session.session_config import (
+    PermissionMode,
+    ReasoningVisibility,
+    UsageUpdatesMode,
+)
 
-PermissionMode = Literal["ask", "allow_once", "bypass", "reject"]
-ReasoningVisibility = Literal["show", "hide"]
-UsageUpdatesMode = Literal["on", "off"]
 ThinkingMode = Literal["on", "off"]
 
 
@@ -31,6 +32,7 @@ def build_config_options(
         *,
         mode_state: SessionModeState | None = None,
         model_state: SessionModelState | None = None,
+        thinking_enabled: bool = False,
 ) -> list[SessionConfigOption]:
     options: list[SessionConfigOption] = []
 
@@ -59,7 +61,7 @@ def build_config_options(
             SessionConfigOptionSelect(
                 id="model",
                 name="Model",
-                description="The current model used for this ACP session.",
+                description="The project-level model used for ACP sessions in this workspace.",
                 category="model",
                 type="select",
                 current_value=model_state.current_model_id,
@@ -79,10 +81,10 @@ def build_config_options(
             SessionConfigOptionSelect(
                 id="thinking_mode",
                 name="Thinking Mode",
-                description="Whether model thinking/reasoning should be requested. This reuses the current global runtime setting.",
+                description="Whether model thinking/reasoning should be requested for ACP sessions in this workspace.",
                 category="model",
                 type="select",
-                current_value="on" if get_thinking_enabled() else "off",
+                current_value="on" if thinking_enabled else "off",
                 options=[
                     SessionConfigSelectOption(
                         name="On",
@@ -101,7 +103,7 @@ def build_config_options(
             SessionConfigOptionSelect(
                 id="permission_mode",
                 name="Permission Handling",
-                description="How ACP permission requests should be handled for this session.",
+                description="How ACP permission requests should be handled for this workspace.",
                 category="permissions",
                 type="select",
                 current_value=config.permission_mode,
@@ -133,7 +135,7 @@ def build_config_options(
             SessionConfigOptionSelect(
                 id="reasoning_visibility",
                 name="Reasoning Visibility",
-                description="Whether hidden reasoning chunks should be streamed to the ACP client.",
+                description="Whether hidden reasoning chunks should be streamed for ACP sessions in this workspace.",
                 category="output",
                 type="select",
                 current_value=config.reasoning_visibility,
@@ -155,7 +157,7 @@ def build_config_options(
             SessionConfigOptionSelect(
                 id="usage_updates",
                 name="Usage Updates",
-                description="Whether token and cost updates should be streamed to the ACP client.",
+                description="Whether token and cost updates should be streamed for ACP sessions in this workspace.",
                 category="output",
                 type="select",
                 current_value=config.usage_updates,

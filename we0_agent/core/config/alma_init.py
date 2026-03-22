@@ -1,6 +1,6 @@
-"""Initialize assistant state under ``~/.agents``.
+"""Initialize assistant state under ``~/.we0claw``.
 
-Legacy ``~/.config/alma`` content is migrated forward non-destructively.
+Legacy ``~/.agents`` and ``~/.config/alma`` content is migrated forward non-destructively.
 """
 import shutil
 from pathlib import Path
@@ -14,7 +14,10 @@ class AlmaConfigInitializer:
     """Create and migrate the shared assistant config tree."""
 
     CONFIG_DIR = Path(Constants.PathConstants.AlmaConfigPath)
-    LEGACY_CONFIG_DIR = Path(Constants.PathConstants.Home) / ".config" / "alma"
+    LEGACY_CONFIG_DIRS = (
+        Path(Constants.PathConstants.Home) / ".agents",
+        Path(Constants.PathConstants.Home) / ".config" / "alma",
+    )
     TEMPLATES_DIR = Path(Constants.PathConstants.ResourcesPath) / "alma"
     REQUIRED_DIRS = (
         "emotions/context",
@@ -27,6 +30,8 @@ class AlmaConfigInitializer:
         "reports",
         "missions/comms",
         "skills",
+        "commands",
+        "agents",
         "plugins",
     )
     TEMPLATE_FILES = (
@@ -36,6 +41,8 @@ class AlmaConfigInitializer:
         "HEARTBEAT.md",
         "emotions/base.md",
         "skills/self-reflection/SKILL.md",
+        "commands/README.md",
+        "agents/README.md",
     )
     MIGRATION_PATHS = (
         "SOUL.md",
@@ -53,12 +60,14 @@ class AlmaConfigInitializer:
         "reports",
         "missions",
         "skills",
+        "commands",
+        "agents",
         "plugins",
     )
 
     @classmethod
     def ensure(cls) -> None:
-        """Ensure the ``~/.agents`` tree exists and is backfilled."""
+        """Ensure the ``~/.we0claw`` tree exists and is backfilled."""
         for path in cls.required_dirs():
             path.mkdir(parents=True, exist_ok=True)
 
@@ -72,13 +81,14 @@ class AlmaConfigInitializer:
 
     @classmethod
     def _migrate_legacy_tree(cls) -> None:
-        if cls.LEGACY_CONFIG_DIR == cls.CONFIG_DIR or not cls.LEGACY_CONFIG_DIR.exists():
-            return
+        for legacy_dir in cls.LEGACY_CONFIG_DIRS:
+            if legacy_dir == cls.CONFIG_DIR or not legacy_dir.exists():
+                continue
 
-        for rel_path in cls.MIGRATION_PATHS:
-            source = cls.LEGACY_CONFIG_DIR / rel_path
-            target = cls._config_path(rel_path)
-            cls._copy_missing(source, target)
+            for rel_path in cls.MIGRATION_PATHS:
+                source = legacy_dir / rel_path
+                target = cls._config_path(rel_path)
+                cls._copy_missing(source, target)
 
     @classmethod
     def _copy_template_files(cls) -> None:

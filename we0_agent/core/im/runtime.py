@@ -10,7 +10,7 @@ from we0_agent.common.domain.entities.permission import Reply
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.heartbeat.service import HeartbeatService
 from we0_agent.core.im.config import IMRoutingConfig
-from we0_agent.core.im.current_chat_delivery import CurrentChatToolDelivery, collect_current_chat_tool_delivery
+from we0_agent.core.im.current_chat_delivery import CurrentChatToolDelivery, CurrentChatToolDeliveryInspector
 from we0_agent.core.im.models import IMConversationRef, IMInboundMessage, IMRoute, IMRouteOverride
 from we0_agent.core.im.render import build_im_context_text, render_assistant_text
 from we0_agent.core.im.router import IMRouter
@@ -211,7 +211,7 @@ class We0AgentIMRuntime(BaseIMRuntime):
     ) -> CurrentChatToolDelivery:
         async def _run() -> CurrentChatToolDelivery:
             messages = await Session.stream_messages(route.session_id)
-            return collect_current_chat_tool_delivery(messages, inbound)
+            return CurrentChatToolDeliveryInspector.collect(messages, inbound)
 
         return await Instance.provide(route.project_dir, _run, init=instance_bootstrap)
 

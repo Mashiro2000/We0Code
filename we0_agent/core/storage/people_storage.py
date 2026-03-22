@@ -19,7 +19,7 @@ class PersonProfile(BaseModel):
 
 
 class PeopleStorage:
-    """Read/write helpers for ``~/.agents/people/*.md`` profiles."""
+    """Read/write helpers for ``~/.we0claw/people/*.md`` profiles."""
 
     ROOT = Path(Constants.PathConstants.AlmaPeoplePath)
     _AVATAR_SUFFIXES = ("avatar.jpg", "avatar.telegram.jpg", "avatar.discord.jpg", "avatar.feishu.jpg")

@@ -48,6 +48,9 @@ class TeammateManager:
             agent_name: str = "team-lead",
             color: Optional[str] = None,
     ) -> TeamLeadInfo:
+        existing = self._by_name.get((team_name, agent_name))
+        if existing is not None and existing.session_id != session_id:
+            raise ValueError(f"Team lead '{agent_name}' already registered in team '{team_name}'")
         info = TeamLeadInfo(
             session_id=session_id,
             team_name=team_name,
@@ -73,6 +76,15 @@ class TeammateManager:
             color: Optional[str] = None,
             plan_mode_required: bool = False,
     ) -> TeammateInfo:
+        existing = self._by_name.get((team_name, agent_name))
+        if existing is not None and existing.session_id != session_id:
+            raise ValueError(f"Teammate '{agent_name}' already registered in team '{team_name}'")
+        existing_session = self._by_session.get(session_id)
+        if existing_session is not None and (
+                existing_session.team_name != team_name or existing_session.agent_name != agent_name
+        ):
+            raise ValueError(f"Session '{session_id}' is already registered to a different team member")
+
         lead = self._leads.get(team_name)
         lead_session_id = lead.session_id if lead else ""
 

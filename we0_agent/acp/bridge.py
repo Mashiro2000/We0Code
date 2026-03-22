@@ -27,6 +27,7 @@ from we0_agent.core.session.message import (
     ToolStateCompleted,
     ToolStateError,
 )
+from we0_agent.core.session.message_access import ToolStateReader
 from .config_options import ACPConfigState, PermissionMode
 from .helpers import (
     iso_from_millis,
@@ -261,7 +262,7 @@ class ACPStreamBridge:
         await self._maybe_emit_mode_transition(part.tool, status)
 
     async def _emit_todo_plan_update(self, part: ToolPart) -> None:
-        input_entries = build_todo_plan_entries_from_tool_input(getattr(part.state, "input", None))
+        input_entries = build_todo_plan_entries_from_tool_input(ToolStateReader.input_dict(part.state))
         if input_entries is not None:
             await self._emit_plan_entries(input_entries)
 

@@ -1,20 +1,19 @@
 from pathlib import Path
 from typing import List
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional
 
 import aiofiles
-import strictyaml
 from loguru import logger
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.skill_card import SkillCard
-from we0_agent.common.exceptions.skill_exception import ParseException
-from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.core.project.instance import Instance
+from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 
 
 class SkillScanner:
     def __init__(self):
         self.skills: List[SkillCard] = []
-        self._mtime_cache: Dict[str, float] = {}  # {skill_md_path: mtime}
 
     @staticmethod
     def normalize_skill_query(skill_name: str) -> str:
@@ -48,43 +47,6 @@ class SkillScanner:
             logger.warning(f"⚠️ Error finding skill: {type(e).__name__}: {e}")
             return None
 
-    @staticmethod
-    def parse_frontmatter(content: str) -> Tuple[Dict[str, Any], str]:
-        """Parse YAML frontmatter from SKILL.md content.
-
-        Args:
-            content: Raw content of SKILL.md file
-
-        Returns:
-            Tuple of (metadata dict, markdown body)
-
-        Raises:
-            ParseException: If frontmatter is missing or invalid
-        """
-        if not content.startswith("---"):
-            raise ParseException("SKILL.md must start with YAML frontmatter (---)")
-
-        parts = content.split("---", 2)
-        if len(parts) < 3:
-            raise ParseException("SKILL.md frontmatter not properly closed with ---")
-
-        frontmatter_str = parts[1]
-        body = parts[2].strip()
-
-        try:
-            parsed = strictyaml.load(frontmatter_str)
-            metadata = parsed.data
-        except strictyaml.YAMLError as e:
-            raise ParseException(f"Invalid YAML in frontmatter: {e}")
-
-        if not isinstance(metadata, dict):
-            raise ParseException("SKILL.md frontmatter must be a YAML mapping")
-
-        if "metadata" in metadata and isinstance(metadata["metadata"], dict):
-            metadata["metadata"] = {str(k): str(v) for k, v in metadata["metadata"].items()}
-
-        return metadata, body
-
     def to_system_reminder(self) -> Optional[str]:
         """Generate a system-reminder string for skill descriptions injection.
 
@@ -107,16 +69,16 @@ class SkillScanner:
 
     @staticmethod
     def skill_dirs() -> List[Path]:
-        dirs: List[Path] = []
+        try:
+            cwd = Instance.worktree()
+        except LookupError:
+            cwd = None
 
-        # 全局 skills 目录
-        global_path = SettingsStore.current().skills_path
-        if global_path:
-            global_dir = Path(global_path)
-            if global_dir.exists():
-                dirs.append(global_dir)
-
-        return dirs
+        return [
+            path
+            for path in Constants.PathConstants.layered_extension_paths("skills", cwd=cwd)
+            if path.exists()
+        ]
 
     async def _scan_dir(self, skills_path: Path) -> List[SkillCard]:
         """扫描单个 skills 目录"""
@@ -134,7 +96,10 @@ class SkillScanner:
                     try:
                         async with aiofiles.open(skill_md_path, 'r', encoding='utf-8') as f:
                             content = await f.read()
-                        metadata, _ = self.parse_frontmatter(content)
+                        document = MarkdownFrontmatterParser.parse(content, require_frontmatter=True)
+                        metadata = dict(document.metadata)
+                        if "metadata" in metadata and isinstance(metadata["metadata"], dict):
+                            metadata["metadata"] = {str(k): str(v) for k, v in metadata["metadata"].items()}
                         name = metadata.get("name")
                         description = metadata.get("description")
                         if not isinstance(name, str) or not isinstance(description, str):
@@ -158,7 +123,7 @@ class SkillScanner:
     async def scan(self) -> List[SkillCard]:
         """Scan all skills directories and refresh the skill list.
 
-        Scans both global (~/.agents/skills) and project-level (.claude/skills).
+        Scans both global (~/.we0claw/skills) and project-level (<project>/.we0claw/skills).
         Project-level skills override global ones with the same name.
         """
         new_skills: List[SkillCard] = []

@@ -12,8 +12,8 @@ from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.project.instance import Instance
-from we0_agent.core.skills.skills_scanner import SkillScanner
 from we0_agent.core.utils.lock import Lock
+from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 
 
 class UserProfileDocument(BaseModel):
@@ -94,16 +94,16 @@ class UserProfileDocument(BaseModel):
             return cls(path=path)
 
         try:
-            meta, body = SkillScanner.parse_frontmatter(text)
+            document = MarkdownFrontmatterParser.parse(text, require_frontmatter=True)
         except Exception:
             return cls(path=path, raw=text, body=text)
 
-        frontmatter = cls._normalize_frontmatter(meta)
+        frontmatter = cls._normalize_frontmatter(document.metadata)
         return cls(
             path=path,
             raw=text,
             frontmatter=frontmatter,
-            body=body.strip(),
+            body=document.body.strip(),
         )
 
     @staticmethod

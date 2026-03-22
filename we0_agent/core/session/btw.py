@@ -14,11 +14,14 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from we0_agent.common.exceptions.exceptions import InferenceAbortedError
 from we0_agent.core.provider.transform import message as transform_message
 from we0_agent.core.session.helper.loop_helper import messages_to_model
-from we0_agent.core.session.llm import EventTextDelta, StreamInput, full_stream
+from we0_agent.core.session.llm import EventError, EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage, UserMessage
 from we0_agent.core.session.session import MessageWithParts
+from we0_agent.core.session.tool_resolver import ToolResolver
+from we0_agent.core.team.message_visibility import TeamMessageVisibility
 
 # ── system-reminder（1:1 对齐二进制内容）─────────────────────────────────────
 
@@ -99,6 +102,18 @@ def _resolve_btw_model(
     return None
 
 
+def _filter_history_for_btw(history: list[MessageWithParts]) -> list[MessageWithParts]:
+    team_message_turn_ids = TeamMessageVisibility.collect_turn_ids(history)
+    if not team_message_turn_ids:
+        return history
+    return [
+        message
+        for message in history
+        if not TeamMessageVisibility.is_team_message_turn(message)
+        and not TeamMessageVisibility.is_team_message_reply(message, team_message_turn_ids)
+    ]
+
+
 # ── 核心函数 ─────────────────────────────────────────────────────────────────
 
 async def ask_btw(
@@ -130,14 +145,18 @@ async def ask_btw(
             session_id,
         )
 
-    resolved_model = _resolve_btw_model(history, stable_history)
+    model_history = _filter_history_for_btw(stable_history) or stable_history
+
+    resolved_model = _resolve_btw_model(model_history, model_history)
+    if resolved_model is None:
+        resolved_model = _resolve_btw_model(history, stable_history)
     if resolved_model is None:
         logger.debug("[btw] no model context in history, skipping session_id={}", session_id)
         return BtwResult(error="No conversation context yet. Try /btw again in a moment.")
     provider_id, model_id = resolved_model
 
     # 构建 cached_history（复用主线程 cache）
-    model_messages = messages_to_model(stable_history, include_tool_references=False)
+    model_messages = messages_to_model(model_history)
 
     cached_history = transform_message(
         model_messages,
@@ -146,12 +165,16 @@ async def ask_btw(
         cache_strategy="last_user_only",
     )
 
-    # 追加 side-question user message
-    prompt_content = f"{_BTW_SYSTEM_REMINDER}\n{question}"
     request_messages = [
         *cached_history,
-        {"role": "user", "content": prompt_content},
+        {"role": "user", "content": f"{_BTW_SYSTEM_REMINDER}\n\n{question}"},
     ]
+    side_request_tools = await ToolResolver.resolve_side_request_tools(
+        session_id=session_id,
+        provider_id=provider_id,
+        model_id=model_id,
+        messages=model_history,
+    )
 
     stream_input = StreamInput(
         provider_id=provider_id,
@@ -161,6 +184,8 @@ async def ask_btw(
         abort=abort,
         max_tokens=2048,
         cache_strategy="off",  # 不新建缓存点
+        tools=side_request_tools,
+        tool_choice="none" if side_request_tools else None,
     )
 
     response_text = ""
@@ -168,13 +193,18 @@ async def ask_btw(
         async for event in full_stream(stream_input):
             if abort.is_set():
                 return BtwResult(error="Cancelled.")
+            if isinstance(event, EventError):
+                raise event.error
             if isinstance(event, EventTextDelta):
                 response_text += event.text
+    except InferenceAbortedError:
+        return BtwResult(error="Cancelled.")
     except Exception as exc:
         logger.debug("[btw] request failed session_id={} error={} {}", session_id, type(exc).__name__, exc)
         return BtwResult(error=_format_btw_error(exc, provider_id=provider_id))
 
     answer = response_text.strip()
     if not answer:
+        logger.debug("[btw] empty text response session_id={} provider={} model={}", session_id, provider_id, model_id)
         return BtwResult(error="The side answer came back empty. Try /btw again.")
     return BtwResult(answer=answer)

@@ -83,7 +83,7 @@ class IMContextBuilder(BaseContextBuilder):
 
         try:
             row = await Session.get(self.session_id)
-            if row and getattr(row, "is_incognito", False):
+            if row and row.is_incognito:
                 return None
         except Exception:
             pass
@@ -233,11 +233,11 @@ class IMContextBuilder(BaseContextBuilder):
         album_count = await SelfieService.count_album()
         if album_count > 0:
             album_status = (
-                f"You have {album_count} saved selfie reference image(s) in ~/.agents/selfies/."
+                f"You have {album_count} saved selfie reference image(s) in ~/.we0claw/selfies/."
             )
         else:
             album_status = (
-                "Your selfie album at ~/.agents/selfies/ is empty right now."
+                "Your selfie album at ~/.we0claw/selfies/ is empty right now."
             )
 
         backend_status = (
@@ -279,7 +279,7 @@ class IMContextBuilder(BaseContextBuilder):
                     "collarbone-forward styling is allowed here if SOUL.md defines it."
                 ),
                 "album_access_policy": (
-                    "This is the one chat where you MAY send photos from ~/.agents/selfies/ if the "
+                    "This is the one chat where you MAY send photos from ~/.we0claw/selfies/ if the "
                     "owner explicitly asks to see your album or references. Outside this chat, do not send album files."
                 ),
             }
@@ -294,7 +294,7 @@ class IMContextBuilder(BaseContextBuilder):
                     "no revealing look, no intimate album-sharing behavior."
                 ),
                 "album_access_policy": (
-                    "NEVER send files from ~/.agents/selfies/ into a group. If someone asks to see your album, "
+                    "NEVER send files from ~/.we0claw/selfies/ into a group. If someone asks to see your album, "
                     "refuse lightly and offer to take a fresh selfie instead."
                 ),
             }
@@ -309,7 +309,7 @@ class IMContextBuilder(BaseContextBuilder):
                 "Do not use owner-only flirty/revealing styling."
             ),
             "album_access_policy": (
-                "Do NOT send files from ~/.agents/selfies/ in this chat. If they want a selfie, take a fresh one. "
+                "Do NOT send files from ~/.we0claw/selfies/ in this chat. If they want a selfie, take a fresh one. "
                 "If they ask to see the album, refuse and keep the album private."
             ),
         }
@@ -565,8 +565,8 @@ class IMContextBuilder(BaseContextBuilder):
             f"{len(profiles)} people. Use CLI to look up profiles on demand:\n"
             "- `alma people list` — list all known people\n"
             "- `alma people show <name>` — read someone's full profile\n"
-            "- each person may also have avatar files like `~/.agents/people/<name>.avatar.jpg`\n"
-            "- `ls ~/.agents/people/` — browse profile files\n"
+            "- each person may also have avatar files like `~/.we0claw/people/<name>.avatar.jpg`\n"
+            "- `ls ~/.we0claw/people/` — browse profile files\n"
             "When someone talks to you, check their profile if you need context about them."
             f"{sender_profile}"
         )

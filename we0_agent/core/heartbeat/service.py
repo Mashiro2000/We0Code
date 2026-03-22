@@ -37,7 +37,7 @@ _HEARTBEAT_OK = "HEARTBEAT_OK"
 
 # Default base prompt (Alma L22970)
 _DEFAULT_BASE_PROMPT = (
-    'Read HEARTBEAT.md if it exists (at ~/.agents/HEARTBEAT.md). '
+    'Read HEARTBEAT.md if it exists (at ~/.we0claw/HEARTBEAT.md). '
     'Follow it strictly. Do not infer or repeat old tasks from prior chats.\n\n'
     'IMPORTANT: Reply HEARTBEAT_OK if nothing needs the user\'s personal attention — '
     'this includes cases where you handled things yourself (e.g., replied to group chats). '
