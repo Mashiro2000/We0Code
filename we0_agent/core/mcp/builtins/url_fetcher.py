@@ -98,9 +98,9 @@ async def web_fetch(url: str, prompt: str, ctx: ToolContext) -> ToolResult:
     if not prompt or not prompt.strip():
         raise ToolError("Prompt cannot be empty")
 
-    api_key = SettingsStore.current().web.jina_api_key
+    api_key = SettingsStore.current().services.jina.api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in ~/.we0claw/config.json")
+        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json services.jina.apiKey")
 
     try:
         # 1. Jina Reader 抓取网页 → markdown

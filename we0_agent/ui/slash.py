@@ -14,11 +14,12 @@ from rich.panel import Panel
 from rich.text import Text
 from sqlmodel import col
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import SessionInfo
-from we0_agent.core.commands import SlashCommandParser
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
-from we0_agent.core.session.message import FileDiff, MessageModel, TextPart, UserMessage
+from we0_agent.core.session.message import FileDiff, TextPart, UserMessage
 from we0_agent.core.session.revert import SessionRevert, compute_diff
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.ui.console import console
@@ -110,16 +111,45 @@ class ShellExit(Exception):
     pass
 
 
+def _looks_like_path_input(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped.startswith("/"):
+        return False
+
+    token = stripped.split(None, 1)[0]
+    if len(token) <= 1:
+        return False
+
+    # Absolute paths like /Users/foo, /tmp/file, /.env should not be treated
+    # as slash commands.
+    if "/" in token[1:] or token.startswith("/.") or "." in token[1:]:
+        return True
+
+    try:
+        return Path(token).exists()
+    except OSError:
+        return False
+
+
 def parse_slash_command_call(
         text: str,
         *,
         known_command_names: Iterable[str] | None = None,
 ) -> tuple[str, str] | None:
     """Return (name, args) if text is a slash command, else None."""
-    invocation = SlashCommandParser.parse(text, known_command_names=known_command_names)
-    if invocation is None:
+    stripped = text.strip()
+    if not stripped.startswith("/"):
         return None
-    return invocation.name, invocation.arguments
+    if _looks_like_path_input(stripped):
+        return None
+    rest = stripped[1:]
+    parts = rest.split(None, 1)
+    if not parts:
+        return None
+    name = parts[0]
+    if known_command_names is not None and name not in set(known_command_names):
+        return None
+    return name, parts[1] if len(parts) > 1 else ""
 
 
 @dataclass(frozen=True)
@@ -563,7 +593,7 @@ def _message_text_preview(message: Any) -> str:
 def _is_rewindable_user_message(message: MessageWithParts) -> bool:
     if not isinstance(message.info, UserMessage):
         return False
-    return any(isinstance(part, TextPart) and not bool(part.synthetic) for part in message.parts)
+    return any(not bool(getattr(part, "synthetic", False)) for part in message.parts)
 
 
 def _messages_from_boundary(
@@ -600,7 +630,7 @@ def _build_rewind_choices(
             message_id=msg.info.id,
             preview=_message_text_preview(msg),
             input_text=_message_input_text(msg),
-            created_at_ms=int(msg.info.time.created or 0),
+            created_at_ms=int(getattr(msg.info.time, "created", 0) or 0),
         )
         for msg in messages
         if _is_rewindable_user_message(msg)
@@ -987,62 +1017,23 @@ def exit(app: "Shell", args: str) -> None:  # noqa: A001
 def help(app: "Shell", args: str) -> None:  # noqa: A001
     """Show help information"""
     from rich.console import Group, RenderableType
-    from rich.table import Table
     from rich.text import Text
 
-    available = getattr(app, "available_slash_commands", None)
-    cmds: list[SlashCommand]
-    if isinstance(available, dict):
-        cmds = sorted(
-            [cmd for cmd in available.values() if isinstance(cmd, SlashCommand)],
-            key=lambda item: item.name,
-        )
-    else:
-        cmds = registry.list_commands()
-
-    shortcuts = [
-        ("Ctrl-G", "Switch agent/shell"),
-        ("Shift-Tab", "Cycle mode"),
-        ("Tab", "Complete slash/file"),
-        ("Ctrl-X", "@file line selector"),
-        ("Ctrl-C", "Clear input"),
-        ("Ctrl-D", "Exit"),
-    ]
-
-    shortcut_table = Table.grid(expand=True, padding=(0, 2))
-    shortcut_table.add_column(style="bold yellow", no_wrap=True, ratio=1)
-    shortcut_table.add_column(style="grey62", ratio=3)
-    for key, desc in shortcuts:
-        shortcut_table.add_row(key, desc)
-
-    command_table = Table.grid(expand=True, padding=(0, 2))
-    command_table.add_column(style="bold cyan", no_wrap=True, ratio=1)
-    command_table.add_column(style="grey62", ratio=3)
-    for cmd in cmds:
-        command_table.add_row(cmd.slash_name(), cmd.description)
-
     lines: list[RenderableType] = [
-        Text.from_markup("[bold white]Quick Help[/bold white]"),
-        Text.from_markup("[grey50]Type [bold]/[/bold] to browse commands. Use [bold]Tab[/bold] to complete.[/grey50]"),
-        Text(""),
-        Text.from_markup("[bold]Keys[/bold]"),
-        shortcut_table,
+        Text.from_markup("[bold]Keyboard shortcuts:[/bold]"),
     ]
-    if cmds:
-        lines.extend([
-            Text(""),
-            Text.from_markup("[bold]Commands[/bold]"),
-            command_table,
-        ])
+    for key, desc in _KEYBOARD_SHORTCUTS:
+        lines.append(Text.from_markup(f"  [yellow]{key}[/yellow]: [grey50]{desc}[/grey50]"))
 
-    console.print(
-        Panel(
-            Group(*lines),
-            title="[bold cyan]/help[/bold cyan]",
-            border_style="cyan",
-            padding=(0, 1),
-        )
-    )
+    cmds = registry.list_commands()
+    if cmds:
+        lines.append(Text(""))
+        lines.append(Text.from_markup("[bold]Slash commands:[/bold]"))
+        for cmd in cmds:
+            lines.append(Text.from_markup(f"  [blue]{cmd.slash_name()}[/blue]: [grey50]{cmd.description}[/grey50]"))
+
+    with console.pager(styles=True):
+        console.print(Group(*lines))
 
 
 @registry.command
@@ -1068,8 +1059,6 @@ async def model(app: "Shell", args: str) -> None:
     if args.strip():
         console.print("[grey50]/model does not take args; opening selector...[/grey50]")
 
-    session_id, _ = await app._ensure_session()
-
     try:
         mgr = _reload_model_card_manager()
     except Exception as e:
@@ -1081,11 +1070,10 @@ async def model(app: "Shell", args: str) -> None:
         console.print("[yellow]No enabled models available in ~/.we0claw/config.json[/yellow]")
         return
 
-    current_model = await Session.get_last_model(session_id)
     selected = await _pick_model(
         choices=choices,
-        current_provider=current_model.provider_id,
-        current_model=current_model.model_id,
+        current_provider=mgr.default_provider,
+        current_model=mgr.default_model,
     )
     if selected is None:
         console.print("[grey50]Model switch canceled[/grey50]")
@@ -1097,13 +1085,9 @@ async def model(app: "Shell", args: str) -> None:
     except Exception:
         pass
     try:
-        await Session.set_model(
-            session_id,
-            MessageModel(provider_id=selected.provider_id, model_id=selected.model_id),
-        )
-        await app._sync_session_runtime_preferences(session_id)
+        SettingsStore.set_default_chat_model_selection(selected.provider_id, selected.model_id)
     except Exception as e:
-        console.print(f"[yellow]Failed to persist the project model setting: {e}[/yellow]")
+        console.print(f"[yellow]Switched in-memory, but failed to persist config: {e}[/yellow]")
     console.print(
         f"[green]Switched model to[/green] [bold]{selected.provider_id}/{selected.model_id}[/bold]"
     )
@@ -1156,7 +1140,7 @@ async def compact(app: "Shell", args: str) -> None:
 @registry.command
 @shell_mode_registry.command
 async def init(app: "Shell", args: str) -> None:
-    """Initialize the project and generate AGENTS.md instructions"""
+    """Initialize the project and generate AGENT.md instructions"""
     extra = args.strip()
     prompt = _INIT_PROJECT_PROMPT
     if extra:
@@ -1186,6 +1170,7 @@ async def init(app: "Shell", args: str) -> None:
         ),
         interactive_keyboard=True,
     )
+
 
 @registry.command
 @shell_mode_registry.command

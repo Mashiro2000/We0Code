@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.ui.tool_labels import format_grep_label
 
@@ -56,12 +57,14 @@ async def grep(
     if search_path_obj.is_file():
         raise ToolError(f"Path is a file, not a directory: {search_path_obj}")
 
-    await ctx.tool_ask(
-        permission=Constants.PermissionNames.GREP,
-        patterns=[pattern],
-        always=["*"],
-        metadata={"pattern": pattern, "path": path, "include": include},
-    )
+    if not PermissionPatternResolver.is_project_path(search_path_obj):
+        permission_pattern = PermissionPatternResolver.directory_tree(search_path_obj)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.GREP,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+            metadata={"pattern": pattern, "path": path, "include": include},
+        )
     display_path = Instance.display_path(search_path_obj.as_posix()) if path else None
     await ctx.tool_metadata(
         title=format_grep_label(pattern, path=display_path, include=include)

@@ -6,8 +6,11 @@ from fastmcp import FastMCP
 from fastmcp.server.context import Context
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
-from we0_agent.common.domain.entities.permission import PermissionName, PermissionToolRef
+from we0_agent.common.domain.entities.permission import PermissionName, PermissionToolRef, Ruleset
+from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.core.agent.agent import Agent
 from we0_agent.core.permission.permission import PermissionNext
+from we0_agent.core.session.session import Session
 
 
 @lru_cache(maxsize=1)
@@ -117,6 +120,7 @@ class ToolContext(Context):
                 call_id=self._tool_call_id,
             )
 
+        ruleset = await self._permission_rules()
         feedback = await PermissionNext.ask(
             session_id=self._tool_session_id,
             permission=permission,
@@ -125,7 +129,31 @@ class ToolContext(Context):
             metadata=metadata or {},
             message=message,
             tool=tool_ref,
+            ruleset=ruleset,
         )
         if feedback and feedback.strip():
             self._tool_permission_feedbacks.append(feedback.strip())
         return feedback
+
+    async def _permission_rules(self) -> Ruleset:
+        project_rules: Ruleset = SettingsStore.current().permission_rules
+        runtime_rules: Ruleset = []
+
+        try:
+            row = await Session.get(self._tool_session_id)
+        except Exception:
+            row = None
+        if row is not None:
+            project_rules = SettingsStore.current_for_directory(row.directory).permission_rules
+
+        runtime_rules = Session.runtime_permission_rules(self._tool_session_id) or []
+
+        agent_rules: Ruleset = []
+        try:
+            agent_info = await Agent.get(self._tool_agent)
+        except Exception:
+            agent_info = None
+        if agent_info is not None and agent_info.permission:
+            agent_rules = agent_info.permission
+
+        return PermissionNext.merge(project_rules, agent_rules, runtime_rules)

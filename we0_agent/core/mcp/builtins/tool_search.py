@@ -101,7 +101,7 @@ async def tool_search(
         metadata={"query": query},
     )
     await ctx.tool_metadata(
-        title="ToolSearch" if ctx.tool_source == ChannelSource.ACP else f"Tool search: {query}"
+        title=query
     )
 
     deferred = await get_deferred_tools(ctx)

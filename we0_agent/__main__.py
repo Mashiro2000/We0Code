@@ -34,7 +34,7 @@ try:
 except ImportError:
     pass
 
-from we0_agent.core.log import LOG_FILE  # noqa: F401 — 触发 loguru 初始化，供外部导入
+from we0_agent.core.log import current_log_file
 
 import click
 
@@ -63,7 +63,7 @@ from we0_agent.core.storage.people_storage import PeopleStorage
 from we0_agent.core.storage.soul_storage import SoulStorage
 from we0_agent.core.storage.travel_storage import TravelStorage
 from we0_agent.core.storage.user_profile_storage import UserProfileStorage
-from we0_agent.ui.shell_app import main
+from we0_agent.ui.shell_app import main as legacy_shell_main
 
 P = ParamSpec("P")
 _SENDER_NAME_RE = re.compile(r"^Sender Name:\s*(.+)$", re.MULTILINE)
@@ -403,7 +403,7 @@ def cli(ctx: click.Context, resume: str | None) -> None:
         from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
 
         redirect_stderr_to_logger()
-        asyncio.run(main(resume))
+        asyncio.run(legacy_shell_main(resume))
 
 
 @cli.group()
@@ -1647,7 +1647,7 @@ def acp_serve() -> None:
     from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
 
     redirect_stderr_to_logger()
-    logger.info("ACP stdio server starting; log_file={}", LOG_FILE)
+    logger.info("ACP stdio server starting; log_file={}", current_log_file())
     asyncio.run(run_server())
 
 
@@ -1671,7 +1671,7 @@ def im_telegram() -> None:
     """Run Telegram IM adapter with static config."""
     from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
 
-    click.echo(f"Main log: {LOG_FILE}")
+    click.echo(f"Main log: {current_log_file()}")
     redirect_stderr_to_logger()
     asyncio.run(run_telegram_service())
 

@@ -13,6 +13,8 @@ from loguru import logger
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.todos import TodoInfo
 from we0_agent.common.exceptions.exceptions import NotFoundError
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
+from we0_agent.core.path_resolver.path_resolver import PathResolver
 from we0_agent.core.utils.lock import Lock
 
 
@@ -21,20 +23,36 @@ class TodoStorageState:
 
     _instance: Optional[Self] = None
     _base_dir: Optional[Path] = None
+    _default_base_dir: Optional[Path] = None
+
+    @staticmethod
+    def _configured_base_dir() -> Path:
+        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
+
+    @classmethod
+    async def _todo_path(cls, session_id: str) -> Path:
+        return PathResolver.scoped_path(
+            await cls.get_base_dir(),
+            session_id,
+            item_id="todos",
+            suffix="json",
+        )
 
     @classmethod
     async def get_base_dir(cls) -> Path:
         """Get the storage directory (lazy initialization)"""
-        if cls._base_dir is None:
-            cls._base_dir = Path(Constants.PathConstants.TodoStoragePath)
-            cls._base_dir.mkdir(parents=True, exist_ok=True)
+        resolved = PathResolver.resolve_contextual_base_dir(
+            configured_base_dir_factory=cls._configured_base_dir,
+            current_base_dir=cls._base_dir,
+            default_base_dir=cls._default_base_dir,
+        )
+        cls._base_dir = resolved.base_dir
+        cls._default_base_dir = resolved.default_base_dir
         return cls._base_dir
 
     @classmethod
     async def remove(cls, session_id: str) -> None:
-
-        storage_dir = await cls.get_base_dir()
-        target = storage_dir.joinpath(session_id).with_suffix('.json')
+        target = await cls._todo_path(session_id)
         try:
             os.unlink(target)
         except FileNotFoundError as e:
@@ -54,8 +72,7 @@ class TodoStorageState:
         Returns:
             List of TodoInfo, or empty list if not found
         """
-        storage_dir = await cls.get_base_dir()
-        target = storage_dir.joinpath(session_id).with_suffix('.json')
+        target = await cls._todo_path(session_id)
         try:
             async with await Lock.read(target.as_posix()):
                 async with aiofiles.open(target, 'r', encoding='utf-8') as f:
@@ -79,8 +96,7 @@ class TodoStorageState:
             session_id: Session identifier
             todos: List of TodoInfo to persist
         """
-        storage_dir = await cls.get_base_dir()
-        target = storage_dir.joinpath(session_id).with_suffix('.json')
+        target = await cls._todo_path(session_id)
         try:
             # Ensure parent directory exists
             target.parent.mkdir(parents=True, exist_ok=True)

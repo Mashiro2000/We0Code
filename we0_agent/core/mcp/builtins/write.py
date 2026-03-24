@@ -14,6 +14,7 @@ from we0_agent.core.lsp.lsp import Lsp
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
 from we0_agent.core.mcp.builtins.utils.user_profile_guard import ensure_user_profile_write_allowed
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.filesystem import Filesystem
 
@@ -68,17 +69,19 @@ async def write(filepath: str, content: str, ctx: ToolContext):
 
     # 权限检查 - 项目外文件用绝对路径
     display = Instance.display_path(file_path_obj.as_posix())
-    await ctx.tool_ask(
-        permission=Constants.PermissionNames.WRITE,
-        patterns=[display],
-        always=["*"],
-        metadata={
-            "filepath": file_path_obj.as_posix(),
-            "diff": diff_text,
-            "old_text": old_content or None,
-            "new_text": content,
-        },
-    )
+    if not PermissionPatternResolver.is_project_path(file_path_obj):
+        permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.WRITE,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+            metadata={
+                "filepath": file_path_obj.as_posix(),
+                "diff": diff_text,
+                "old_text": old_content or None,
+                "new_text": content,
+            },
+        )
     await ctx.tool_metadata(title=display)
 
     final_content = content  # 默认使用原始内容

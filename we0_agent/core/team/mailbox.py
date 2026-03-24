@@ -405,19 +405,11 @@ class TeamMailbox:
         row = await Session.get(session_id)
         if row is None:
             return []
-        info = Session.from_row(row)
-        raw = info.permission
-        if not isinstance(raw, list):
-            return []
-        rules: Ruleset = []
-        for item in raw:
-            if not isinstance(item, dict):
-                continue
-            try:
-                rules.append(PermissionRule.model_validate(item))
-            except Exception:
-                continue
-        return rules
+        rules = Session.display_permission_rules(
+            session_id=session_id,
+            directory=row.directory,
+        )
+        return rules or []
 
     @staticmethod
     def _matches_update_rule(
@@ -555,7 +547,7 @@ class TeamMailbox:
         current_rules = await TeamMailbox._current_permission_rules(session_id)
         next_rules, next_agent, next_mode = TeamMailbox._apply_permission_updates(current_rules, updates)
         if next_rules != current_rules:
-            await Session.set_permission(session_id, next_rules)
+            await Session.set_runtime_permission(session_id, next_rules)
         return next_agent, next_mode
 
     @staticmethod
@@ -648,7 +640,7 @@ class TeamMailbox:
                 )
 
         if next_rules is not None:
-            await Session.set_permission(session_id, next_rules)
+            await Session.set_runtime_permission(session_id, next_rules)
 
     @staticmethod
     async def apply_lead_protocol_effects(team_name: str, messages: list[InboxMessage]) -> None:

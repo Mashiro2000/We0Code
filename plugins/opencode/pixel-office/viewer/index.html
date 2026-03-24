@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>We0 Pixel Office</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <div class="shell">
+    <div class="topbar">
+      <div class="headline">
+        <div class="title">We0 Pixel Office</div>
+        <div class="subtitle" id="subtitle">Waiting for bridge state...</div>
+        <div class="error" id="error" hidden></div>
+      </div>
+      <div class="live-pill"><span class="live-dot"></span><span id="liveLabel">Live bridge</span></div>
+    </div>
+
+    <div class="stats" id="stats"></div>
+
+    <div class="layout">
+      <section class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Room</div>
+          <div class="panel-title" id="roomMeta">No runtimes yet</div>
+        </div>
+        <div class="room" id="room"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <div class="panel-title">Recent Activity</div>
+          <div class="panel-title" id="eventMeta">0 events</div>
+        </div>
+        <div class="feed" id="feed"></div>
+      </section>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

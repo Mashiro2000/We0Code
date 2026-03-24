@@ -1,48 +1,36 @@
-"""
-LSP 配置加载器
-
-负责加载和验证 LSP 服务器配置
-"""
+"""LSP runtime config loader for the ``lspServers`` section in layered settings.json."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
-from typing import Dict, List, Optional, Union, Any, Literal, cast
+from typing import Dict, List, Optional, Any, Literal, cast
 
-import aiofiles
 from pydantic import BaseModel, Field, model_validator
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.core.config.layered_config import LayeredConfigHelper
+from we0_agent.core.lsp.builtin_registry import BuiltinLSPRegistry
 
 
-class DisabledLSPServerConfig(BaseModel):
+class LSPServerConfig(BaseModel):
     """
-    禁用的 LSP 服务器配置
+    LSP 服务器配置
     """
 
-    disabled: Literal[True] = Field(
-        description="Must be true to disable the server"
+    enabled: bool = Field(
+        default=True,
+        description="Whether to enable this server"
     )
 
-
-class EnabledLSPServerConfig(BaseModel):
-    """
-    启用的 LSP 服务器配置
-    """
-
-    command: List[str] = Field(
+    command: Optional[List[str]] = Field(
+        default=None,
         description="Command to start the LSP server (e.g., ['pyright-langserver', '--stdio'])"
     )
 
     extensions: Optional[List[str]] = Field(
         default=None,
         description="File extensions this server handles (e.g., ['.py', '.pyi']). Required for custom servers."
-    )
-
-    disabled: Optional[bool] = Field(
-        default=None,
-        description="Whether to disable this server"
     )
 
     env: Optional[Dict[str, str]] = Field(
@@ -56,16 +44,12 @@ class EnabledLSPServerConfig(BaseModel):
     )
 
 
-# Union 类型：要么是禁用配置，要么是启用配置
-LSPServerConfig = Union[DisabledLSPServerConfig, EnabledLSPServerConfig]
-
-
 class LSPConfig(BaseModel):
     """
     LSP 配置
     """
 
-    lsp: Union[Literal[False], Dict[str, LSPServerConfig], None] = Field(
+    lsp: Literal[False] | Dict[str, LSPServerConfig] | None = Field(
         default=None,
         description="LSP configuration. Can be false to disable all LSPs, or a dictionary of server configs."
     )
@@ -79,29 +63,24 @@ class LSPConfig(BaseModel):
         if self.lsp is None or self.lsp is False:
             return self
 
-        # 内置服务器 ID 列表
-        builtin_server_ids = {"pyright"}
+        builtin_server_ids = BuiltinLSPRegistry.ids()
 
         for server_id, config in self.lsp.items():
-            # 如果是禁用配置，跳过
-            if isinstance(config, DisabledLSPServerConfig):
+            if not config.enabled:
                 continue
 
-            # 如果是启用配置
-            if isinstance(config, EnabledLSPServerConfig):
-                # 如果明确设置了 disabled=true，跳过
-                if config.disabled is True:
-                    continue
+            if server_id in builtin_server_ids and config.command is None:
+                continue
 
-                # 如果是内置服务器，跳过
-                if server_id in builtin_server_ids:
-                    continue
+            if config.command is None:
+                raise ValueError(
+                    f"LSP server '{server_id}' must define 'command' unless it is a builtin server."
+                )
 
-                # 自定义服务器必须有 extensions
-                if not config.extensions:
-                    raise ValueError(
-                        f"For custom LSP server '{server_id}', 'extensions' array is required."
-                    )
+            if server_id not in builtin_server_ids and not config.extensions:
+                raise ValueError(
+                    f"For custom LSP server '{server_id}', 'extensions' array is required."
+                )
 
         return self
 
@@ -123,53 +102,19 @@ class LSPConfig(BaseModel):
         if config is None:
             return False
 
-        if isinstance(config, DisabledLSPServerConfig):
-            return True
+        return not config.enabled
 
-        if isinstance(config, EnabledLSPServerConfig):
-            return config.disabled is True
-
-        return False
-
-    def get_enabled_servers(self) -> Dict[str, EnabledLSPServerConfig]:
+    def get_enabled_servers(self) -> Dict[str, LSPServerConfig]:
         """获取所有启用的服务器配置"""
         if self.lsp is None or self.lsp is False:
             return {}
 
         result = {}
         for server_id, config in self.lsp.items():
-            if isinstance(config, EnabledLSPServerConfig):
-                if config.disabled is not True:
-                    result[server_id] = config
+            if config.enabled:
+                result[server_id] = config
 
         return result
-
-    @classmethod
-    async def from_file(cls, file_path: Path) -> 'LSPConfig':
-        """
-        异步加载配置文件
-
-        Args:
-            file_path: 配置文件路径
-
-        Returns:
-            LSPConfig 实例
-        """
-        if not file_path.exists():
-            # 如果配置文件不存在，返回空配置
-            return cls(lsp=None)
-
-        # 异步读取文件内容
-        async with aiofiles.open(file_path, 'r', encoding='utf-8') as f:
-            content = await f.read()
-
-        content = content.strip()
-        if not content:
-            # 空文件，返回空配置
-            return cls(lsp=None)
-
-        # 使用 Pydantic 的 model_validate_json 进行验证和实例化
-        return cls.model_validate_json(content)
 
     @classmethod
     def from_dict(cls, config: Dict[str, Any]) -> 'LSPConfig':
@@ -184,13 +129,17 @@ class LSPConfig(BaseModel):
         """
         return cls.model_validate(config)
 
+    @classmethod
+    def from_payload(cls, payload: Any) -> 'LSPConfig':
+        return cls.model_validate({"lsp": payload})
+
 
 class LSPRuntimeConfigLoader:
     _CACHE: dict[str, LSPConfig] = {}
 
     @staticmethod
     async def get() -> LSPConfig:
-        paths = LayeredConfigHelper.config_paths()
+        paths = LSPRuntimeConfigLoader._config_paths()
         key = LayeredConfigHelper.cache_key(paths)
         cached = LSPRuntimeConfigLoader._CACHE.get(key)
         if cached is not None:
@@ -200,16 +149,20 @@ class LSPRuntimeConfigLoader:
         for path in paths:
             lsp_section = LSPRuntimeConfigLoader._merge_sections(
                 lsp_section,
-                LayeredConfigHelper.load_named_section(path, "lsp"),
+                LSPRuntimeConfigLoader._load_payload(path),
             )
 
-        config = LSPConfig.from_dict({"lsp": lsp_section})
+        config = LSPConfig.from_payload(lsp_section)
         LSPRuntimeConfigLoader._CACHE[key] = config
         return config
 
     @staticmethod
     def clear_cache() -> None:
         LSPRuntimeConfigLoader._CACHE.clear()
+
+    @staticmethod
+    def _config_paths() -> tuple[Path, ...]:
+        return LayeredConfigHelper.settings_paths()
 
     @staticmethod
     def _merge_sections(base: Any, override: Any) -> Any:
@@ -243,12 +196,16 @@ class LSPRuntimeConfigLoader:
 
     @staticmethod
     def _is_disabled_marker(value: Mapping[str, object]) -> bool:
-        return set(value.keys()) == {"disabled"} and value.get("disabled") is True
+        return set(value.keys()) == {"enabled"} and value.get("enabled") is False
+
+    @staticmethod
+    def _load_payload(path: Path) -> Any:
+        return LayeredConfigHelper.load_named_section(path, Constants.PathConstants.LSPServersSectionName)
 
 
 async def get_lsp_config_loader() -> LSPConfig:
     """
-    从 layered config.json 加载 LSP 配置
+    从 layered settings.json 的 lspServers section 加载 LSP 配置。
     """
     return await LSPRuntimeConfigLoader.get()
 

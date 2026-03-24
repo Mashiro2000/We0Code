@@ -19,8 +19,8 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.core.utils.lock import Lock
 from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 
-_EMOTIONS_DIR = Path(Constants.PathConstants.AlmaEmotionsPath)
-_CONFIG_DIR = Path(Constants.PathConstants.AlmaConfigPath)
+_EMOTIONS_DIR: Path | None = None
+_CONFIG_DIR: Path | None = None
 _DEFAULT_BASE_DESCRIPTION = "default personality — curious, slightly sassy, warm"
 _BASE_DECAY_MS = 21_600_000
 _CONTEXT_DECAY_MS = 7_200_000
@@ -126,15 +126,15 @@ class EmotionStorage:
 
     @staticmethod
     def _base_path() -> Path:
-        return _EMOTIONS_DIR / "base.md"
+        return _emotions_dir() / "base.md"
 
     @staticmethod
     def _context_path(context_key: str) -> Path:
-        return _EMOTIONS_DIR / "context" / f"{context_key}.md"
+        return _emotions_dir() / "context" / f"{context_key}.md"
 
     @staticmethod
     def _fatigue_path() -> Path:
-        return _CONFIG_DIR / "fatigue.json"
+        return _config_dir() / "fatigue.json"
 
     @classmethod
     async def _read_emotion_markdown(
@@ -225,3 +225,15 @@ class EmotionStorage:
         progress = elapsed_ms / ttl_ms
         decayed_valence = round(data.valence + (6 - data.valence) * progress)
         return data.model_copy(update={"valence": decayed_valence})
+
+
+def _emotions_dir() -> Path:
+    if _EMOTIONS_DIR is not None:
+        return _EMOTIONS_DIR
+    return Path(Constants.PathConstants.AlmaEmotionsPath)
+
+
+def _config_dir() -> Path:
+    if _CONFIG_DIR is not None:
+        return _CONFIG_DIR
+    return Path(Constants.PathConstants.AlmaConfigPath)

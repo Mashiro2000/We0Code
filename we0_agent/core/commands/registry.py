@@ -400,6 +400,12 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         description="Show background tasks.",
     ),
     CommandRegistry.builtin(
+        name="mcp",
+        surfaces=("tui",),
+        description="Manage MCP servers.",
+        hint="[enable|disable [server-name]]",
+    ),
+    CommandRegistry.builtin(
         name="thinking",
         surfaces=("acp",),
         description="Show or switch thinking mode.",

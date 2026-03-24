@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 from textwrap import dedent
 from typing import Optional
@@ -18,6 +17,7 @@ from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_
 from we0_agent.core.mcp.builtins.utils.replacers import replace
 from we0_agent.core.mcp.builtins.utils.user_profile_guard import ensure_user_profile_write_allowed
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.filesystem import Filesystem
 
@@ -89,18 +89,19 @@ async def edit(
         # 生成 diff
         diff = generate_diff(content_old, content_new, file_path_obj)
 
-        rel_path = os.path.relpath(file_path_obj.as_posix(), Instance.worktree())
-        await ctx.tool_ask(
-            permission=Constants.PermissionNames.EDIT,
-            patterns=[rel_path],
-            always=["*"],
-            metadata={
-                "filepath": file_path_obj.as_posix(),
-                "diff": diff,
-                "old_text": None,
-                "new_text": content_new,
-            },
-        )
+        if not PermissionPatternResolver.is_project_path(file_path_obj):
+            permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
+            await ctx.tool_ask(
+                permission=Constants.PermissionNames.EDIT,
+                patterns=[permission_pattern],
+                always=[permission_pattern],
+                metadata={
+                    "filepath": file_path_obj.as_posix(),
+                    "diff": diff,
+                    "old_text": None,
+                    "new_text": content_new,
+                },
+            )
 
         # 写入文件
         async with aiofiles.open(file_path_obj, "w", encoding="utf-8") as f:
@@ -157,18 +158,19 @@ async def edit(
         # 生成 diff
         diff = generate_diff(content_old, content_new, file_path_obj)
 
-        rel_path = os.path.relpath(file_path_obj.as_posix(), Instance.worktree())
-        await ctx.tool_ask(
-            permission=Constants.PermissionNames.EDIT,
-            patterns=[rel_path],
-            always=["*"],
-            metadata={
-                "filepath": file_path_obj.as_posix(),
-                "diff": diff,
-                "old_text": content_old,
-                "new_text": content_new,
-            },
-        )
+        if not PermissionPatternResolver.is_project_path(file_path_obj):
+            permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
+            await ctx.tool_ask(
+                permission=Constants.PermissionNames.EDIT,
+                patterns=[permission_pattern],
+                always=[permission_pattern],
+                metadata={
+                    "filepath": file_path_obj.as_posix(),
+                    "diff": diff,
+                    "old_text": content_old,
+                    "new_text": content_new,
+                },
+            )
 
         # 写入文件
         async with aiofiles.open(file_path_obj, "w", encoding="utf-8") as f:

@@ -7,6 +7,7 @@ from typing import Dict, List
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.im.models import IMConversationBinding
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 
 _STORE_LOCK = asyncio.Lock()
 
@@ -20,11 +21,11 @@ class IMBindingStore:
 
     @classmethod
     def _base_dir(cls) -> Path:
-        return Path(Constants.PathConstants.StoragePath) / "im"
+        return ProjectPathResolver.im_dir(Constants.PathConstants.We0clawDir)
 
     @classmethod
     def _path(cls) -> Path:
-        return cls._base_dir() / "bindings.json"
+        return ProjectPathResolver.im_bindings_path(Constants.PathConstants.We0clawDir)
 
     @classmethod
     def _read_sync(cls) -> Dict[str, dict]:

@@ -18,6 +18,7 @@ from we0_agent.core.lsp.client import path_to_uri
 from we0_agent.core.lsp.lsp import Lsp
 from we0_agent.core.mcp.builtins.utils.result_format import build_lsp_result
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 
 mcp = FastMCP()
@@ -225,12 +226,6 @@ async def lsp(
             Field(description="Required for workspaceSymbol."),
         ] = None,
 ):
-    await ctx.tool_ask(
-        permission=Constants.PermissionNames.LSP,
-        patterns=["*"],
-        always=["*"],
-    )
-
     path_obj: Path | None = None
     file_path: str | None = None
     display: str | None = None
@@ -244,6 +239,14 @@ async def lsp(
             path_obj = (Path(Instance.directory()) / path).resolve()
         file_path = path_obj.as_posix()
         display = Instance.display_path(file_path)
+
+    if file_path is not None and not PermissionPatternResolver.is_project_path(file_path):
+        permission_pattern = PermissionPatternResolver.file_path(file_path)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.LSP,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+        )
 
     if operation in POSITION_OPERATIONS:
         if path_obj is None or file_path is None or display is None:
@@ -356,6 +359,7 @@ async def lsp(
 
 @mcp.tool(name=Constants.ToolNames.LSP_DIAGNOSTICS, description="do not use")
 async def lsp_diagnostics(
+        ctx: ToolContext,
         path: str = Field(..., description="The path to the file to get diagnostics.")
 ):
     if Path(path).is_absolute():
@@ -365,6 +369,13 @@ async def lsp_diagnostics(
 
     file_path = path_obj.as_posix()
     display = Instance.display_path(file_path)
+    if not PermissionPatternResolver.is_project_path(file_path):
+        permission_pattern = PermissionPatternResolver.file_path(file_path)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.LSP,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+        )
     if not path_obj.exists():
         raise ToolError(f"File not found: {file_path}")
 
@@ -398,6 +409,7 @@ async def lsp_diagnostics(
 
 @mcp.tool(name=Constants.ToolNames.LSP_HOVER, description="do not use")
 async def lsp_hover(
+        ctx: ToolContext,
         path: str = Field(..., description="The path to the file to get hover information."),
         line: int = Field(..., ge=1, description="The line number (1-based. First line is 1)."),
         character: int = Field(..., ge=1,
@@ -410,6 +422,13 @@ async def lsp_hover(
 
     file_path = path_obj.as_posix()
     display = Instance.display_path(file_path)
+    if not PermissionPatternResolver.is_project_path(file_path):
+        permission_pattern = PermissionPatternResolver.file_path(file_path)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.LSP,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+        )
     if not path_obj.exists():
         raise ToolError(f"File not found: {file_path}")
 

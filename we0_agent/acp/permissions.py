@@ -14,7 +14,11 @@ from we0_agent.core.permission.permission import PermissionNext
 def build_permission_options() -> list[PermissionOption]:
     return [
         PermissionOption(kind="allow_once", name="Allow once", option_id="once"),
-        PermissionOption(kind="allow_always", name="Always allow", option_id="always"),
+        PermissionOption(
+            kind="allow_always",
+            name="Always allow in this project",
+            option_id="always",
+        ),
         PermissionOption(kind="reject_once", name="Reject", option_id="reject"),
     ]
 

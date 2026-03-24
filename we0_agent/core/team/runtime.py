@@ -239,6 +239,7 @@ class TeamRuntimeRecovery:
     @staticmethod
     async def recover_for_session(session_id: str) -> bool:
         from we0_agent.core.team.teammate_loop import TeammateLoopConfig, TeammateLoopRunner
+        from we0_agent.core.team.mailbox import TeamMailbox
 
         if teammate_manager.get_by_session(session_id) is not None:
             return False
@@ -291,6 +292,12 @@ class TeamRuntimeRecovery:
                 agent_name=member.agent_name,
                 color=member.color,
                 plan_mode_required=member.plan_mode_required,
+            )
+            await Session.set_runtime_permission(
+                member.session_id,
+                TeamMailbox.build_plan_mode_permission_rules()
+                if member.plan_mode_required
+                else TeamMailbox.build_bypass_permission_rules(),
             )
 
             initial_prompt = ""

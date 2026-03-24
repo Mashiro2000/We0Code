@@ -90,7 +90,6 @@ class CronDispatcher(BaseSessionDispatcher[CronPrompt]):
             message_id=msg_id,
             session_id=session_id,
             text=payload.prompt,
-            synthetic=True,
             metadata={
                 "source": "cron",
                 "task_id": payload.task_id,

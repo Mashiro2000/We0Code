@@ -1191,23 +1191,7 @@ async def inject_system_reminders(
                 _insert_persistent_part(anchor, reminder_part)
                 logger.info("[inject] skill reminder persisted to part={}", reminder_part.id)
 
-    # --- (4) Cron 调度通知（内存注入，一次性） ---
-    cron_payloads = cron_dispatcher.drain(session_id)
-    if cron_payloads:
-        for mwp in reversed(msgs):
-            if isinstance(mwp.info, UserMessage):
-                for cp in cron_payloads:
-                    mwp.parts.append(TextPart(
-                        id=ascending_id("part"),
-                        session_id=session_id,
-                        message_id=mwp.info.id,
-                        text=cp.to_system_reminder(),
-                        synthetic=True,
-                    ))
-                break
-        logger.info(f"[inject] {len(cron_payloads)} cron prompt(s)")
-
-    # --- (5) step > 1 的 user message 包装
+    # --- (4) step > 1 的 user message 包装
     if step > 1 and last_finished:
         wrapper_text = "\n".join([
             "<system-reminder>",

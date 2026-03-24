@@ -113,6 +113,10 @@ class TaskPanel:
                 return item
         return items[0]
 
+    def has_active_tasks(self) -> bool:
+        snapshot = self._store.build_snapshot()
+        return snapshot.active_shells > 0 or snapshot.active_agents > 0
+
     async def stop_selected(self) -> None:
         message = await self._actions.stop_item(self.current_item())
         self._notify(message)

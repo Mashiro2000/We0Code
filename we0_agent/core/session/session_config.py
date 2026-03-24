@@ -28,7 +28,7 @@ class SessionConfig(BaseModel):
 
 class SessionProjectRootResolver:
     @staticmethod
-    def resolve(
+    async def resolve(
             directory: str | PathLike[str] | None,
     ) -> str | None:
         if directory is None:
@@ -36,13 +36,8 @@ class SessionProjectRootResolver:
         raw = str(directory).strip()
         if not raw:
             return None
-        return Project.resolve_root_sync(
-            raw,
-            fallback_markers=(
-                Constants.PathConstants.ProjectConfigDirName,
-                ".git",
-            ),
-        )
+        result = await Project.from_directory(raw)
+        return result.sandbox
 
 
 class SessionConfigResolver:
@@ -51,11 +46,11 @@ class SessionConfigResolver:
         return SessionConfigResolver._validated_model_or_none(model) is not None
 
     @staticmethod
-    def resolve(
+    async def resolve(
             directory: str | PathLike[str] | None = None,
             fallback_model: MessageModel | None = None,
     ) -> SessionConfig:
-        project_root = SessionProjectRootResolver.resolve(directory)
+        project_root = await SessionProjectRootResolver.resolve(directory)
         defaults = SessionConfigResolver._defaults_for_project(
             project_root=project_root,
             fallback_model=fallback_model,

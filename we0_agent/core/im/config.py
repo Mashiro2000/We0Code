@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 
 
 class IMChannelConfig(BaseModel):
@@ -38,9 +38,7 @@ class TelegramIMConfig(IMChannelConfig):
     drop_pending_updates: bool = False
     download_attachments: bool = True
     media_dir: str = Field(
-        default_factory=lambda: str(
-            Path(Constants.PathConstants.StoragePath) / "im" / "telegram" / "media"
-        )
+        default_factory=lambda: str(ProjectPathResolver.telegram_media_dir(Constants.PathConstants.We0clawDir))
     )
     polling: TelegramPollingConfig = Field(default_factory=TelegramPollingConfig)
 

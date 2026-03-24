@@ -13,35 +13,11 @@ from lsprotocol.types import Diagnostic, TEXT_DOCUMENT_HOVER, WORKSPACE_SYMBOL, 
 from pydantic import BaseModel, Field, ConfigDict
 
 from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.core.lsp.builtin_registry import BuiltinLSPRegistry
 from we0_agent.core.lsp.client import LSPClient, path_to_uri
-from we0_agent.core.lsp.lsp_config_loader import get_lsp_config_loader, EnabledLSPServerConfig
+from we0_agent.core.lsp.lsp_config_loader import get_lsp_config_loader, LSPServerConfig
 from we0_agent.core.lsp.protocol import LSPServerInfo, Handle
-from we0_agent.core.lsp.server.bash import Bash
-from we0_agent.core.lsp.server.dockerfile import Dockerfile
-from we0_agent.core.lsp.server.eslint import ESLint
-from we0_agent.core.lsp.server.gopls import Gopls
-from we0_agent.core.lsp.server.jdtls import JDTLS
-from we0_agent.core.lsp.server.oxlint import Oxlint
-from we0_agent.core.lsp.server.pyright import Pyright
-from we0_agent.core.lsp.server.ty import Ty
-from we0_agent.core.lsp.server.typescript import Typescript
-from we0_agent.core.lsp.server.vue import Vue
 from we0_agent.core.project.instance import Instance
-
-
-def _builtin_servers() -> Dict[str, LSPServerInfo]:
-    return {
-        "pyright": Pyright,
-        "ty": Ty,
-        "bash": Bash,
-        "dockerfile": Dockerfile,
-        "typescript": Typescript,
-        "vue": Vue,
-        "oxlint": Oxlint,
-        "eslint": ESLint,
-        "gopls": Gopls,
-        "jdtls": JDTLS,
-    }
 
 
 class LSPState(BaseModel):
@@ -58,7 +34,7 @@ class DynamicLSPServer:
     动态创建的自定义 LSP 服务器
     """
 
-    def __init__(self, server_id: str, config: EnabledLSPServerConfig, existing: Optional[LSPServerInfo] = None):
+    def __init__(self, server_id: str, config: LSPServerConfig, existing: Optional[LSPServerInfo] = None):
         self._id = server_id
         self._config = config
         self._existing = existing
@@ -88,6 +64,8 @@ class DynamicLSPServer:
 
     async def spawn(self, root: str) -> Optional[Handle]:
         if not self._config.command:
+            if self._existing is not None:
+                return await self._existing.spawn(root)
             return None
 
         binary = self._config.command[0]
@@ -169,7 +147,7 @@ class Lsp:
     @classmethod
     async def init(cls) -> LSPState:
         config = await get_lsp_config_loader()
-        builtin_servers = _builtin_servers()
+        builtin_servers = BuiltinLSPRegistry.servers()
 
         # 情况1: 配置文件存在 + 禁用 -> 不启动任何服务器
         if config.is_disabled():
@@ -192,8 +170,9 @@ class Lsp:
                     logger.info(f"LSP server {name} is disabled")
                     continue
 
-                if isinstance(item, EnabledLSPServerConfig):
-                    # 创建动态服务器，可能基于内置服务器
+                if existing is not None and item.command is None:
+                    cls.lsp_state.servers[name] = existing
+                else:
                     cls.lsp_state.servers[name] = DynamicLSPServer(name, item, existing)
         else:
             # 情况2/4: 配置文件不存在 或 内容为空 -> 启动所有内置服务器

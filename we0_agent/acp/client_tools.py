@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import shlex
+import sys
 from contextlib import suppress
 from pathlib import Path
 from textwrap import dedent
@@ -16,11 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.file.time import FileTime
+from we0_agent.core.mcp.builtins.bash import get_descendants_of_type, get_parser
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
 from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_error
 from we0_agent.core.mcp.builtins.utils.replacers import replace
 from we0_agent.core.mcp.builtins.utils.shell_result import build_shell_result
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.ui.tool_labels import first_command_line
 
@@ -119,12 +124,77 @@ def _format_read_output(content: str, *, offset: int | None, limit: int | None) 
     return output
 
 
-def _is_within(base: Path, candidate: Path) -> bool:
-    try:
-        candidate.relative_to(base)
-        return True
-    except ValueError:
-        return False
+def _external_path_permission_pattern(path: str | Path) -> str:
+    path_obj = Path(path).resolve()
+    if path_obj.exists() and path_obj.is_dir():
+        return PermissionPatternResolver.directory_tree(path_obj)
+    return PermissionPatternResolver.file_path(path_obj)
+
+
+async def _collect_bash_permission_requirements(
+        *,
+        command: str,
+        cwd: str,
+) -> tuple[set[str], bool]:
+    tree = get_parser().parse(bytes(command, "utf8"))
+    if not tree:
+        raise ToolError("Failed to parse command")
+
+    external_patterns: set[str] = set()
+    if not PermissionPatternResolver.is_project_path(cwd):
+        external_patterns.add(_external_path_permission_pattern(cwd))
+
+    requires_bash_permission = False
+
+    for node in get_descendants_of_type(tree.root_node, "command"):
+        parsed_command: list[str] = []
+        for index in range(node.child_count):
+            child = node.child(index)
+            if child is None:
+                continue
+            if child.type not in {
+                "command_name",
+                "word",
+                "string",
+                "raw_string",
+                "concatenation",
+            }:
+                continue
+            if child.text:
+                parsed_command.append(child.text.decode("utf8"))
+
+        if parsed_command and parsed_command[0] in {"cd", "rm", "cp", "mv", "mkdir", "touch", "chmod", "chown", "cat"}:
+            for arg in parsed_command[1:]:
+                if arg.startswith("-") or (parsed_command[0] == "chmod" and arg.startswith("+")):
+                    continue
+
+                proc = await asyncio.create_subprocess_shell(
+                    f"realpath {shlex.quote(arg)}",
+                    cwd=cwd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, _ = await proc.communicate()
+                resolved = stdout.decode("utf8").strip()
+                if not resolved:
+                    continue
+
+                if sys.platform == "win32" and re.match(r"^/[a-z]/", resolved):
+                    normalized = re.sub(
+                        r"^/([a-z])/",
+                        lambda match: f"{match.group(1).upper()}:\\",
+                        resolved,
+                    ).replace("/", "\\")
+                else:
+                    normalized = resolved
+
+                if not PermissionPatternResolver.is_project_path(normalized):
+                    external_patterns.add(_external_path_permission_pattern(normalized))
+
+        if parsed_command and parsed_command[0] != "cd":
+            requires_bash_permission = True
+
+    return external_patterns, requires_bash_permission
 
 
 async def build_client_tool_mount(
@@ -160,12 +230,13 @@ async def build_client_tool_mount(
             effective_limit = limit if limit is not None else DEFAULT_READ_LIMIT
             resolved_path = _resolve_path(session_cwd, filepath)
             resolved = resolved_path.as_posix()
-
-            await ctx.tool_ask(
-                permission=Constants.PermissionNames.READ,
-                patterns=[resolved],
-                always=["*"],
-            )
+            if not PermissionPatternResolver.is_project_path(resolved):
+                permission_pattern = PermissionPatternResolver.file_path(resolved)
+                await ctx.tool_ask(
+                    permission=Constants.PermissionNames.READ,
+                    patterns=[permission_pattern],
+                    always=[permission_pattern],
+                )
             await ctx.tool_metadata(
                 title=_append_range_title(
                     Instance.display_path(resolved),
@@ -213,16 +284,18 @@ async def build_client_tool_mount(
                 except RuntimeError as exc:
                     raise ToolError(str(exc)) from exc
 
-            await ctx.tool_ask(
-                permission=Constants.PermissionNames.WRITE,
-                patterns=[display],
-                always=["*"],
-                metadata={
-                    "filepath": resolved,
-                    "old_text": None,
-                    "new_text": content,
-                },
-            )
+            if not PermissionPatternResolver.is_project_path(resolved):
+                permission_pattern = PermissionPatternResolver.file_path(resolved)
+                await ctx.tool_ask(
+                    permission=Constants.PermissionNames.WRITE,
+                    patterns=[permission_pattern],
+                    always=[permission_pattern],
+                    metadata={
+                        "filepath": resolved,
+                        "old_text": None,
+                        "new_text": content,
+                    },
+                )
             await ctx.tool_metadata(title=display)
 
             try:
@@ -283,17 +356,19 @@ async def build_client_tool_mount(
                         )
 
                 diff = generate_diff("", new_string, resolved_path)
-                await ctx.tool_ask(
-                    permission=Constants.PermissionNames.EDIT,
-                    patterns=[display],
-                    always=["*"],
-                    metadata={
-                        "filepath": resolved,
-                        "diff": diff,
-                        "old_text": None,
-                        "new_text": new_string,
-                    },
-                )
+                if not PermissionPatternResolver.is_project_path(resolved):
+                    permission_pattern = PermissionPatternResolver.file_path(resolved)
+                    await ctx.tool_ask(
+                        permission=Constants.PermissionNames.EDIT,
+                        patterns=[permission_pattern],
+                        always=[permission_pattern],
+                        metadata={
+                            "filepath": resolved,
+                            "diff": diff,
+                            "old_text": None,
+                            "new_text": new_string,
+                        },
+                    )
                 try:
                     await client.write_text_file(
                         content=new_string,
@@ -335,17 +410,19 @@ async def build_client_tool_mount(
                 raise ToolError(str(exc)) from exc
 
             diff = generate_diff(content_old, content_new, resolved_path)
-            await ctx.tool_ask(
-                permission=Constants.PermissionNames.EDIT,
-                patterns=[display],
-                always=["*"],
-                metadata={
-                    "filepath": resolved,
-                    "diff": diff,
-                    "old_text": content_old,
-                    "new_text": content_new,
-                },
-            )
+            if not PermissionPatternResolver.is_project_path(resolved):
+                permission_pattern = PermissionPatternResolver.file_path(resolved)
+                await ctx.tool_ask(
+                    permission=Constants.PermissionNames.EDIT,
+                    patterns=[permission_pattern],
+                    always=[permission_pattern],
+                    metadata={
+                        "filepath": resolved,
+                        "diff": diff,
+                        "old_text": content_old,
+                        "new_text": content_new,
+                    },
+                )
             try:
                 await client.write_text_file(
                     content=content_new,
@@ -392,21 +469,29 @@ async def build_client_tool_mount(
 
             working_dir_path = _resolve_path(session_cwd, cwd) if cwd else Path(session_cwd).resolve()
             working_dir = working_dir_path.as_posix()
-            root_dir = Path(Instance.directory()).resolve()
-
-            if not _is_within(root_dir, working_dir_path):
-                glob = f"{working_dir.rstrip('/') or working_dir}/*"
+            external_patterns, requires_bash_permission = await _collect_bash_permission_requirements(
+                command=command,
+                cwd=working_dir,
+            )
+            if external_patterns:
                 await ctx.tool_ask(
                     permission=Constants.PermissionNames.EXTERNAL_DIRECTORY,
-                    patterns=[glob],
-                    always=[glob],
+                    patterns=list(external_patterns),
+                    always=list(external_patterns),
                 )
 
-            await ctx.tool_ask(
-                permission=Constants.PermissionNames.BASH,
-                patterns=[command],
-                always=[command],
-            )
+            if requires_bash_permission:
+                await ctx.tool_ask(
+                    permission=Constants.PermissionNames.BASH,
+                    patterns=["*"],
+                    always=["*"],
+                    metadata={
+                        "command": command,
+                        "cwd": working_dir,
+                        "description": description,
+                        "run_in_background": False,
+                    },
+                )
             await ctx.tool_metadata(
                 title=first_command_line(command) or description,
                 metadata={"detail_kind": "shell", "transport": "acp-terminal"},

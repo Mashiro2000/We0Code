@@ -616,6 +616,18 @@ def _tool_content_from_file_part(part: FilePart) -> Any | None:
     ))
 
 
+def content_block_from_file_part(part: FilePart) -> Any | None:
+    item = _tool_content_from_file_part(part)
+    if item is None:
+        return None
+    content = getattr(item, "content", None)
+    if content is not None:
+        return content
+    if isinstance(item, dict):
+        return item.get("content")
+    return None
+
+
 def tool_content_items(
         value: Any,
         *,

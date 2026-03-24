@@ -17,7 +17,6 @@ import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -28,6 +27,7 @@ from sqlmodel import col, select
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.memory.embedding import EmbeddingConfig, generate_embedding
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.memory.schema import (
     METADATA_GET_SQL,
     METADATA_SET_SQL,
@@ -39,7 +39,6 @@ from we0_agent.core.memory.schema import (
     VEC_TABLE_SQL,
     VEC_UPDATE_SQL,
 )
-from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.storage import db as storage_db
 
@@ -93,10 +92,9 @@ def _get_vec_db() -> sqlite3.Connection:
 
 
 def _db_path() -> str:
-    instance_id = Instance.project().id
-    data_dir = Path(Constants.PathConstants.StoragePath)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return (data_dir / f"{instance_id}.db").as_posix()
+    data_path = ProjectPathResolver.current(Constants.PathConstants.We0clawDir).runtime_db_path
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    return data_path.as_posix()
 
 
 async def _vec_exec(sql: str, params: tuple = ()) -> None:

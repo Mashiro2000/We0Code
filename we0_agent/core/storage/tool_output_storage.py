@@ -11,6 +11,8 @@ import aiofiles
 from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
+from we0_agent.core.path_resolver.path_resolver import PathResolver
 from we0_agent.core.utils.lock import Lock
 
 
@@ -19,22 +21,34 @@ class ToolOutputStorageState:
 
     _instance: Optional[Self] = None
     _base_dir: Optional[Path] = None
+    _default_base_dir: Optional[Path] = None
     _cleanup_lock: Optional[asyncio.Lock] = None
     _last_cleanup_at: float = 0.0
     RETENTION_SECONDS = 7 * 24 * 60 * 60
     CLEANUP_INTERVAL_SECONDS = 60 * 60
 
+    @staticmethod
+    def _configured_base_dir() -> Path:
+        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
+
     @classmethod
     async def get_base_dir(cls) -> Path:
-        if cls._base_dir is None:
-            cls._base_dir = Path(Constants.PathConstants.ToolOutputStoragePath)
-            cls._base_dir.mkdir(parents=True, exist_ok=True)
+        resolved = PathResolver.resolve_contextual_base_dir(
+            configured_base_dir_factory=cls._configured_base_dir,
+            current_base_dir=cls._base_dir,
+            default_base_dir=cls._default_base_dir,
+        )
+        cls._base_dir = resolved.base_dir
+        cls._default_base_dir = resolved.default_base_dir
         return cls._base_dir
 
     @classmethod
     async def get_session_dir(cls, session_id: str) -> Path:
-        base_dir = await cls.get_base_dir()
-        session_dir = base_dir.joinpath(session_id)
+        session_dir = PathResolver.scoped_path(
+            await cls.get_base_dir(),
+            session_id,
+            item_id="tool_outputs",
+        )
         session_dir.mkdir(parents=True, exist_ok=True)
         return session_dir
 
@@ -52,11 +66,13 @@ class ToolOutputStorageState:
     @classmethod
     async def get_output_file(cls, session_id: str, tool_id: str) -> Path:
         session_dir = await cls.get_session_dir(session_id)
-        return session_dir.joinpath(f"{cls.normalize_tool_id(tool_id)}.txt")
+        return PathResolver.scoped_path(session_dir, cls.normalize_tool_id(tool_id), suffix="txt")
 
     @classmethod
     async def cleanup_expired(cls, now: Optional[float] = None) -> int:
         base_dir = await cls.get_base_dir()
+        if not base_dir.exists():
+            return 0
         current = now if now is not None else time.time()
         cutoff = current - cls.RETENTION_SECONDS
         removed = 0
@@ -65,7 +81,11 @@ class ToolOutputStorageState:
             if not session_dir.is_dir():
                 continue
 
-            for output_file in list(session_dir.glob("*.txt")):
+            output_dir = session_dir / "tool_outputs"
+            if not output_dir.is_dir():
+                continue
+
+            for output_file in list(output_dir.glob("*.txt")):
                 try:
                     if output_file.stat().st_mtime >= cutoff:
                         continue
@@ -75,9 +95,9 @@ class ToolOutputStorageState:
                     continue
 
             try:
-                next(session_dir.iterdir())
+                next(output_dir.iterdir())
             except StopIteration:
-                session_dir.rmdir()
+                output_dir.rmdir()
             except FileNotFoundError:
                 continue
 

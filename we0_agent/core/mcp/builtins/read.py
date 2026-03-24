@@ -16,6 +16,7 @@ from we0_agent.core.file.time import FileTime
 from we0_agent.core.lsp.lsp import Lsp
 from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_error
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 
 mcp = FastMCP()
@@ -69,12 +70,14 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
             mime_type not in ["image/svg+xml", "image/vnd.fastbidsheet"]
     )
 
-    # 权限检查
-    await ctx.tool_ask(
-        permission=Constants.PermissionNames.READ,
-        patterns=[file_path_obj.as_posix()],
-        always=["*"],
-    )
+    # 项目内文件默认视为安全目录，不再单独询问路径权限。
+    if not PermissionPatternResolver.is_project_path(file_path_obj):
+        permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
+        await ctx.tool_ask(
+            permission=Constants.PermissionNames.READ,
+            patterns=[permission_pattern],
+            always=[permission_pattern],
+        )
     # 更新 title - 项目外文件用绝对路径
     title = Instance.display_path(file_path_obj.as_posix())
     if offset or limit:

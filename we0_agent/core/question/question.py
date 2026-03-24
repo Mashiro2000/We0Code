@@ -14,6 +14,7 @@ from we0_agent.common.domain.entities.question import (
 )
 from we0_agent.common.exceptions.exceptions import QuestionRejectedError
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.permission.permission_scope import PermissionScopeResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.processor import ascending_id
 
@@ -65,13 +66,14 @@ class Question:
 
         qid = ascending_id("question")
         logger.info("Question.ask id={} count={}", qid, len(questions))
+        resolved_scope = await PermissionScopeResolver.resolve(session_id)
 
         loop = asyncio.get_running_loop()
         future: asyncio.Future[List[Answer]] = loop.create_future()
 
         payload = QuestionAskedPayload(
             id=qid,
-            session_id=session_id,
+            session_id=resolved_scope.scope_session_id or session_id,
             questions=questions,
             tool=tool,
         )

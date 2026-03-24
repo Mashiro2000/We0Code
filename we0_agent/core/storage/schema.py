@@ -22,7 +22,6 @@ class SessionRow(SQLModel, table=True):
     summary_files: Optional[int] = None
     summary_diffs: Optional[str] = None  # JSON blob (Snapshot.FileDiff[])
     revert: Optional[str] = None  # JSON blob
-    permission: Optional[str] = None  # JSON blob (PermissionNext.Ruleset)
     time_created: Optional[int] = None
     time_updated: Optional[int] = None
     time_compacting: Optional[int] = None

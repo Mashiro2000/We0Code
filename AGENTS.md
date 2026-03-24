@@ -82,3 +82,13 @@ Tests mirror runtime domains and are a guide to intended behavior:
 - `tests/common/`: shared/common utility behavior.
 
 For regressions, start with the closest mirrored test area, then run narrower test targets before full-suite runs.
+
+## 6) New UI Rewrite Rules
+- New TUI rewrite work lives under `we0_agent/new_ui/`. Treat `we0_agent/ui/` as legacy reference unless the task is an explicit old-UI bug fix.
+- Until the user explicitly asks for cutover or legacy bugfix wiring, do not add new rewrite logic, bridges, mirrors, adapters, or state derivation into `we0_agent/ui/*`. Keep those inside `we0_agent/new_ui/*` only.
+- Preserve the current TUI visual style and interaction semantics. Rewrite structure, not product behavior.
+- Do not hot-insert children into a renderer-owned root tree. Build a single explicit page tree instead.
+- The page tree should be modeled as `Viewport -> Body -> PanelSlot -> OverlayLane -> InputDock -> FooterDock -> ModalLayer`.
+- Do not use prompt `message` / `bottom_toolbar` callbacks as a surrogate page layout in new code.
+- Resize handling in new UI must rely on layout invalidation and renderer diffing. Do not use transcript re-printing or `run_in_terminal(...)` repaint fallbacks.
+- Keep modal selectors (`/model`, `/resume`, rewind, standalone `/btw`) as explicit modal surfaces, not ad-hoc prompt/live overlays.

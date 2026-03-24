@@ -66,7 +66,10 @@ class Instance:
         directory = os.path.abspath(directory)
         if directory not in _cache:
             async def _build() -> InstanceContext:
+                from we0_agent.common.settings.settings import SettingsStore
+
                 result = await Project.from_directory(directory)
+                await SettingsStore.preload(directory, project_root=result.sandbox)
                 _ctx = InstanceContext(
                     directory=directory,
                     worktree=result.sandbox,

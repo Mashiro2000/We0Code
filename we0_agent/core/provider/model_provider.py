@@ -6,7 +6,7 @@ import logging
 import tomllib
 from os import PathLike
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -29,6 +29,7 @@ class ModelTiers(BaseModel):
 
 class ModelCardManager(BaseModel):
     providers: Dict[str, ProviderCard]
+    provider_source: Literal["static", "layered"] = "static"
 
     @staticmethod
     def _settings(project_root: str | PathLike[str] | None = None):
@@ -42,10 +43,12 @@ class ModelCardManager(BaseModel):
             provider_id: Optional[str] = None,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
     ) -> ModelCard:
+        providers = self._providers_for_project(project_root)
         if provider_id is None:
-            provider_id = self.default_provider
-        provider = self.providers.get(provider_id)
+            provider_id = self.default_provider_for_project(project_root)
+        provider = providers.get(provider_id)
         if not provider or not provider.enabled:
             raise KeyError(f"provider '{provider_id}' not found or disabled")
         for model in provider.models:
@@ -62,16 +65,18 @@ class ModelCardManager(BaseModel):
             provider_id: Optional[str] = None,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
     ) -> ModelCard:
-        target_provider_id = provider_id or self.default_provider
+        providers = self._providers_for_project(project_root)
+        target_provider_id = provider_id or self.default_provider_for_project(project_root)
         try:
-            return self.find_model(model_id, target_provider_id, kind=kind)
+            return self.find_model(model_id, target_provider_id, kind=kind, project_root=project_root)
         except KeyError:
             pass
 
         enabled_providers = [
             (provider_id_, provider)
-            for provider_id_, provider in self.providers.items()
+            for provider_id_, provider in providers.items()
             if provider.enabled and provider_id_ != target_provider_id
         ]
         enabled_providers.sort(key=lambda item: item[1].priority)
@@ -126,24 +131,29 @@ class ModelCardManager(BaseModel):
                 lowered,
                 project_root=project_root,
             )
-            return self.find_model(resolved_model_id, resolved_provider_id, kind=kind)
+            return self.find_model(
+                resolved_model_id,
+                resolved_provider_id,
+                kind=kind,
+                project_root=project_root,
+            )
 
         if ":" in raw:
             pid, mid = raw.split(":", 1)
             pid, mid = pid.strip(), mid.strip()
-            if pid in self.providers and mid:
-                return self.find_model(mid, pid, kind=kind)
+            if pid in self._providers_for_project(project_root) and mid:
+                return self.find_model(mid, pid, kind=kind, project_root=project_root)
 
         if "/" in raw:
             pid, mid = raw.split("/", 1)
             pid, mid = pid.strip(), mid.strip()
-            if pid in self.providers and mid:
+            if pid in self._providers_for_project(project_root) and mid:
                 try:
-                    return self.find_model(mid, pid, kind=kind)
+                    return self.find_model(mid, pid, kind=kind, project_root=project_root)
                 except KeyError:
                     pass
 
-        return self.find_model_with_fallback(raw, provider_id, kind=kind)
+        return self.find_model_with_fallback(raw, provider_id, kind=kind, project_root=project_root)
 
     def resolve_model_ids(
             self,
@@ -169,12 +179,20 @@ class ModelCardManager(BaseModel):
             project_root: str | PathLike[str] | None = None,
     ) -> ModelCard:
         ref = self._default_ref(project_root=project_root)
-        return self.find_model(ref.model_id, ref.provider_id, kind="chat")
+        return self.find_model(ref.model_id, ref.provider_id, kind="chat", project_root=project_root)
 
     def get_active_provider(self, provider_id: Optional[str] = None) -> ProviderCard:
+        return self.get_active_provider_for_project(provider_id)
+
+    def get_active_provider_for_project(
+            self,
+            provider_id: Optional[str] = None,
+            project_root: str | PathLike[str] | None = None,
+    ) -> ProviderCard:
+        providers = self._providers_for_project(project_root)
         if provider_id is None:
-            provider_id = self.default_provider
-        provider = self.providers.get(provider_id)
+            provider_id = self.default_provider_for_project(project_root)
+        provider = providers.get(provider_id)
         if not provider or not provider.enabled:
             raise KeyError(f"provider '{provider_id}' not found or disabled")
         return provider
@@ -184,9 +202,11 @@ class ModelCardManager(BaseModel):
             provider_id: Optional[str] = None,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
     ) -> list[ModelCard]:
+        providers = self._providers_for_project(project_root)
         if provider_id is not None:
-            provider = self.providers.get(provider_id)
+            provider = providers.get(provider_id)
             if not provider or not provider.enabled:
                 raise KeyError(f"provider '{provider_id}' not found or disabled")
             return [
@@ -197,7 +217,7 @@ class ModelCardManager(BaseModel):
         all_models: list[ModelCard] = []
         enabled_providers = [
             (provider_id_, provider)
-            for provider_id_, provider in self.providers.items()
+            for provider_id_, provider in providers.items()
             if provider.enabled
         ]
         enabled_providers.sort(key=lambda item: item[1].priority)
@@ -222,10 +242,11 @@ class ModelCardManager(BaseModel):
     def reload_from_toml(self, path: str | Path) -> ModelCardManager:
         fresh = self.parse_toml(path)
         self.providers = fresh.providers
+        self.provider_source = "static"
         return self
 
     def reload_from_shared_config(self) -> bool:
-        """Re-read ~/.we0claw/config.json and update providers in place.
+        """Re-read layered settings.json providers config and update providers in place.
 
         Returns True if shared config was loaded, False if fallback is needed.
         """
@@ -235,6 +256,7 @@ class ModelCardManager(BaseModel):
         if shared is None:
             return False
         self.providers = shared
+        self.provider_source = "layered"
         logger.info("reloaded %d providers from shared config", len(shared))
         return True
 
@@ -270,7 +292,10 @@ class ModelCardManager(BaseModel):
     @classmethod
     def parse_toml(cls, path: str | Path) -> ModelCardManager:
         data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-        return cls.model_validate({"providers": data.get("providers", {})})
+        return cls.model_validate({
+            "providers": data.get("providers", {}),
+            "provider_source": "static",
+        })
 
     def _default_ref(
             self,
@@ -289,7 +314,12 @@ class ModelCardManager(BaseModel):
             *,
             project_root: str | PathLike[str] | None = None,
     ) -> ModelTier:
-        if provider_id and model_id and self._has_enabled_model(provider_id, model_id, kind="chat"):
+        if provider_id and model_id and self._has_enabled_model(
+                provider_id,
+                model_id,
+                kind="chat",
+                project_root=project_root,
+        ):
             return ModelTier(provider_id=provider_id, model_id=model_id)
         if self._settings(project_root).chat.on_missing == "error":
             if provider_id or model_id:
@@ -297,11 +327,16 @@ class ModelCardManager(BaseModel):
                     f"configured model is unavailable: provider={provider_id!r}, model={model_id!r}"
                 )
             raise KeyError("configured model is missing from config")
-        return self._first_enabled_ref()
+        return self._first_enabled_ref(project_root=project_root)
 
-    def _first_enabled_ref(self) -> ModelTier:
+    def _first_enabled_ref(
+            self,
+            *,
+            project_root: str | PathLike[str] | None = None,
+    ) -> ModelTier:
+        providers = self._providers_for_project(project_root)
         enabled_providers = [
-            provider for provider in self.providers.values() if provider.enabled
+            provider for provider in providers.values() if provider.enabled
         ]
         enabled_providers.sort(key=lambda provider: provider.priority)
         for provider in enabled_providers:
@@ -316,14 +351,29 @@ class ModelCardManager(BaseModel):
             model_id: str,
             *,
             kind: ModelKind | None = "chat",
+            project_root: str | PathLike[str] | None = None,
     ) -> bool:
-        provider = self.providers.get(provider_id)
+        provider = self._providers_for_project(project_root).get(provider_id)
         if not provider or not provider.enabled:
             return False
         return any(
             self._matches_model(model, model_id=model_id, kind=kind)
             for model in provider.models
         )
+
+    def _providers_for_project(
+            self,
+            project_root: str | PathLike[str] | None = None,
+    ) -> Dict[str, ProviderCard]:
+        if self.provider_source != "layered":
+            return self.providers
+        from we0_agent.core.provider.shared_config import load_shared_config
+
+        loaded = load_shared_config(project_root)
+        if loaded is None:
+            return {}
+        self.providers = loaded
+        return loaded
 
     @staticmethod
     def _matches_model(
@@ -347,9 +397,9 @@ def _init_model_card_manager() -> ModelCardManager:
     shared = load_shared_config()
     if shared is not None:
         logger.info("loaded %d providers from shared config", len(shared))
-        return ModelCardManager(providers=shared)
+        return ModelCardManager(providers=shared, provider_source="layered")
     logger.warning("no enabled providers in shared config, model_card_manager is empty")
-    return ModelCardManager(providers={})
+    return ModelCardManager(providers={}, provider_source="layered")
 
 
 model_card_manager: ModelCardManager = _init_model_card_manager()

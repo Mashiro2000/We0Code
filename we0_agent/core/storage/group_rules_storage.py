@@ -23,16 +23,16 @@ class GroupRulesDocument(BaseModel):
 
 
 class GroupRulesStorage:
-    """Read/write helpers for ``~/.we0claw/groups/<chatId>.rules.md``."""
+    """Read/write helpers for ``~/.we0claw/alma/groups/<chatId>.rules.md``."""
 
-    ROOT = Path(Constants.PathConstants.AlmaGroupsPath)
+    ROOT: Path | None = None
     _BULLET_RE = re.compile(r"^\s*[-*]\s+")
 
     @classmethod
     def path_for(cls, chat_id: str) -> Path:
         normalized = re.sub(r"[^\w.-]+", "_", (chat_id or "").strip()).strip("._")
         normalized = normalized or "unknown"
-        return cls.ROOT / f"{normalized}.rules.md"
+        return cls._root() / f"{normalized}.rules.md"
 
     @classmethod
     async def read(cls, chat_id: str) -> GroupRulesDocument:
@@ -95,13 +95,21 @@ class GroupRulesStorage:
 
     @classmethod
     async def list_chat_ids(cls) -> list[str]:
-        cls.ROOT.mkdir(parents=True, exist_ok=True)
+        root = cls._root()
+        if not root.exists():
+            return []
         chat_ids: list[str] = []
-        for path in sorted(cls.ROOT.glob("*.rules.md")):
+        for path in sorted(root.glob("*.rules.md")):
             name = path.name.removesuffix(".rules.md")
             if name:
                 chat_ids.append(name)
         return chat_ids
+
+    @classmethod
+    def _root(cls) -> Path:
+        if cls.ROOT is not None:
+            return cls.ROOT
+        return Path(Constants.PathConstants.AlmaGroupsPath)
 
     @classmethod
     def _parse_rules(cls, raw: str | None) -> list[str]:

@@ -14,6 +14,8 @@ from loguru import logger
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.tasks import TaskV2
 from we0_agent.common.exceptions.exceptions import NotFoundError
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
+from we0_agent.core.path_resolver.path_resolver import PathResolver
 from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.utils.lock import Lock
 
@@ -25,14 +27,23 @@ class TaskStorageState:
 
     _instance: Optional[Self] = None
     _base_dir: Optional[Path] = None
+    _default_base_dir: Optional[Path] = None
     _id_counters: Dict[str, int] = {}
+
+    @staticmethod
+    def _configured_base_dir() -> Path:
+        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
 
     @classmethod
     async def get_base_dir(cls) -> Path:
         """Get the task storage base directory (lazy initialization)"""
-        if cls._base_dir is None:
-            cls._base_dir = Path(Constants.PathConstants.TaskStoragePath)
-            cls._base_dir.mkdir(parents=True, exist_ok=True)
+        resolved = PathResolver.resolve_contextual_base_dir(
+            configured_base_dir_factory=cls._configured_base_dir,
+            current_base_dir=cls._base_dir,
+            default_base_dir=cls._default_base_dir,
+        )
+        cls._base_dir = resolved.base_dir
+        cls._default_base_dir = resolved.default_base_dir
         return cls._base_dir
 
     @classmethod
@@ -43,8 +54,11 @@ class TaskStorageState:
             team_list_dir.mkdir(parents=True, exist_ok=True)
             return team_list_dir
 
-        base_dir = await cls.get_base_dir()
-        list_dir = base_dir.joinpath(list_id)
+        list_dir = PathResolver.scoped_path(
+            await cls.get_base_dir(),
+            list_id,
+            item_id="tasks",
+        )
         list_dir.mkdir(parents=True, exist_ok=True)
         return list_dir
 
@@ -52,7 +66,7 @@ class TaskStorageState:
     async def get_task_file(cls, list_id: str, task_id: str) -> Path:
         """Get the file path for a specific task"""
         list_dir = await cls.get_list_dir(list_id)
-        return list_dir.joinpath(f"{task_id}.json")
+        return PathResolver.scoped_path(list_dir, task_id, suffix="json")
 
     @classmethod
     async def get_next_task_id(cls, list_id: str) -> str:
@@ -65,9 +79,11 @@ class TaskStorageState:
         Returns:
             Next task ID as string
         """
-        if list_id not in cls._id_counters:
+        list_dir = await cls.get_list_dir(list_id)
+        counter_key = list_dir.as_posix()
+
+        if counter_key not in cls._id_counters:
             # Scan existing files to find max ID
-            list_dir = await cls.get_list_dir(list_id)
             max_id = 0
 
             if list_dir.exists():
@@ -80,11 +96,11 @@ class TaskStorageState:
                         # Skip files with non-numeric names
                         continue
 
-            cls._id_counters[list_id] = max_id
+            cls._id_counters[counter_key] = max_id
 
         # Increment and return
-        cls._id_counters[list_id] += 1
-        return str(cls._id_counters[list_id])
+        cls._id_counters[counter_key] += 1
+        return str(cls._id_counters[counter_key])
 
     @classmethod
     async def create_task(cls, list_id: str, task_data: Dict[str, Any]) -> str:

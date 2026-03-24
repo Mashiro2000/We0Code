@@ -30,14 +30,14 @@ from we0_agent.core.session.session import Session
 from we0_agent.core.storage.file_memory_storage import FileMemoryStorage
 from we0_agent.core.storage.reflection_storage import ReflectionStorage
 
-_CONFIG_DIR = Path(Constants.PathConstants.AlmaConfigPath)
+_CONFIG_DIR: Path | None = None
 _TASK_REVIEW_RECENT_SECONDS = 1_800
 _TASK_REVIEW_STUCK_MINUTES = 10
 _HEARTBEAT_OK = "HEARTBEAT_OK"
 
 # Default base prompt (Alma L22970)
 _DEFAULT_BASE_PROMPT = (
-    'Read HEARTBEAT.md if it exists (at ~/.we0claw/HEARTBEAT.md). '
+    'Read HEARTBEAT.md if it exists (at ~/.we0claw/alma/HEARTBEAT.md). '
     'Follow it strictly. Do not infer or repeat old tasks from prior chats.\n\n'
     'IMPORTANT: Reply HEARTBEAT_OK if nothing needs the user\'s personal attention — '
     'this includes cases where you handled things yourself (e.g., replied to group chats). '
@@ -60,6 +60,12 @@ _HEARTBEAT_MD_TEMPLATE = """\
 GroupStatusCallback = Callable[[], List[Dict[str, Any]]]
 SendMessageCallback = Callable[[str, str], Coroutine[Any, Any, None]]
 ClearSkippedCallback = Callable[[str], None]
+
+
+def _config_dir() -> Path:
+    if _CONFIG_DIR is not None:
+        return _CONFIG_DIR
+    return Path(Constants.PathConstants.AlmaConfigPath)
 
 
 @dataclass(slots=True)
@@ -271,7 +277,7 @@ class HeartbeatService:
     # ------------------------------------------------------------------
 
     async def _read_heartbeat_md(self) -> str:
-        path = _CONFIG_DIR / "HEARTBEAT.md"
+        path = _config_dir() / "HEARTBEAT.md"
         if not path.exists():
             return ""
         try:
@@ -441,7 +447,7 @@ class HeartbeatService:
 
     async def _build_travel_check(self) -> str:
         """TRAVEL CHECK (Alma L23011-23028)."""
-        status_path = _CONFIG_DIR / "travels" / "status.json"
+        status_path = _config_dir() / "travels" / "status.json"
         if not status_path.exists():
             return (
                 '\n\n---\n'
@@ -470,7 +476,7 @@ class HeartbeatService:
             )
 
         # Not traveling — check days since last trip
-        history_path = _CONFIG_DIR / "travels" / "history.json"
+        history_path = _config_dir() / "travels" / "history.json"
         days_since = 999
         if history_path.exists():
             try:
@@ -659,7 +665,7 @@ class HeartbeatService:
 
     @staticmethod
     def _ensure_heartbeat_md() -> None:
-        path = _CONFIG_DIR / "HEARTBEAT.md"
+        path = _config_dir() / "HEARTBEAT.md"
         if path.exists():
             return
         path.parent.mkdir(parents=True, exist_ok=True)

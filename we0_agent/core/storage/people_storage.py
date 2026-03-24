@@ -19,16 +19,16 @@ class PersonProfile(BaseModel):
 
 
 class PeopleStorage:
-    """Read/write helpers for ``~/.we0claw/people/*.md`` profiles."""
+    """Read/write helpers for ``~/.we0claw/alma/people/*.md`` profiles."""
 
-    ROOT = Path(Constants.PathConstants.AlmaPeoplePath)
+    ROOT: Path | None = None
     _AVATAR_SUFFIXES = ("avatar.jpg", "avatar.telegram.jpg", "avatar.discord.jpg", "avatar.feishu.jpg")
 
     @classmethod
     def path_for(cls, name: str) -> Path:
         safe_name = re.sub(r"[^\w.-]+", "_", name.strip(), flags=re.UNICODE).strip("._")
         safe_name = safe_name or "unknown"
-        return cls.ROOT / f"{safe_name}.md"
+        return cls._root() / f"{safe_name}.md"
 
     @classmethod
     def avatar_paths_for(cls, name: str) -> list[Path]:
@@ -104,11 +104,19 @@ class PeopleStorage:
 
     @classmethod
     async def list_profiles(cls) -> List[PersonProfile]:
-        cls.ROOT.mkdir(parents=True, exist_ok=True)
+        root = cls._root()
+        if not root.exists():
+            return []
         profiles: List[PersonProfile] = []
-        for path in sorted(cls.ROOT.glob("*.md")):
+        for path in sorted(root.glob("*.md")):
             async with await Lock.read(path.as_posix()):
                 async with aiofiles.open(path, "r", encoding="utf-8") as f:
                     content = await f.read()
             profiles.append(PersonProfile(name=path.stem, path=path.as_posix(), content=content))
         return profiles
+
+    @classmethod
+    def _root(cls) -> Path:
+        if cls.ROOT is not None:
+            return cls.ROOT
+        return Path(Constants.PathConstants.AlmaPeoplePath)

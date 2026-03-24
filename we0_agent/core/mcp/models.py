@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,3 +13,10 @@ class SessionToolOverlay(BaseModel):
     lazy_tool_names: set[str] = Field(default_factory=set)
     shadowed_tool_names: set[str] = Field(default_factory=set)
     attachment: Any = None
+
+
+class MCPServerRuntimeStatus(BaseModel):
+    state: Literal["connected", "disabled", "failed", "unknown"] = "unknown"
+    active_tool_count: int = 0
+    total_tool_count: int = 0
+    error: str | None = None

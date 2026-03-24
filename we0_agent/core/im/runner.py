@@ -17,27 +17,27 @@ def create_telegram_service() -> IMService:
     """Build one Telegram IM service from static app config."""
 
     settings = SettingsStore.current()
-    config = settings.im.telegram
+    config = settings.channels.telegram
     bot_token = config.bot_token.get_secret_value().strip()
     project_dir = _normalize_project_dir(config.project_dir)
 
     if not config.enabled:
-        raise RuntimeError("Telegram IM is disabled in settings.im.telegram.enabled")
+        raise RuntimeError("Telegram IM is disabled in settings.channels.telegram.enabled")
     if not bot_token:
-        raise RuntimeError("Telegram bot token is empty in settings.im.telegram.bot_token")
+        raise RuntimeError("Telegram bot token is empty in settings.channels.telegram.bot_token")
     if not project_dir and not config.bindings:
         raise RuntimeError(
-            "Telegram routing is empty. Set settings.im.telegram.project_dir or add bindings."
+            "Telegram routing is empty. Set settings.channels.telegram.project_dir or add bindings."
         )
 
     runtime = DefaultRouteIMRuntime(
-        We0AgentIMRuntime(routing=settings.im.routing),
+        We0AgentIMRuntime(routing=settings.channels.routing),
         project_dir=project_dir,
         session_id=(config.session_id.strip() if config.session_id else None),
         title=config.session_title.strip() or "Telegram",
         resolver=lambda inbound: _resolve_telegram_binding(inbound, config.bindings),
     )
-    service = IMService(runtime=runtime, routing=settings.im.routing)
+    service = IMService(runtime=runtime, routing=settings.channels.routing)
     service.register(TelegramIMChannel.from_config(config))
     return service
 

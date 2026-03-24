@@ -18,9 +18,9 @@ from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
 
-_TEAM_DIR_TEMPLATE = f"{Constants.PathConstants.TeamsPath}/{{team-name}}/"
-_TEAM_CONFIG_TEMPLATE = f"{Constants.PathConstants.TeamsPath}/{{team-name}}/config.json"
-_TEAM_TASKS_TEMPLATE = f"{Constants.PathConstants.We0TasksPath}/{{team-name}}/"
+_TEAM_DIR_TEMPLATE = "~/.we0claw/projects/{project_id}/teams/{team-name}/"
+_TEAM_CONFIG_TEMPLATE = "~/.we0claw/projects/{project_id}/teams/{team-name}/config.json"
+_TEAM_TASKS_TEMPLATE = "~/.we0claw/projects/{project_id}/tasks/{team-name}/"
 
 _TEAM_CREATE_DESCRIPTION = dedent(f"""\
 # TeamCreate

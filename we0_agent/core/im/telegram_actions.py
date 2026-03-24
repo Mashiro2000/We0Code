@@ -194,8 +194,8 @@ class TelegramBotApiClient:
         if proxy.startswith(("explicit:", "env:")) and proxy != "env:none":
             return (
                 f"Telegram {method} connect failed. Active proxy configuration: {proxy}. "
-                "Check the local proxy, set im.telegram.proxy_url explicitly, "
-                "or disable environment proxies with im.telegram.trust_env=false."
+                "Check the local proxy, set channels.telegram.proxy_url explicitly, "
+                "or disable environment proxies with channels.telegram.trust_env=false."
             )
         return (
             f"Telegram {method} connect failed. No proxy is configured. "
@@ -255,9 +255,9 @@ class TelegramNativeControl:
             *,
             project_root: str | os.PathLike[str] | None = None,
     ) -> TelegramNativeControl:
-        config = SettingsStore.current(project_root).im.telegram
+        config = SettingsStore.current(project_root).channels.telegram
         if not config.bot_token.get_secret_value().strip():
-            raise RuntimeError("Telegram bot token is empty in settings.im.telegram.bot_token")
+            raise RuntimeError("Telegram bot token is empty in settings.channels.telegram.bot_token")
         return cls(config)
 
     async def react(self, *, chat_id: str, message_id: str, emoji: str) -> Any:

@@ -11,12 +11,16 @@ import acp
 from acp.connection import StreamEvent
 from acp.exceptions import RequestError
 from acp.schema import (
+    AudioContentBlock,
     AuthenticateResponse,
     AgentCapabilities,
     AvailableCommandsUpdate,
+    BlobResourceContents,
     ClientCapabilities,
     CurrentModeUpdate,
+    EmbeddedResourceContentBlock,
     ForkSessionResponse,
+    ImageContentBlock,
     Implementation,
     InitializeResponse,
     ListSessionsResponse,
@@ -25,6 +29,7 @@ from acp.schema import (
     NewSessionResponse,
     PromptCapabilities,
     PromptResponse,
+    ResourceContentBlock,
     ResumeSessionResponse,
     SessionCapabilities,
     SessionForkCapabilities,
@@ -38,6 +43,8 @@ from acp.schema import (
     SetSessionConfigOptionResponse,
     SetSessionModeResponse,
     SetSessionModelResponse,
+    TextContentBlock,
+    TextResourceContents,
 )
 from loguru import logger
 
@@ -66,6 +73,7 @@ from .config_options import ACPConfigState, apply_config_option, build_config_op
 from .config_options import PermissionMode
 from .global_session_list import delete_session_global, list_all_sessions_global
 from .helpers import iso_from_millis, project_version, render_message_error, tool_call_snapshot
+from .helpers import content_block_from_file_part
 from .mcp_adapter import bind_session_mcp_servers, bind_session_overlay
 from .models import DemoSession, McpServer, PromptBlock, PromptTurnRuntimeResult
 from .plan_updates import build_plan_update
@@ -99,6 +107,50 @@ def _render_team_message_blocks(raw_text: str) -> list[str]:
         body = match.group("body").strip()
         rendered.append("\n".join(part for part in [header, body] if part))
     return rendered
+
+
+def _prompt_block_summary(block: PromptBlock) -> dict[str, Any]:
+    if isinstance(block, TextContentBlock):
+        return {"type": "text", "text_len": len(block.text)}
+    if isinstance(block, ResourceContentBlock):
+        return {
+            "type": "resource_link",
+            "uri": block.uri,
+            "mime": block.mime_type,
+            "name": block.name or block.title,
+        }
+    if isinstance(block, EmbeddedResourceContentBlock):
+        resource = block.resource
+        if isinstance(resource, TextResourceContents):
+            return {
+                "type": "resource",
+                "resource_kind": "text",
+                "uri": resource.uri,
+                "mime": resource.mime_type,
+                "text_len": len(resource.text),
+            }
+        if isinstance(resource, BlobResourceContents):
+            return {
+                "type": "resource",
+                "resource_kind": "blob",
+                "uri": resource.uri,
+                "mime": resource.mime_type,
+                "blob_len": len(resource.blob),
+            }
+    if isinstance(block, ImageContentBlock):
+        return {
+            "type": "image",
+            "uri": block.uri,
+            "mime": block.mime_type,
+            "data_len": len(block.data),
+        }
+    if isinstance(block, AudioContentBlock):
+        return {
+            "type": "audio",
+            "mime": block.mime_type,
+            "data_len": len(block.data),
+        }
+    return {"type": type(block).__name__}
 
 
 class ACPServer(acp.Agent):
@@ -380,6 +432,11 @@ class ACPServer(acp.Agent):
 
         session.active_prompt = task
         try:
+            logger.info(
+                "[ACP] prompt session={} blocks={}",
+                session_id,
+                [_prompt_block_summary(block) for block in prompt],
+            )
             if command_call := parse_command_prompt(prompt, cwd=session.cwd):
                 command, args = command_call
                 return await self._run_command(session, command, args)
@@ -806,17 +863,12 @@ class ACPServer(acp.Agent):
                     )
                     continue
                 if isinstance(part, FilePart):
-                    label = part.filename or part.url
+                    content_block = content_block_from_file_part(part)
+                    if content_block is None:
+                        continue
                     await self._send_session_update(
                         session.session_id,
-                        acp.update_user_message(
-                            acp.resource_link_block(
-                                name=label,
-                                uri=part.url,
-                                mime_type=part.mime,
-                                title=label,
-                            )
-                        ),
+                        acp.update_user_message(content_block),
                     )
             return
 
@@ -938,18 +990,22 @@ class ACPServer(acp.Agent):
             await self._send_config_options_update(session)
 
     @staticmethod
-    def _project_scope_key(directory: str) -> str:
-        resolved = SessionProjectRootResolver.resolve(directory)
+    async def _project_scope_key(directory: str) -> str:
+        resolved = await SessionProjectRootResolver.resolve(directory)
         if resolved:
             return resolved
         return str(Path(directory).expanduser().resolve())
 
     async def _refresh_project_runtime_state(self, cwd: str) -> None:
-        target_scope = self._project_scope_key(cwd)
+        target_scope = await self._project_scope_key(cwd)
+        sessions = list(self._sessions.values())
+        session_scopes = await asyncio.gather(
+            *(self._project_scope_key(session.cwd) for session in sessions),
+        )
         matching_sessions = [
             session
-            for session in self._sessions.values()
-            if self._project_scope_key(session.cwd) == target_scope
+            for session, scope in zip(sessions, session_scopes, strict=False)
+            if scope == target_scope
         ]
         if not matching_sessions:
             return

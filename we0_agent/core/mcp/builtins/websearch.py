@@ -59,9 +59,9 @@ async def web_search(query: str, ctx: ToolContext) -> ToolResult:
     if len(query) > 500:
         raise ToolError("Search query is too long (max 500 characters)")
 
-    api_key = SettingsStore.current().web.jina_api_key
+    api_key = SettingsStore.current().services.jina.api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in ~/.we0claw/config.json")
+        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json services.jina.apiKey")
 
     try:
         async with JinaAsyncClient(api_key=api_key) as client:

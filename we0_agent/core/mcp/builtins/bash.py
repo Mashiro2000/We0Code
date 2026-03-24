@@ -29,7 +29,7 @@ from we0_agent.core.mcp.builtins.utils.user_profile_guard import (
     ensure_user_profile_write_allowed,
 )
 from we0_agent.core.mcp.context import ToolContext
-from we0_agent.core.permission.arity import prefix as bash_arity_prefix
+from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import ShellEnvHookInput, ShellEnvHookOutput
 from we0_agent.core.project.instance import Instance
@@ -230,6 +230,13 @@ def contains_path(filepath: str) -> bool:
         return False
 
 
+def _external_path_permission_pattern(path: str | Path) -> str:
+    path_obj = Path(path).resolve()
+    if path_obj.exists() and path_obj.is_dir():
+        return PermissionPatternResolver.directory_tree(path_obj)
+    return PermissionPatternResolver.file_path(path_obj)
+
+
 def get_descendants_of_type(node: Node, node_type: str) -> List[Node]:
     """
     递归查找指定类型的所有子节点
@@ -284,11 +291,10 @@ async def bash(
     if not tree:
         raise ToolError("Failed to parse command")
 
-    directories: set[str] = set()
+    external_patterns: set[str] = set()
     if cwd is not None and not contains_path(cwd):
-        directories.add(cwd)
-    patterns: set[str] = set()
-    always: set[str] = set()
+        external_patterns.add(_external_path_permission_pattern(cwd))
+    requires_bash_permission = False
 
     for node in get_descendants_of_type(tree.root_node, "command"):
         if not node:
@@ -337,11 +343,10 @@ async def bash(
                     normalized = resolved
 
                 if not contains_path(normalized):
-                    directories.add(normalized)
+                    external_patterns.add(_external_path_permission_pattern(normalized))
 
         if parsed_command and parsed_command[0] != "cd":
-            patterns.add(" ".join(parsed_command))
-            always.add(" ".join(bash_arity_prefix(parsed_command)) + "*")
+            requires_bash_permission = True
 
         if bash_attempts_user_profile_write(command, parsed_command, cwd=cwd):
             await ensure_user_profile_write_allowed(
@@ -349,19 +354,24 @@ async def bash(
                 Constants.PathConstants.AlmaUserPath,
             )
 
-    if directories:
-        globs = [f"{d}/*" for d in directories]
+    if external_patterns:
         await ctx.tool_ask(
             permission=Constants.PermissionNames.EXTERNAL_DIRECTORY,
-            patterns=globs,
-            always=globs,
+            patterns=list(external_patterns),
+            always=list(external_patterns),
         )
 
-    if patterns:
+    if requires_bash_permission:
         await ctx.tool_ask(
             permission=Constants.PermissionNames.BASH,
-            patterns=list(patterns),
-            always=list(always),
+            patterns=["*"],
+            always=["*"],
+            metadata={
+                "command": command,
+                "cwd": _resolve_cwd(cwd),
+                "description": description,
+                "run_in_background": run_in_background,
+            },
         )
 
     cmd_first_line = first_command_line(command)

@@ -4,6 +4,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver, ResolvedProjectPaths
+
+
+class classproperty(property):
+    def __get__(self, obj, owner=None):
+        if owner is None:
+            owner = type(obj)
+        fget = self.fget
+        if fget is None:
+            raise AttributeError("unreadable classproperty")
+        return fget(owner)
+
 
 class AgentMode(StrEnum):
     """High-level agent mode.
@@ -146,6 +158,7 @@ class Constants:
     class ToolPermissionMap:
         BY_TOOL_NAME: dict[str, str] = {}
         BY_TOOL_NAME_LOWER: dict[str, str] = {}
+        ALIASES: dict[str, str] = {}
         PERMISSION_VALUES: set[str] = set()
         PERMISSION_VALUES_LOWER: dict[str, str] = {}
 
@@ -170,12 +183,16 @@ class Constants:
                 return key
             if key in cls.BY_TOOL_NAME:
                 return cls.BY_TOOL_NAME[key]
+            if key in cls.ALIASES:
+                return cls.ALIASES[key]
 
             lowered = key.lower()
             if lowered in cls.PERMISSION_VALUES_LOWER:
                 return cls.PERMISSION_VALUES_LOWER[lowered]
             if lowered in cls.BY_TOOL_NAME_LOWER:
                 return cls.BY_TOOL_NAME_LOWER[lowered]
+            if lowered in cls.ALIASES:
+                return cls.ALIASES[lowered]
             return key
 
     class ToolAccessRegistry:
@@ -248,137 +265,353 @@ class Constants:
         SLASH_INIT_PROJECT = "slash.init_project"
 
     class PathConstants:
+        SettingsFileName: str = "settings.json"
+        ProvidersSectionName: str = "providers"
+        MCPServersSectionName: str = "mcpServers"
+        PluginsSectionName: str = "plugins"
+        LSPSectionName: str = "lsp"
+        LSPServersSectionName: str = "lspServers"
+
         RootPath: str = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         )
-        ProjectAgentPath: str = os.path.join(RootPath, ".agent")
-        ProjectWorktreesPath: str = os.path.join(ProjectAgentPath, ".worktrees")
         ProjectConfigDirName: str = ".we0claw"
-        ProjectSkillsRelativePath: str = os.path.join(ProjectConfigDirName, "skills")
-        ProjectCommandsRelativePath: str = os.path.join(ProjectConfigDirName, "commands")
-        ProjectPluginsRelativePath: str = os.path.join(ProjectConfigDirName, "plugins")
-        ProjectAgentsRelativePath: str = os.path.join(ProjectConfigDirName, "agents")
-        ProjectConfigRelativePath: str = os.path.join(ProjectConfigDirName, "config.json")
-        ProjectSkillsPath: str = os.path.join(RootPath, ProjectSkillsRelativePath)
 
-        AppPath: str = os.path.join(RootPath, "we0_server")
-        ResourcesPath: str = os.path.join(RootPath, "resources")
-        McpBuiltinsPath: str = os.path.join(AppPath, "core", "mcp", "builtins")
+        @classproperty
+        def ProjectAgentPath(cls) -> str:
+            return os.path.join(cls.RootPath, cls.ProjectConfigDirName)
+
+        @classproperty
+        def ProjectWorktreesPath(cls) -> str:
+            return Constants.PathConstants.project_paths(allow_missing=True).worktrees_dir.as_posix()
+
+        @classproperty
+        def ProjectSkillsRelativePath(cls) -> str:
+            return os.path.join(cls.ProjectConfigDirName, "skills")
+
+        @classproperty
+        def ProjectCommandsRelativePath(cls) -> str:
+            return os.path.join(cls.ProjectConfigDirName, "commands")
+
+        @classproperty
+        def ProjectPluginsRelativePath(cls) -> str:
+            return os.path.join(cls.ProjectConfigDirName, "plugins")
+
+        @classproperty
+        def ProjectAgentsRelativePath(cls) -> str:
+            return os.path.join(cls.ProjectConfigDirName, "agents")
+
+
+
+
+        @classproperty
+        def AppPath(cls) -> str:
+            return os.path.join(cls.RootPath, "we0_server")
+
+        @classproperty
+        def ResourcesPath(cls) -> str:
+            return os.path.join(cls.RootPath, "resources")
+
+
 
         We0clawDir: str = os.path.join(os.path.expanduser("~"), ".we0claw")
-        We0clawAgentsDir: str = os.path.join(We0clawDir, "agents")
-        ConfigPath: str = os.path.join(We0clawDir, "config.json")
-
         Home: str = os.path.expanduser("~")
-        AgentsPath: str = We0clawDir
-        We0Path: str = AgentsPath
-        TeamsPath: str = os.path.join(AgentsPath, "teams")
-        We0TasksPath: str = os.path.join(AgentsPath, "tasks")
-        StoragePath: str = os.path.join(We0clawAgentsDir, "storage")
-        SkillsPath: str = os.path.join(We0clawDir, "skills")
-        CommandsPath: str = os.path.join(We0clawDir, "commands")
-        PluginsPath: str = os.path.join(We0clawDir, "plugins")
-        PlansPath: str = os.path.join(AgentsPath, "plans")
-        OptPutPath: str = os.path.join(AgentsPath, "output")
-        BinPath: str = os.path.join(AgentsPath, "bin")
 
-        LogsPath: str = os.path.join(We0clawAgentsDir, "logs")
+        @classproperty
+        def ProjectsPath(cls) -> str:
+            return ProjectPathResolver.projects_root(cls.We0clawDir).as_posix()
 
-        AlmaConfigPath: str = AgentsPath
-        AlmaSoulPath: str = os.path.join(AlmaConfigPath, "SOUL.md")
-        AlmaUserPath: str = os.path.join(AlmaConfigPath, "USER.md")
-        AlmaMemoryPath: str = os.path.join(AlmaConfigPath, "MEMORY.md")
-        AlmaDailyMemoryPath: str = os.path.join(AlmaConfigPath, "memory")
-        AlmaEmotionsPath: str = os.path.join(AlmaConfigPath, "emotions")
-        AlmaTravelsPath: str = os.path.join(AlmaConfigPath, "travels")
-        AlmaPeoplePath: str = os.path.join(AlmaConfigPath, "people")
-        AlmaGroupsPath: str = os.path.join(AlmaConfigPath, "groups")
-        AlmaChatsPath: str = os.path.join(AlmaConfigPath, "chats")
-        AlmaSelfiesPath: str = os.path.join(AlmaConfigPath, "selfies")
-        AlmaReportsPath: str = os.path.join(AlmaConfigPath, "reports")
-        AlmaMissionsPath: str = os.path.join(AlmaConfigPath, "missions")
+        @classproperty
+        def ConfigPath(cls) -> str:
+            return os.path.join(cls.We0clawDir, cls.SettingsFileName)
 
-        SnapshotPath: str = os.path.join(StoragePath, "snapshot")
-        TodoStoragePath: str = os.path.join(StoragePath, "todos")
-        TaskStoragePath: str = os.path.join(StoragePath, "tasks")
-        CronStoragePath: str = os.path.join(StoragePath, "crons")
-        ToolOutputStoragePath: str = os.path.join(StoragePath, "tool_outputs")
+        @classproperty
+        def AgentsPath(cls) -> str:
+            return cls.We0clawDir
+
+        @classproperty
+        def We0Path(cls) -> str:
+            return cls.AgentsPath
+
+        @classproperty
+        def TeamsPath(cls) -> str:
+            return Constants.PathConstants.project_paths(allow_missing=True).teams_dir.as_posix()
+
+        @classproperty
+        def We0TasksPath(cls) -> str:
+            return Constants.PathConstants.project_paths(allow_missing=True).tasks_dir.as_posix()
+
+        @classproperty
+        def SkillsPath(cls) -> str:
+            return os.path.join(cls.We0clawDir, "skills")
+
+        @classproperty
+        def CommandsPath(cls) -> str:
+            return os.path.join(cls.We0clawDir, "commands")
+
+        @classproperty
+        def PluginsPath(cls) -> str:
+            return os.path.join(cls.We0clawDir, "plugins")
+
+        @classproperty
+        def OptPutPath(cls) -> str:
+            return os.path.join(cls.AgentsPath, "output")
+
+        @classproperty
+        def BinPath(cls) -> str:
+            return os.path.join(cls.AgentsPath, "bin")
+
+        @classproperty
+        def LogsPath(cls) -> str:
+            return os.path.join(cls.We0clawDir, "logs")
+
+        @classproperty
+        def AlmaConfigPath(cls) -> str:
+            return ProjectPathResolver.alma_dir(cls.We0clawDir).as_posix()
+
+        @classproperty
+        def AlmaSoulPath(cls) -> str:
+            return ProjectPathResolver.alma_file(cls.We0clawDir, "SOUL.md").as_posix()
+
+        @classproperty
+        def AlmaUserPath(cls) -> str:
+            return ProjectPathResolver.alma_file(cls.We0clawDir, "USER.md").as_posix()
+
+        @classproperty
+        def AlmaMemoryPath(cls) -> str:
+            return ProjectPathResolver.alma_file(cls.We0clawDir, "MEMORY.md").as_posix()
+
+        @classproperty
+        def AlmaDailyMemoryPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "memory").as_posix()
+
+        @classproperty
+        def AlmaEmotionsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "emotions").as_posix()
+
+        @classproperty
+        def AlmaTravelsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "travels").as_posix()
+
+        @classproperty
+        def AlmaPeoplePath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "people").as_posix()
+
+        @classproperty
+        def AlmaGroupsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "groups").as_posix()
+
+        @classproperty
+        def AlmaChatsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "chats").as_posix()
+
+        @classproperty
+        def AlmaSelfiesPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "selfies").as_posix()
+
+        @classproperty
+        def AlmaReportsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "reports").as_posix()
+
+        @classproperty
+        def AlmaMissionsPath(cls) -> str:
+            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "missions").as_posix()
+
+        @classproperty
+        def SnapshotPath(cls) -> str:
+            return Constants.PathConstants.project_paths(allow_missing=True).snapshot_dir.as_posix()
 
         RipgrepPath: str = shutil.which('rg') or 'rg'
 
         @staticmethod
-        def team_dir(team_name: str) -> Path:
+        def project_paths(
+                project_id: str | None = None,
+                *,
+                allow_missing: bool = False,
+        ) -> ResolvedProjectPaths:
+            return ProjectPathResolver.current(
+                Constants.PathConstants.We0clawDir,
+                project_id=project_id,
+                allow_missing=allow_missing,
+            )
+
+        @staticmethod
+        def project_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).project_dir
+
+        @staticmethod
+        def project_namespace_dir(
+                namespace: str,
+                *,
+                project_id: str | None = None,
+        ) -> Path:
+            project_paths = Constants.PathConstants.project_paths(project_id=project_id)
+            if namespace == "sessions":
+                return project_paths.sessions_dir
+            if namespace == "tasks":
+                return project_paths.tasks_dir
+            if namespace == "teams":
+                return project_paths.teams_dir
+            if namespace == "snapshot":
+                return project_paths.snapshot_dir
+            if namespace == "worktrees":
+                return project_paths.worktrees_dir
+            return project_paths.project_dir / namespace
+
+        @staticmethod
+        def project_runtime_db_path(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).runtime_db_path
+
+        @staticmethod
+        def project_sessions_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).sessions_dir
+
+        @staticmethod
+        def project_session_dir(session_id: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).session_dir(session_id)
+
+        @staticmethod
+        def project_session_file(
+                session_id: str,
+                name: str,
+                *,
+                suffix: str | None = None,
+                project_id: str | None = None,
+        ) -> Path:
+            return Constants.PathConstants.project_paths(
+                project_id=project_id,
+            ).session_file(session_id, name, suffix=suffix)
+
+        @staticmethod
+        def project_session_tasks_dir(session_id: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).session_tasks_dir(session_id)
+
+        @staticmethod
+        def project_session_todo_path(session_id: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_session_file(
+                session_id,
+                "todos",
+                suffix="json",
+                project_id=project_id,
+            )
+
+        @staticmethod
+        def project_session_cron_path(session_id: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_session_file(
+                session_id,
+                "crons",
+                suffix="json",
+                project_id=project_id,
+            )
+
+        @staticmethod
+        def project_session_tool_outputs_dir(session_id: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(
+                project_id=project_id,
+            ).session_tool_outputs_dir(session_id)
+
+        @staticmethod
+        def project_tasks_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).tasks_dir
+
+        @staticmethod
+        def project_teams_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).teams_dir
+
+        @staticmethod
+        def project_snapshot_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).snapshot_dir
+
+        @staticmethod
+        def project_worktrees_dir(project_id: str | None = None) -> Path:
+            return Constants.PathConstants.project_paths(project_id=project_id).worktrees_dir
+
+        @staticmethod
+        def team_dir(team_name: str, project_id: str | None = None) -> Path:
+            if project_id is not None:
+                return Constants.PathConstants.project_paths(project_id=project_id).team_dir(team_name)
             return Path(Constants.PathConstants.TeamsPath) / team_name
 
         @staticmethod
-        def team_config_path(team_name: str) -> Path:
-            return Constants.PathConstants.team_dir(team_name) / "config.json"
+        def team_config_path(team_name: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.team_dir(team_name, project_id=project_id) / "config.json"
 
         @staticmethod
-        def team_runtime_path(team_name: str) -> Path:
-            return Constants.PathConstants.team_dir(team_name) / ".runtime.json"
+        def team_runtime_path(team_name: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.team_dir(team_name, project_id=project_id) / ".runtime.json"
 
         @staticmethod
-        def team_inboxes_dir(team_name: str) -> Path:
-            return Constants.PathConstants.team_dir(team_name) / "inboxes"
+        def team_inboxes_dir(team_name: str, project_id: str | None = None) -> Path:
+            return Constants.PathConstants.team_dir(team_name, project_id=project_id) / "inboxes"
 
         @staticmethod
-        def team_inbox_path(team_name: str, agent_name: str) -> Path:
-            return Constants.PathConstants.team_inboxes_dir(team_name) / f"{agent_name}.json"
+        def team_inbox_path(
+                team_name: str,
+                agent_name: str,
+                project_id: str | None = None,
+        ) -> Path:
+            return (
+                Constants.PathConstants.team_inboxes_dir(team_name, project_id=project_id)
+                / f"{agent_name}.json"
+            )
 
         @staticmethod
-        def team_tasks_dir(team_name: str) -> Path:
+        def team_tasks_dir(team_name: str, project_id: str | None = None) -> Path:
+            if project_id is not None:
+                return Constants.PathConstants.project_paths(project_id=project_id).team_tasks_dir(team_name)
             return Path(Constants.PathConstants.We0TasksPath) / team_name
 
         @staticmethod
         def user_config_dir() -> Path:
-            return Path(Constants.PathConstants.We0clawDir)
+            return ProjectPathResolver.user_config_dir(Constants.PathConstants.We0clawDir)
+
+        @staticmethod
+        def user_settings_path() -> Path:
+            return ProjectPathResolver.user_settings_path(
+                Constants.PathConstants.We0clawDir,
+                Constants.PathConstants.SettingsFileName,
+            )
 
         @staticmethod
         def resolve_project_root(cwd: str | os.PathLike[str]) -> Path:
-            from we0_agent.core.project.project import Project
-
-            return Path(
-                Project.resolve_root_sync(
-                    cwd,
-                    fallback_markers=(Constants.PathConstants.ProjectConfigDirName,),
-                )
+            return ProjectPathResolver.resolve_project_root(
+                cwd,
+                Constants.PathConstants.ProjectConfigDirName,
             )
 
         @staticmethod
         def project_config_dir(cwd: str | os.PathLike[str]) -> Path:
-            return (
-                Constants.PathConstants.resolve_project_root(cwd)
-                / Constants.PathConstants.ProjectConfigDirName
+            return ProjectPathResolver.project_config_dir(
+                cwd,
+                Constants.PathConstants.ProjectConfigDirName,
             )
 
         @staticmethod
-        def project_config_path(cwd: str | os.PathLike[str]) -> Path:
-            return Constants.PathConstants.project_config_dir(cwd) / "config.json"
+        def project_settings_path(cwd: str | os.PathLike[str]) -> Path:
+            return ProjectPathResolver.project_settings_path(
+                cwd,
+                Constants.PathConstants.ProjectConfigDirName,
+                Constants.PathConstants.SettingsFileName,
+            )
 
         @staticmethod
         def layered_extension_paths(
                 *suffix: str | os.PathLike[str],
                 cwd: str | os.PathLike[str] | None = None,
         ) -> tuple[Path, ...]:
-            relative = Path(*[os.fspath(part) for part in suffix]) if suffix else Path()
-            candidates = [Constants.PathConstants.user_config_dir() / relative]
-            if cwd is not None:
-                candidates.append(Constants.PathConstants.project_config_dir(cwd) / relative)
-
-            seen: set[Path] = set()
-            result: list[Path] = []
-            for candidate in candidates:
-                resolved = candidate.expanduser()
-                if resolved in seen:
-                    continue
-                seen.add(resolved)
-                result.append(resolved)
-            return tuple(result)
+            return ProjectPathResolver.layered_extension_paths(
+                Constants.PathConstants.We0clawDir,
+                Constants.PathConstants.ProjectConfigDirName,
+                *suffix,
+                cwd=cwd,
+            )
 
         @staticmethod
         def project_commands_dir(cwd: str | os.PathLike[str]) -> Path:
-            return Constants.PathConstants.project_config_dir(cwd) / "commands"
+            return ProjectPathResolver.project_commands_dir(
+                cwd,
+                Constants.PathConstants.ProjectConfigDirName,
+            )
 
 
 Constants.ToolPermissionMap.BY_TOOL_NAME = {
@@ -431,6 +664,12 @@ Constants.ToolPermissionMap.BY_TOOL_NAME = {
 }
 Constants.ToolPermissionMap.BY_TOOL_NAME_LOWER = {
     k.lower(): v for k, v in Constants.ToolPermissionMap.BY_TOOL_NAME.items()
+}
+Constants.ToolPermissionMap.ALIASES = {
+    "patch": Constants.PermissionNames.EDIT,
+    "multiedit": Constants.PermissionNames.EDIT,
+    "list": Constants.PermissionNames.GLOB,
+    "codesearch": Constants.PermissionNames.TOOL_SEARCH,
 }
 Constants.ToolPermissionMap.PERMISSION_VALUES = {
     Constants.PermissionNames.READ,

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.settings.settings import SettingsStore
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import FileDiff
 from we0_agent.core.utils.git import git
@@ -41,7 +42,7 @@ _GIT_FLAGS_QUOTEPATH = _GIT_FLAGS + ["-c", "core.quotepath=false"]
 
 def get_gitdir() -> str:
     """Get snapshot git directory path."""
-    return os.path.join(Constants.PathConstants.SnapshotPath, Instance.project().id)
+    return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).snapshot_dir.as_posix()
 
 
 async def sync_exclude(gitdir: str) -> None:

@@ -35,6 +35,7 @@ from we0_agent.common.domain.entities.bus_message import (
 from we0_agent.common.domain.entities.permission import Ruleset
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.bus.bus import Bus, BusEvents
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import (
     AssistantMessage,
@@ -57,6 +58,7 @@ from we0_agent.core.session.session_config import (
     SessionProjectRootResolver,
     UsageUpdatesMode,
 )
+from we0_agent.core.session.runtime_permission import SessionRuntimePermissionStore
 from we0_agent.core.session.thinking_state import set_thinking_enabled as set_project_thinking_enabled
 from we0_agent.core.storage.db import get_session
 from we0_agent.core.storage.schema import MessageRow, PartRow, SessionRow
@@ -187,9 +189,87 @@ class Session:
                 archived=float(row.time_archived) if row.time_archived is not None else None,
             ),
             summary=summary,
-            permission=_parse_json_blob(row.permission) if row.permission else None,
+            permission=Session._permission_payload(
+                Session.display_permission_rules(
+                    session_id=row.id,
+                    directory=row.directory,
+                )
+            ),
             revert=revert,
         )
+
+    @staticmethod
+    def project_permission_rules(directory: str) -> Ruleset:
+        try:
+            settings = SettingsStore.current_for_directory(directory)
+        except Exception:
+            return []
+        return settings.permission_rules
+
+    @staticmethod
+    def runtime_permission_rules(session_id: str) -> Ruleset | None:
+        return SessionRuntimePermissionStore.get(session_id)
+
+    @staticmethod
+    def effective_permission_rules(
+            session_id: str,
+            *,
+            directory: str | None = None,
+    ) -> Ruleset:
+        project_rules = Session.project_permission_rules(directory) if directory else []
+        runtime_rules = Session.runtime_permission_rules(session_id)
+        if runtime_rules is None:
+            return project_rules
+        return [*project_rules, *runtime_rules]
+
+    @staticmethod
+    def display_permission_rules(
+            *,
+            session_id: str,
+            directory: str,
+    ) -> Ruleset | None:
+        runtime_rules = Session.runtime_permission_rules(session_id)
+        if runtime_rules is not None:
+            return runtime_rules
+        rules = Session.project_permission_rules(directory)
+        if not rules:
+            return None
+        return rules
+
+    @staticmethod
+    def _permission_payload(rules: Ruleset | None) -> List[dict[str, object]] | None:
+        if not rules:
+            return None
+        return [rule.model_dump(mode="python") for rule in rules]
+
+    @staticmethod
+    def _clear_in_memory_permission_approvals() -> None:
+        from we0_agent.core.permission.permission import get_permission_state
+
+        get_permission_state()["approved"].clear()
+
+    @staticmethod
+    async def _rows_for_project(project_id: str) -> List[SessionRow]:
+        async for db in get_session():
+            result = await db.execute(
+                select(SessionRow)
+                .where(col(SessionRow.project_id) == project_id)
+                .order_by(
+                    col(SessionRow.time_updated).desc(),
+                    col(SessionRow.time_created).desc(),
+                    col(SessionRow.id).desc(),
+                )
+            )
+            return list(result.scalars().all())
+        return []
+
+    @staticmethod
+    async def _publish_project_session_updates(project_id: str) -> None:
+        for session_row in await Session._rows_for_project(project_id):
+            await Bus.publish(
+                BusEvents.SessionUpdated,
+                SessionInfoPayload(info=Session.from_row(session_row)),
+            )
 
     @staticmethod
     async def update_message(msg: Message) -> Message:
@@ -639,7 +719,7 @@ class Session:
             fallback_model: MessageModel | None = None,
     ) -> SessionConfig:
         row = await Session.get(session_id)
-        return SessionConfigResolver.resolve(
+        return await SessionConfigResolver.resolve(
             directory=row.directory if row is not None else None,
             fallback_model=fallback_model,
         )
@@ -654,7 +734,7 @@ class Session:
         row = await Session.get(session_id)
         if row is None:
             return
-        project_root = SessionProjectRootResolver.resolve(row.directory)
+        project_root = await SessionProjectRootResolver.resolve(row.directory)
         SettingsStore.set_default_chat_model_selection(
             model.provider_id,
             model.model_id,
@@ -671,7 +751,7 @@ class Session:
         row = await Session.get(session_id)
         if row is None:
             return
-        project_root = SessionProjectRootResolver.resolve(row.directory)
+        project_root = await SessionProjectRootResolver.resolve(row.directory)
         set_project_thinking_enabled(enabled, project_root=project_root, persist=True)
 
     @staticmethod
@@ -684,7 +764,7 @@ class Session:
         row = await Session.get(session_id)
         if row is None:
             return
-        project_root = SessionProjectRootResolver.resolve(row.directory)
+        project_root = await SessionProjectRootResolver.resolve(row.directory)
         SettingsStore.set_acp_permission_mode(permission_mode, project_root=project_root)
 
     @staticmethod
@@ -697,7 +777,7 @@ class Session:
         row = await Session.get(session_id)
         if row is None:
             return
-        project_root = SessionProjectRootResolver.resolve(row.directory)
+        project_root = await SessionProjectRootResolver.resolve(row.directory)
         SettingsStore.set_acp_reasoning_visibility(reasoning_visibility, project_root=project_root)
 
     @staticmethod
@@ -710,7 +790,7 @@ class Session:
         row = await Session.get(session_id)
         if row is None:
             return
-        project_root = SessionProjectRootResolver.resolve(row.directory)
+        project_root = await SessionProjectRootResolver.resolve(row.directory)
         SettingsStore.set_acp_usage_updates(usage_updates, project_root=project_root)
 
     @staticmethod
@@ -774,7 +854,7 @@ class Session:
     async def create(
             parent_id: Optional[str] = None,
             title: Optional[str] = None,
-            permission: Optional[Ruleset] = None,
+            permission: Ruleset | None = None,
     ) -> SessionRow:
         """Create new session and publish events."""
         from we0_agent.core.session.processor import ascending_id
@@ -791,7 +871,6 @@ class Session:
             parent_id=parent_id,
             title=title or default_title,
             version="1.0.0",
-            permission=json.dumps([r.model_dump() for r in permission], ensure_ascii=False) if permission else None,
             time_created=now,
             time_updated=now,
         )
@@ -804,7 +883,6 @@ class Session:
             parent_id=row.parent_id,
             title=row.title,
             version=row.version,
-            permission=row.permission,
             time_created=row.time_created,
             time_updated=row.time_updated,
         )
@@ -812,9 +890,19 @@ class Session:
             await db.execute(stmt)
             await db.commit()
 
+        if permission is not None:
+            SettingsStore.set_permission_rules(
+                permission,
+                project_root=Instance.worktree(),
+            )
+            Session._clear_in_memory_permission_approvals()
+
         info = Session.from_row(row)
         await Bus.publish(BusEvents.SessionCreated, SessionInfoPayload(info=info))
-        await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=info))
+        if permission is not None:
+            await Session._publish_project_session_updates(row.project_id)
+        else:
+            await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=info))
         return row
 
     @staticmethod
@@ -822,13 +910,12 @@ class Session:
             session_id: str,
             permission: Ruleset,
     ) -> None:
-        """Set session permission rules."""
+        """Persist project-scoped permission rules for the session's project."""
         now = int(_time.time() * 1000)
-        perm_json = json.dumps([r.model_dump() for r in permission], ensure_ascii=False)
         stmt = (
             sa_update(SessionRow)
             .where(col(SessionRow.id) == session_id)
-            .values(permission=perm_json, time_updated=now)
+            .values(time_updated=now)
         )
         row: Optional[SessionRow] = None
         async for db in get_session():
@@ -837,7 +924,35 @@ class Session:
             result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
             row = result.scalars().first()
         if row:
-            await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
+            project_root = await SessionProjectRootResolver.resolve(row.directory)
+            SettingsStore.set_permission_rules(
+                permission,
+                project_root=project_root,
+            )
+            Session._clear_in_memory_permission_approvals()
+            await Session._publish_project_session_updates(row.project_id)
+
+    @staticmethod
+    async def set_runtime_permission(
+            session_id: str,
+            permission: Ruleset | None,
+    ) -> None:
+        now = int(_time.time() * 1000)
+        stmt = (
+            sa_update(SessionRow)
+            .where(col(SessionRow.id) == session_id)
+            .values(time_updated=now)
+        )
+        row: Optional[SessionRow] = None
+        async for db in get_session():
+            await db.execute(stmt)
+            await db.commit()
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
+            row = result.scalars().first()
+        if row is None:
+            return
+        SessionRuntimePermissionStore.set(session_id, permission)
+        await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
 
     @staticmethod
     async def set_summary(
@@ -985,13 +1100,16 @@ class Session:
             await db.execute(stmt)
             await db.commit()
         Session._invalidate_last_user_message_cache(session_id)
+        SessionRuntimePermissionStore.clear(session_id)
         await Bus.publish(BusEvents.SessionDeleted, SessionInfoPayload(info=info))
 
     @staticmethod
     def plan(session: SessionRow) -> str:
         """Generate plan file path for session."""
-        created = session.time_created or 0
-        return os.path.join(Constants.PathConstants.PlansPath, f"{created}-{session.slug}.md")
+        return ProjectPathResolver.for_project(
+            Constants.PathConstants.We0clawDir,
+            session.project_id,
+        ).session_file(session.id, "plan", suffix="md").as_posix()
 
 
 # ---------------------------------------------------------------------------

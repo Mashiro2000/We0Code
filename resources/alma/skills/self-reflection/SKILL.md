@@ -36,7 +36,7 @@ You MUST read both group chats AND private chats. Private chats are equally impo
 # If heartbeat/user gave you a specific date, put it here first.
 DATE="<YYYY-MM-DD from the current instruction, or empty>"
 [ -n "$DATE" ] || DATE=$(date +%Y-%m-%d)
-for f in ~/.we0claw/groups/*_${DATE}.log; do
+for f in ~/.we0claw/alma/groups/*_${DATE}.log; do
   [ -f "$f" ] || continue
   echo "=== $(basename "$f") ==="
   cat "$f"
@@ -47,7 +47,7 @@ done
 ```bash
 DATE="<YYYY-MM-DD from the current instruction, or empty>"
 [ -n "$DATE" ] || DATE=$(date +%Y-%m-%d)
-for f in ~/.we0claw/chats/*_${DATE}.log; do
+for f in ~/.we0claw/alma/chats/*_${DATE}.log; do
   [ -f "$f" ] || continue
   echo "=== $(basename "$f") ==="
   cat "$f"
@@ -60,14 +60,14 @@ DATE="<YYYY-MM-DD from the current instruction, or empty>"
 [ -n "$DATE" ] || DATE=$(date +%Y-%m-%d)
 
 # Emotion history
-cat ~/.we0claw/emotions/base.md 2>/dev/null
-ls ~/.we0claw/emotions/context/ 2>/dev/null && cat ~/.we0claw/emotions/context/*.md
+cat ~/.we0claw/alma/emotions/base.md 2>/dev/null
+ls ~/.we0claw/alma/emotions/context/ 2>/dev/null && cat ~/.we0claw/alma/emotions/context/*.md
 
 # Existing diary for that date (if updating)
-cat ~/.we0claw/memory/${DATE}.md 2>/dev/null
+cat ~/.we0claw/alma/memory/${DATE}.md 2>/dev/null
 
 # Your current personality
-cat ~/.we0claw/SOUL.md | head -40
+cat ~/.we0claw/alma/SOUL.md | head -40
 ```
 
 ### Step 2: Reflect (Think Deeply)
@@ -118,15 +118,15 @@ Anything else — random observations, funny moments, small things worth remembe
 - First person, natural tone, like a real person's journal
 - Be honest about feelings — don't sanitize or be overly positive
 - Show genuine thinking and personality, not a dry activity log
-- Also update `~/.we0claw/MEMORY.md` with anything worth keeping long-term
+- Also update `~/.we0claw/alma/MEMORY.md` with anything worth keeping long-term
 - Finally set your base emotion for tonight / tomorrow with `alma emotion set-base`
 - For older catch-up dates, a shorter entry is fine if memory is fuzzy — still be honest and specific where you can
 
 ```bash
 DATE="<YYYY-MM-DD from the current instruction, or empty>"
 [ -n "$DATE" ] || DATE=$(date +%Y-%m-%d)
-mkdir -p ~/.we0claw/memory
-cat > ~/.we0claw/memory/${DATE}.md << 'DIARY'
+mkdir -p ~/.we0claw/alma/memory
+cat > ~/.we0claw/alma/memory/${DATE}.md << 'DIARY'
 [Your diary content]
 DIARY
 ```

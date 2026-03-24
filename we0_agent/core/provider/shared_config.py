@@ -1,30 +1,107 @@
-"""Read ~/.we0claw/config.json and convert provider definitions to ProviderCard / ModelCard."""
+"""Read layered settings.json providers and convert them to ProviderCard / ModelCard."""
 
 from __future__ import annotations
 
-import json
 import logging
+from os import PathLike
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from litellm import LITELLM_CHAT_PROVIDERS, get_model_info
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.model_card import ModelCard, ProviderCard
+from we0_agent.core.config.layered_config import LayeredConfigHelper
 
 logger = logging.getLogger(__name__)
 
-WE0CLAW_DIR = Path.home() / ".we0claw"
-CONFIG_PATH = WE0CLAW_DIR / "config.json"
-CAPABILITIES_CACHE_PATH = WE0CLAW_DIR / "model-capabilities-cache.json"
-
 _capabilities_cache: dict[str, Any] | None = None
+
+
+class ProviderModelOptions(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    context_window: int | None = Field(default=None, alias="contextWindow")
+    max_output_tokens: int | None = Field(default=None, alias="maxOutputTokens")
+    features: list[str] | None = None
+
+
+class ProviderConfigEntry(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    enabled: bool = False
+    name: str | None = None
+    api_key: SecretStr | None = Field(default=None, alias="apiKey")
+    api_base: str | None = Field(default=None, alias="apiBase")
+    api_format: str | None = Field(default=None, alias="apiFormat")
+    priority: int = 100
+    models: list[str] = Field(default_factory=list)
+    model_options: dict[str, ProviderModelOptions] = Field(default_factory=dict, alias="modelOptions")
+
+
+class ProviderConfigRegistry(BaseModel):
+    providers: dict[str, ProviderConfigEntry] = Field(default_factory=dict)
+
+    @staticmethod
+    def from_payload(payload: object) -> "ProviderConfigRegistry":
+        if payload is None:
+            return ProviderConfigRegistry()
+        if not isinstance(payload, dict):
+            raise ValueError("settings.providers must be a JSON object")
+        return ProviderConfigRegistry.model_validate({"providers": payload})
+
+
+class ProviderConfigStore:
+    _CACHE: ClassVar[dict[str, ProviderConfigRegistry]] = {}
+
+    @staticmethod
+    def config_paths(
+            project_root: str | PathLike[str] | None = None,
+    ) -> tuple[Path, ...]:
+        return LayeredConfigHelper.settings_paths(
+            project_root=None if project_root is None else Path(project_root),
+        )
+
+    @staticmethod
+    def load(
+            project_root: str | PathLike[str] | None = None,
+    ) -> ProviderConfigRegistry:
+        paths = ProviderConfigStore.config_paths(project_root)
+        key = LayeredConfigHelper.cache_key(paths)
+        cached = ProviderConfigStore._CACHE.get(key)
+        if cached is not None:
+            return cached
+
+        merged: dict[str, object] = {}
+        for path in paths:
+            merged = LayeredConfigHelper.deep_merge_mapping(
+                merged,
+                LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.ProvidersSectionName),
+            )
+
+        registry = ProviderConfigRegistry.from_payload(merged)
+        ProviderConfigStore._CACHE[key] = registry
+        return registry
+
+    @staticmethod
+    def clear_cache() -> None:
+        ProviderConfigStore._CACHE.clear()
+
 
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
-        return json.loads(path.read_text("utf-8")) if path.is_file() else None
+        payload = LayeredConfigHelper.load_json_value(path)
     except Exception:
         logger.debug("failed to read %s", path, exc_info=True)
         return None
+    if not isinstance(payload, dict):
+        return None
+    return {str(key): value for key, value in payload.items()}
+
+
+def _capabilities_cache_path() -> Path:
+    return Path(Constants.PathConstants.We0clawDir) / "model-capabilities-cache.json"
 
 
 def _resolve_family(provider_key: str, api_format: str | None) -> str:
@@ -38,7 +115,7 @@ def _resolve_family(provider_key: str, api_format: str | None) -> str:
 def _get_capabilities_cache() -> dict[str, Any]:
     global _capabilities_cache
     if _capabilities_cache is None:
-        raw = _read_json(CAPABILITIES_CACHE_PATH)
+        raw = _read_json(_capabilities_cache_path())
         _capabilities_cache = (raw or {}).get("data", {})
     return _capabilities_cache
 
@@ -46,13 +123,10 @@ def _get_capabilities_cache() -> dict[str, Any]:
 def invalidate_capabilities_cache() -> None:
     global _capabilities_cache
     _capabilities_cache = None
+    ProviderConfigStore.clear_cache()
 
 
 def _lookup_capabilities(model_id: str, provider_key: str) -> dict[str, Any] | None:
-    """Look up model info from model-capabilities-cache.json.
-
-    Tries keys in order: provider:model, bare model, provider/model.
-    """
     cache = _get_capabilities_cache()
     return (
         cache.get(f"{provider_key}:{model_id}")
@@ -62,27 +136,21 @@ def _lookup_capabilities(model_id: str, provider_key: str) -> dict[str, Any] | N
 
 
 def _build_model_card(
-    model_id: str,
-    provider_key: str,
-    family: str,
-    model_options: dict[str, Any] | None = None,
+        model_id: str,
+        provider_key: str,
+        family: str,
+        model_options: dict[str, ProviderModelOptions],
 ) -> ModelCard:
-    # 1. user override (highest priority)
-    opts = (model_options or {}).get(model_id, {})
-    ctx = opts.get("contextWindow")
-    max_out = opts.get("maxOutputTokens")
-    raw_features = opts.get("features")
+    opts = model_options.get(model_id)
+    ctx = opts.context_window if opts is not None else None
+    max_out = opts.max_output_tokens if opts is not None else None
+    raw_features = opts.features if opts is not None else None
     features: list[str] | None
     if raw_features is None:
         features = None
     else:
-        features = [
-            str(feature).strip()
-            for feature in raw_features
-            if str(feature).strip()
-        ]
+        features = [feature.strip() for feature in raw_features if feature.strip()]
 
-    # 2. models.dev capabilities cache
     if ctx is None or max_out is None:
         caps = _lookup_capabilities(model_id, provider_key)
         if caps:
@@ -91,7 +159,6 @@ def _build_model_card(
             if max_out is None:
                 max_out = caps.get("maxOutputTokens")
 
-    # 3. litellm (backup)
     if ctx is None or max_out is None:
         try:
             info = get_model_info(f"{family}/{model_id}", custom_llm_provider=family)
@@ -114,52 +181,33 @@ def _build_model_card(
     )
 
 
-def _read_config() -> dict[str, Any] | None:
-    return _read_json(CONFIG_PATH)
-
-
-def load_shared_config() -> dict[str, ProviderCard] | None:
-    """Parse ~/.we0claw/config.json into {provider_key: ProviderCard}.
-
-    Returns None if the config file does not exist or has no enabled providers.
-    """
-    data = _read_config()
-    if data is None:
-        return None
-
-    providers_raw: dict[str, Any] = data.get("providers", {})
-    if not providers_raw:
+def load_shared_config(
+        project_root: str | PathLike[str] | None = None,
+) -> dict[str, ProviderCard] | None:
+    registry = ProviderConfigStore.load(project_root)
+    if not registry.providers:
         return None
 
     result: dict[str, ProviderCard] = {}
-    for key, entry in providers_raw.items():
-        if not isinstance(entry, dict):
-            continue
-        if not entry.get("enabled", False):
+    for key, entry in registry.providers.items():
+        if not entry.enabled:
             continue
 
-        api_format = entry.get("apiFormat")
-        family = _resolve_family(key, api_format)
-
-        model_ids: list[str] = entry.get("models") or []
-
-        model_options = entry.get("modelOptions")
+        family = _resolve_family(key, entry.api_format)
         models = [
-            _build_model_card(mid, key, family, model_options)
-            for mid in model_ids
+            _build_model_card(model_id, key, family, entry.model_options)
+            for model_id in entry.models
         ]
-
-        api_key = entry.get("apiKey") or ""
-        base_url = entry.get("apiBase")
-
+        api_key = entry.api_key.get_secret_value() if entry.api_key is not None else None
         result[key] = ProviderCard(
             id=key,
-            name=entry.get("name") or key,
+            name=entry.name or key,
             family=family,
-            base_url=base_url,
-            api_key=api_key if api_key else None,
+            base_url=entry.api_base,
+            api_key=api_key or None,
             enabled=True,
+            priority=entry.priority,
             models=models,
         )
 
-    return result if result else None
+    return result or None

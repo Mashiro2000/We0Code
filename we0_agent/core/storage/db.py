@@ -6,7 +6,6 @@ Per-Instance database path, lazy initialization, WAL mode.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import AsyncIterator, Callable, Dict
 
 from loguru import logger
@@ -14,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlmodel import SQLModel
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.project.instance import Instance
 
 
@@ -22,10 +22,9 @@ from we0_agent.core.project.instance import Instance
 # ---------------------------------------------------------------------------
 
 def _db_path() -> str:
-    instance_id = Instance.project().id
-    data_dir = Path(Constants.PathConstants.StoragePath)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return (data_dir / f"{instance_id}.db").as_posix()
+    data_path = ProjectPathResolver.current(Constants.PathConstants.We0clawDir).runtime_db_path
+    data_path.parent.mkdir(parents=True, exist_ok=True)
+    return data_path.as_posix()
 
 
 # ---------------------------------------------------------------------------

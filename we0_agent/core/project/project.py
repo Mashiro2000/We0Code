@@ -2,10 +2,8 @@ import asyncio
 import hashlib
 import os
 import shutil
-import threading
-from collections.abc import Coroutine
 from pathlib import Path
-from typing import ClassVar, Optional, TypeVar
+from typing import Optional
 
 from loguru import logger
 from pydantic import BaseModel
@@ -25,93 +23,7 @@ class DirectoryResult(BaseModel):
     sandbox: str
 
 
-_T = TypeVar("_T")
-
-
 class Project:
-    _sync_directory_cache: ClassVar[dict[str, DirectoryResult]] = {}
-    _sync_root_cache: ClassVar[dict[tuple[str, tuple[str, ...]], str]] = {}
-    _sync_cache_lock: ClassVar[threading.Lock] = threading.Lock()
-
-    @classmethod
-    def from_directory_sync(cls, directory: str) -> DirectoryResult:
-        normalized = os.path.abspath(directory)
-        with cls._sync_cache_lock:
-            cached = cls._sync_directory_cache.get(normalized)
-        if cached is not None:
-            return cached
-        result = cls._run_coroutine_sync(cls.from_directory(normalized))
-        with cls._sync_cache_lock:
-            cls._sync_directory_cache[normalized] = result
-        return result
-
-    @classmethod
-    def resolve_root_sync(
-            cls,
-            directory: str | os.PathLike[str],
-            *,
-            fallback_markers: tuple[str, ...] = (),
-    ) -> str:
-        start = Path(directory).expanduser().resolve()
-        cache_key = (start.as_posix(), fallback_markers)
-        with cls._sync_cache_lock:
-            cached_root = cls._sync_root_cache.get(cache_key)
-        if cached_root is not None:
-            return cached_root
-        resolved_root: Path | None = None
-
-        try:
-            result = cls.from_directory_sync(start.as_posix())
-        except Exception as e:
-            logger.debug(f"{type(e).__name__}: {e}")
-        else:
-            sandbox = Path(result.sandbox).expanduser().resolve()
-            if sandbox != start or result.project.vcs == "git":
-                resolved_root = sandbox
-
-        fallback_root: Path | None = None
-        for candidate in (start, *start.parents):
-            if fallback_root is None and any((candidate / marker).exists() for marker in fallback_markers):
-                fallback_root = candidate
-
-        resolved = str(resolved_root or fallback_root or start)
-        with cls._sync_cache_lock:
-            cls._sync_root_cache[cache_key] = resolved
-        return resolved
-
-    @staticmethod
-    def _run_coroutine_sync(coro: Coroutine[object, object, _T]) -> _T:
-        loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
-        ready = threading.Event()
-
-        def _run_loop() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop_holder["loop"] = loop
-            ready.set()
-            try:
-                loop.run_forever()
-            finally:
-                pending = asyncio.all_tasks(loop)
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                loop.run_until_complete(loop.shutdown_asyncgens())
-                loop.run_until_complete(loop.shutdown_default_executor())
-                loop.close()
-
-        thread = threading.Thread(target=_run_loop, name="we0-project-sync", daemon=True)
-        thread.start()
-        ready.wait()
-        loop = loop_holder["loop"]
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
-        try:
-            return future.result()
-        finally:
-            loop.call_soon_threadsafe(loop.stop)
-            thread.join(timeout=2)
-
     @staticmethod
     def directory_id(directory: str) -> str:
         normalized = os.path.abspath(directory)
@@ -130,6 +42,7 @@ class Project:
 
     @classmethod
     async def from_directory(cls, directory: str) -> DirectoryResult:
+        directory = os.path.abspath(directory)
         logger.debug(f"from_directory: {directory}")
 
         git_dir = None
@@ -138,6 +51,16 @@ class Project:
             break
 
         if not git_dir:
+            project_config_dir = None
+            async for found in Filesystem.up([".we0claw"], directory):
+                project_config_dir = found
+                break
+            if project_config_dir:
+                sandbox = os.path.dirname(project_config_dir)
+                return DirectoryResult(
+                    project=ProjectInfo(id=cls.directory_id(sandbox), worktree=sandbox),
+                    sandbox=sandbox,
+                )
             return DirectoryResult(
                 project=ProjectInfo(id=cls.directory_id(directory), worktree=directory),
                 sandbox=directory,

@@ -2,7 +2,7 @@
 
 Dual-track storage:
   Track 1 — In-memory session tasks keyed by session_id (non-durable, die with session)
-  Track 2 — File-backed tasks in CronStoragePath/<session_id>.json (durable)
+  Track 2 — File-backed tasks in sessions/<session_id>/crons.json (durable)
 
 Original TS functions (minified → readable):
   lgT  → add_session_task
@@ -29,6 +29,8 @@ from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.cron import CronTask
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
+from we0_agent.core.path_resolver.path_resolver import PathResolver
 from we0_agent.core.session.cron import CronSession
 from we0_agent.core.utils.lock import Lock
 
@@ -41,19 +43,37 @@ class CronStorageState:
     """Cron storage state — session-level isolation following TaskStorageState pattern.
 
     Track 1: _session_tasks[session_id] → in-memory list
-    Track 2: CronStoragePath/<session_id>.json → file-backed
+    Track 2: sessions/<session_id>/crons.json → file-backed
     """
 
     _base_dir: Optional[Path] = None
+    _default_base_dir: Optional[Path] = None
     _session_tasks: Dict[str, List[CronTask]] = {}
+
+    @staticmethod
+    def _configured_base_dir() -> Path:
+        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
+
+    @classmethod
+    async def _cron_path(cls, session_id: str) -> Path:
+        return PathResolver.scoped_path(
+            await cls.get_base_dir(),
+            session_id,
+            item_id="crons",
+            suffix="json",
+        )
 
     # ── Base dir (lazy init) ───────────────────────────────────────────
 
     @classmethod
     async def get_base_dir(cls) -> Path:
-        if cls._base_dir is None:
-            cls._base_dir = Path(Constants.PathConstants.CronStoragePath)
-            cls._base_dir.mkdir(parents=True, exist_ok=True)
+        resolved = PathResolver.resolve_contextual_base_dir(
+            configured_base_dir_factory=cls._configured_base_dir,
+            current_base_dir=cls._base_dir,
+            default_base_dir=cls._default_base_dir,
+        )
+        cls._base_dir = resolved.base_dir
+        cls._default_base_dir = resolved.default_base_dir
         return cls._base_dir
 
     # ── Track 1: In-memory session tasks ───────────────────────────────
@@ -88,9 +108,8 @@ class CronStorageState:
 
     @classmethod
     async def read(cls, session_id: str) -> List[CronTask]:
-        """Ml_ — read & validate CronStoragePath/<session_id>.json."""
-        base_dir = await cls.get_base_dir()
-        filepath = base_dir / f"{session_id}.json"
+        """Ml_ — read & validate sessions/<session_id>/crons.json."""
+        filepath = await cls._cron_path(session_id)
 
         try:
             async with await Lock.read(filepath.as_posix()):
@@ -123,12 +142,11 @@ class CronStorageState:
 
     @classmethod
     async def write(cls, session_id: str, tasks: List[CronTask]) -> None:
-        """hU7 — write tasks to CronStoragePath/<session_id>.json.
+        """hU7 — write tasks to sessions/<session_id>/crons.json.
 
         Strips ``durable`` field before writing (matching TS behaviour).
         """
-        base_dir = await cls.get_base_dir()
-        filepath = base_dir / f"{session_id}.json"
+        filepath = await cls._cron_path(session_id)
         filepath.parent.mkdir(parents=True, exist_ok=True)
 
         data = [t.model_dump(exclude_none=True) for t in tasks]
@@ -141,8 +159,7 @@ class CronStorageState:
     @classmethod
     async def remove(cls, session_id: str) -> None:
         """Remove storage file for a session."""
-        base_dir = await cls.get_base_dir()
-        filepath = base_dir / f"{session_id}.json"
+        filepath = await cls._cron_path(session_id)
         try:
             os.unlink(filepath)
         except FileNotFoundError:

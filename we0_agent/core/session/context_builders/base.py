@@ -83,7 +83,7 @@ class BaseContextBuilder(BaseModel, ABC):
     user_id: Optional[str] = None
     parent_session_id: Optional[str] = None
 
-    CONFIG_DIR: ClassVar[Path] = Path(Constants.PathConstants.AlmaConfigPath)
+    CONFIG_DIR: ClassVar[Path | None] = None
     _PROVIDER_RULES: ClassVar[list[tuple[str, str]]] = [
         ("gpt-5", PK.CORE_CODEX),
         ("trinity", PK.CORE_TRINITY),
@@ -164,7 +164,7 @@ class BaseContextBuilder(BaseModel, ABC):
         return await UserProfileStorage.read_frontmatter()
 
     async def _render_active_tasks(self) -> Optional[str]:
-        raw = await aread(self.CONFIG_DIR / "tasks.json")
+        raw = await aread(self._config_dir() / "tasks.json")
         if not raw:
             return None
         data = self._parse_json_object(raw)
@@ -189,6 +189,12 @@ class BaseContextBuilder(BaseModel, ABC):
                 "Use `alma tasks` to manage them:\n"
                 + "\n".join(lines)
         )
+
+    @classmethod
+    def _config_dir(cls) -> Path:
+        if cls.CONFIG_DIR is not None:
+            return cls.CONFIG_DIR
+        return Path(Constants.PathConstants.AlmaConfigPath)
 
     async def _render_file_memory(self) -> Optional[str]:
         today = date.today()

@@ -31,6 +31,7 @@ from we0_agent.common.exceptions.exceptions import (
     PermissionRejectedError,
 )
 from we0_agent.core.bus.bus import BusEvents, Bus
+from we0_agent.core.permission.permission_scope import PermissionScopeResolver
 from we0_agent.core.permission.wildcard import match as wildcard_match
 from we0_agent.core.session.processor import ascending_id
 
@@ -43,6 +44,7 @@ class PendingPermission(TypedDict):
     """待处理权限请求的内部状态"""
     info: PermissionRequest
     future: asyncio.Future[Optional[str]]
+    ruleset: Ruleset
 
 
 class PermissionState(TypedDict):
@@ -64,15 +66,12 @@ def get_permission_state() -> PermissionState:
     """
     获取权限状态。
     Python 使用 Instance.state() 实现实例级隔离（非全局共享）。
-    TODO: 实现 DB 持久化后，从 PermissionTable 加载 stored。
+    `approved` 仅保存进程内的临时批准；项目级持久化规则存放在 settings.json。
     """
     if _state_getter_box[0] is None:
         from we0_agent.core.project.instance import Instance
 
         def _init() -> PermissionState:
-            # TODO: 从 DB 加载 stored approved rules
-            # row = db.select().from(PermissionTable).where(...).get()
-            # stored = row.data if row else []
             return PermissionState(pending={}, approved=[])
 
         async def _dispose(s: PermissionState) -> None:
@@ -96,19 +95,6 @@ def get_permission_state() -> PermissionState:
 
 class PermissionNext:
     """权限控制核心"""
-
-    @staticmethod
-    def _bus_session_id(session_id: str) -> str:
-        """Resolve which session should receive permission UI events."""
-        try:
-            from we0_agent.core.team.teammate_manager import teammate_manager
-
-            teammate = teammate_manager.get_teammate(session_id)
-            if teammate and teammate.lead_session_id:
-                return teammate.lead_session_id
-        except Exception:
-            logger.exception("failed to resolve permission bus session for {}", session_id)
-        return session_id
 
     @staticmethod
     def _event_metadata(session_id: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -160,6 +146,8 @@ class PermissionNext:
         ruleset: Ruleset = []
         for key, value in permission.items():
             perm_key = Constants.ToolPermissionMap.canonical_permission_name(str(key))
+            if perm_key not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+                continue
             perm_name = cast(PermissionName, perm_key)
             if isinstance(value, str):
                 ruleset.append(PermissionRule(
@@ -249,8 +237,9 @@ class PermissionNext:
         """
         s = get_permission_state()
         _ruleset = ruleset or []
-        _metadata = metadata or {}
+        _metadata = dict(metadata or {})
         _always = always or []
+        resolved_scope = None
 
         for pattern in (patterns or []):
             rule = PermissionNext.evaluate(
@@ -269,6 +258,10 @@ class PermissionNext:
                 raise PermissionDeniedError(matching)
 
             if rule.action == "ask":
+                if resolved_scope is None:
+                    resolved_scope = await PermissionScopeResolver.resolve(session_id)
+                    _metadata = PermissionScopeResolver.inject_metadata(_metadata, resolved_scope)
+
                 pid = request_id or ascending_id("permission")
 
                 loop = asyncio.get_running_loop()
@@ -285,13 +278,15 @@ class PermissionNext:
                     tool=tool,
                 )
                 s["pending"][pid] = PendingPermission(
-                    info=info, future=future
+                    info=info,
+                    future=future,
+                    ruleset=list(_ruleset),
                 )
 
                 # Bus 发布
                 await Bus.publish(BusEvents.PermissionAsked, PermissionAskedPayload(
                     id=info.id,
-                    session_id=PermissionNext._bus_session_id(info.session_id),
+                    session_id=resolved_scope.scope_session_id,
                     permission=info.permission,
                     patterns=info.patterns,
                     metadata=PermissionNext._event_metadata(info.session_id, info.metadata),
@@ -374,15 +369,31 @@ class PermissionNext:
 
             existing["future"].set_result(message.strip() if message and message.strip() else None)
 
-            # 级联重评估同 session 的 pending
+            # 级联重评估同项目的 pending
             session_id = existing["info"].session_id
             to_resolve: List[tuple[str, PendingPermission]] = []
+            from we0_agent.core.session.session import Session
+            try:
+                row = await Session.get(session_id)
+                project_id = row.project_id if row is not None else None
+            except Exception:
+                project_id = None
             for pid, p in list(s["pending"].items()):
-                if p["info"].session_id != session_id:
+                if project_id is not None:
+                    try:
+                        pending_row = await Session.get(p["info"].session_id)
+                    except Exception:
+                        pending_row = None
+                    if pending_row is None or pending_row.project_id != project_id:
+                        continue
+                elif p["info"].session_id != session_id:
                     continue
                 ok = all(
                     PermissionNext.evaluate(
-                        p["info"].permission, pat, s["approved"]
+                        p["info"].permission,
+                        pat,
+                        p["ruleset"],
+                        s["approved"],
                     ).action == "allow"
                     for pat in p["info"].patterns
                 )
@@ -398,7 +409,25 @@ class PermissionNext:
                 ))
                 p["future"].set_result(None)
 
-            # TODO: 持久化到数据库
+            try:
+                row = await Session.get(existing["info"].session_id)
+                if row is None:
+                    return
+                current_rules = Session.project_permission_rules(row.directory)
+                approved_rules = PermissionNext.merge(
+                    current_rules,
+                    [
+                        PermissionRule(
+                            permission=existing["info"].permission,
+                            pattern=pattern,
+                            action="allow",
+                        )
+                        for pattern in existing["info"].always
+                    ],
+                )
+                await Session.set_permission(existing["info"].session_id, approved_rules)
+            except Exception:
+                logger.exception("failed to persist project permission approval")
             return
 
     # ------------------------------------------------------------------

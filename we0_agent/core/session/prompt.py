@@ -525,9 +525,8 @@ class SessionPrompt:
             await create_user_message(prompt_input)
             await Session.touch(prompt_input.session_id)
 
-            # Convert tools dict → permission rules → Session.setPermission
+            # Convert tools dict -> runtime permission rules for this session
             if prompt_input.tools:
-
                 permissions = []
                 for tool, enabled in prompt_input.tools.items():
                     permission_name = Constants.ToolPermissionMap.canonical_permission_name(tool)
@@ -539,7 +538,7 @@ class SessionPrompt:
                         pattern="*",
                     ))
                 if permissions:
-                    await Session.set_permission(prompt_input.session_id, permissions)
+                    await Session.set_runtime_permission(prompt_input.session_id, permissions)
 
             if prompt_input.no_reply:
                 return None

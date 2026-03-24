@@ -260,7 +260,7 @@ async def agent_tool(
 
         await ctx.tool_ask(
             permission=Constants.PermissionNames.AGENT,
-            patterns=[teammate_name],
+            patterns=["*"],
             always=["*"],
             metadata={
                 "description": description,
@@ -293,14 +293,19 @@ async def agent_tool(
             parent_session_id=ctx.tool_session_id,
         )
 
+        initial_permission_rules = (
+            TeamMailbox.build_plan_mode_permission_rules()
+            if effective_plan_mode_required
+            else TeamMailbox.build_bypass_permission_rules()
+        )
+
         session = await Session.create(
             parent_id=ctx.tool_session_id,
             title=f"{description} ({teammate_name}@{normalized_team_name} teammate)",
-            permission=(
-                TeamMailbox.build_plan_mode_permission_rules()
-                if effective_plan_mode_required
-                else TeamMailbox.build_bypass_permission_rules()
-            ),
+        )
+        await Session.set_runtime_permission(
+            session.id,
+            initial_permission_rules,
         )
 
         try:
@@ -418,7 +423,7 @@ async def agent_tool(
 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.AGENT,
-        patterns=[subagent_type],
+        patterns=["*"],
         always=["*"],
         metadata={
             "description": description,
@@ -468,8 +473,8 @@ async def agent_tool(
         session = await Session.create(
             parent_id=ctx.tool_session_id,
             title=f"{description} (@{agent_info.name} subagent)",
-            permission=permission_rules,
         )
+        await Session.set_runtime_permission(session.id, permission_rules)
 
     selected_model = await _select_model(
         requested_model=model,

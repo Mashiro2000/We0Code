@@ -19,7 +19,7 @@ from we0_agent.core.mcp.mcp_config_loader import (
     ToolFilterConfig,
     get_mcp_config_loader,
 )
-from we0_agent.core.mcp.models import SessionToolOverlay
+from we0_agent.core.mcp.models import MCPServerRuntimeStatus, SessionToolOverlay
 
 
 class MCPServerManager:
@@ -37,6 +37,8 @@ class MCPServerManager:
     _module_tool_names: Dict[str, set[str]] = {}
     _session_overlays: Dict[str, SessionToolOverlay] = {}
     _configured_tool_access: Dict[str, ToolAccess] = {}
+    _external_transports: Dict[str, object] = {}
+    _runtime_statuses: Dict[str, MCPServerRuntimeStatus] = {}
 
     @staticmethod
     def get_main_mcp() -> FastMCP:
@@ -53,6 +55,29 @@ class MCPServerManager:
         MCPServerManager._module_tool_names.clear()
         MCPServerManager._session_overlays.clear()
         MCPServerManager._configured_tool_access.clear()
+        MCPServerManager._external_transports.clear()
+        MCPServerManager._runtime_statuses.clear()
+
+    @staticmethod
+    async def reload() -> None:
+        await MCPServerManager.close_external_transports()
+        MCPServerManager.reset()
+        await MCPServerManager.initialize()
+
+    @staticmethod
+    async def close_external_transports() -> None:
+        transports = list(MCPServerManager._external_transports.values())
+        MCPServerManager._external_transports.clear()
+        for transport in transports:
+            close = getattr(transport, "close", None)
+            if not callable(close):
+                continue
+            try:
+                result = close()
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception as exc:
+                logger.debug("[mcp] failed to close external transport: {}", exc)
 
     @staticmethod
     def set_session_overlay(session_id: str, overlay: SessionToolOverlay) -> None:
@@ -71,11 +96,36 @@ class MCPServerManager:
         return MCPServerManager._configured_tool_access.get(tool_name)
 
     @staticmethod
+    def get_runtime_status(server_name: str) -> MCPServerRuntimeStatus | None:
+        return MCPServerManager._runtime_statuses.get(server_name)
+
+    @staticmethod
+    def list_runtime_statuses() -> dict[str, MCPServerRuntimeStatus]:
+        return dict(MCPServerManager._runtime_statuses)
+
+    @staticmethod
+    def _set_runtime_status(
+            server_name: str,
+            *,
+            state: str,
+            active_tool_count: int = 0,
+            total_tool_count: int = 0,
+            error: str | None = None,
+    ) -> None:
+        MCPServerManager._runtime_statuses[server_name] = MCPServerRuntimeStatus(
+            state=state,
+            active_tool_count=active_tool_count,
+            total_tool_count=total_tool_count,
+            error=error,
+        )
+
+    @staticmethod
     async def initialize():
         """初始化：加载所有 builtin + 外部 MCP 到主实例"""
         mcp = MCPServerManager.get_main_mcp()
         MCPServerManager._builtin_tool_names.clear()
         MCPServerManager._module_tool_names.clear()
+        MCPServerManager._runtime_statuses.clear()
         await MCPServerManager.load_builtins_from_config(mcp)
         await MCPServerManager.load_servers_from_config(mcp)
         builtin_configs_by_module = await MCPServerManager._get_effective_builtin_configs_by_module()
@@ -342,6 +392,12 @@ class MCPServerManager:
             skip_reason = await MCPServerManager._builtin_skip_reason(server_name, server_config)
             if skip_reason is not None:
                 logger.debug(f"  ⊘ Skipped: {server_name} ({skip_reason})")
+                state = "disabled" if skip_reason == "disabled" else "failed"
+                MCPServerManager._set_runtime_status(
+                    server_name,
+                    state=state,
+                    error=skip_reason if state == "failed" else None,
+                )
                 continue
 
             try:
@@ -351,8 +407,15 @@ class MCPServerManager:
                     namespace=MCPServerManager.get_mount_prefix(server_name, server_config) or "",
                 )
                 logger.info(f"  ✓ Loaded: {server_name} ({active}/{total} tools)")
+                MCPServerManager._set_runtime_status(
+                    server_name,
+                    state="connected",
+                    active_tool_count=active,
+                    total_tool_count=total,
+                )
             except (ImportError, AttributeError, TypeError, ValueError) as e:
                 logger.error(f"  ✗ Failed to load '{server_name}': {e}")
+                MCPServerManager._set_runtime_status(server_name, state="failed", error=str(e))
 
     @staticmethod
     def _matches_patterns(tool_name: str, patterns: list[str]) -> bool:
@@ -390,10 +453,12 @@ class MCPServerManager:
             config: EnhancedMCPServerTypes,
             target_mcp: FastMCP,
     ):
+        if isinstance(config, BuiltinMCPServer):
+            raise TypeError(f"load_server only supports external MCP servers: {server_name}")
+        transport = config.to_transport()
         try:
             from fastmcp.server import create_proxy
-            standard_config = config.to_standard_mcp_server()
-            proxy = create_proxy({"mcpServers": {server_name: standard_config.model_dump(exclude_none=True)}})
+            proxy = create_proxy(transport)
             timeout_seconds = MCPServerManager._external_server_timeout_seconds(config)
             proxy_tools = await asyncio.wait_for(proxy.list_tools(), timeout=timeout_seconds)
 
@@ -406,14 +471,37 @@ class MCPServerManager:
             if disabled_names:
                 proxy.disable(names=disabled_names)
 
-            target_mcp.mount(proxy, prefix=MCPServerManager.get_mount_prefix(server_name, config))
+            target_mcp.mount(proxy, namespace=MCPServerManager.get_mount_prefix(server_name, config))
             active = len(proxy_tools) - len(disabled_names)
+            MCPServerManager._external_transports[server_name] = transport
+            MCPServerManager._set_runtime_status(
+                server_name,
+                state="connected",
+                active_tool_count=active,
+                total_tool_count=len(proxy_tools),
+            )
             logger.info(f"  ✓ Loaded external: {server_name} ({active}/{len(proxy_tools)} tools)")
         except asyncio.TimeoutError:
             timeout_seconds = MCPServerManager._external_server_timeout_seconds(config)
+            MCPServerManager._set_runtime_status(
+                server_name,
+                state="failed",
+                error=f"timed out after {timeout_seconds:.1f}s",
+            )
             logger.error(f"  ✗ Failed to load '{server_name}': timed out after {timeout_seconds:.1f}s")
         except Exception as e:
+            MCPServerManager._set_runtime_status(server_name, state="failed", error=str(e))
             logger.error(f"  ✗ Failed to load '{server_name}': {e}")
+        finally:
+            if server_name not in MCPServerManager._external_transports:
+                close = getattr(transport, "close", None)
+                if callable(close):
+                    try:
+                        result = close()
+                        if asyncio.iscoroutine(result):
+                            await result
+                    except Exception as exc:
+                        logger.debug("[mcp] failed to close transport for {}: {}", server_name, exc)
 
     @staticmethod
     async def load_servers_from_config(target_mcp: FastMCP):

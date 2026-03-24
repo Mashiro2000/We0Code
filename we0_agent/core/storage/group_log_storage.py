@@ -126,9 +126,9 @@ class GroupSearchMatch(BaseModel):
 
 
 class GroupLogStorage:
-    """Persist Telegram group history under ``~/.we0claw/groups``."""
+    """Persist Telegram group history under ``~/.we0claw/alma/groups``."""
 
-    ROOT = Path(Constants.PathConstants.AlmaGroupsPath)
+    ROOT: Path | None = None
     README_NAME = "README.md"
     _DIRECTORY_LOCK = asyncio.Lock()
     _LOG_FILE_RE = re.compile(r"^(?P<chat_id>.+)_(?P<date>\d{4}-\d{2}-\d{2})\.log$")
@@ -395,20 +395,28 @@ class GroupLogStorage:
 
     @classmethod
     def _log_paths(cls, chat_id: str | None = None) -> list[Path]:
-        cls.ROOT.mkdir(parents=True, exist_ok=True)
+        root = cls._root()
+        if not root.exists():
+            return []
         pattern = f"{chat_id}_*.log" if chat_id else "*_*.log"
         return sorted(
-            (path for path in cls.ROOT.glob(pattern) if cls._LOG_FILE_RE.match(path.name)),
+            (path for path in root.glob(pattern) if cls._LOG_FILE_RE.match(path.name)),
             key=lambda path: path.name,
         )
 
     @classmethod
     def _log_path(cls, chat_id: str, timestamp: datetime) -> Path:
-        return cls.ROOT / f"{chat_id}_{timestamp.strftime('%Y-%m-%d')}.log"
+        return cls._root() / f"{chat_id}_{timestamp.strftime('%Y-%m-%d')}.log"
 
     @classmethod
     def _readme_path(cls) -> Path:
-        return cls.ROOT / cls.README_NAME
+        return cls._root() / cls.README_NAME
+
+    @classmethod
+    def _root(cls) -> Path:
+        if cls.ROOT is not None:
+            return cls.ROOT
+        return Path(Constants.PathConstants.AlmaGroupsPath)
 
     @classmethod
     def _build_directory_entry(

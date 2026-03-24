@@ -1,6 +1,7 @@
 """Embedding API — wraps litellm.aembedding for async vector generation.
 
-Provider credentials come from ``~/.we0claw/config.json`` via ``model_card_manager``.
+Provider credentials come from the layered ``settings.json`` ``providers`` section
+via ``model_card_manager``.
 Memory settings only choose provider/model/dimensions.
 """
 from __future__ import annotations

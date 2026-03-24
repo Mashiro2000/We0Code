@@ -1,5 +1,4 @@
 from __future__ import annotations
-
 import mimetypes
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,7 @@ from acp.schema import (
     TextContentBlock,
     TextResourceContents,
 )
+from loguru import logger
 
 from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
 from we0_agent.core.session.message import FilePart, TextPart
@@ -37,6 +37,44 @@ def _data_url(mime_type: str, payload: str) -> str:
     return f"data:{mime_type};base64,{payload}"
 
 
+def _resource_filename(*, uri: str, mime_type: str | None) -> str:
+    parsed = urlparse(uri)
+    candidate = Path(parsed.path).name
+    if candidate:
+        return candidate
+    effective_mime = mime_type or "application/octet-stream"
+    suffix = mimetypes.guess_extension(effective_mime) or ""
+    return f"resource{suffix}"
+
+
+def _resource_mime(*, uri: str, mime_type: str | None) -> str:
+    if mime_type:
+        return mime_type
+    parsed = urlparse(uri)
+    guessed, _encoding = mimetypes.guess_type(parsed.path)
+    if guessed:
+        return guessed
+    return "text/plain"
+
+
+def _part_summary(part: Any) -> dict[str, Any]:
+    if isinstance(part, TextPart):
+        return {
+            "type": "text",
+            "text_len": len(part.text),
+            "synthetic": bool(part.synthetic),
+        }
+    if isinstance(part, FilePart):
+        parsed = urlparse(part.url)
+        return {
+            "type": "file",
+            "mime": part.mime,
+            "filename": part.filename,
+            "url_scheme": parsed.scheme or "",
+        }
+    return {"type": type(part).__name__}
+
+
 async def prompt_blocks_to_parts(prompt: list[PromptBlock]) -> list[Any]:
     parts: list[Any] = []
     for block in prompt:
@@ -47,7 +85,7 @@ async def prompt_blocks_to_parts(prompt: list[PromptBlock]) -> list[Any]:
             parsed = urlparse(block.uri)
             if parsed.scheme == "file":
                 filename = block.name or block.title or Path(parsed.path).name or block.uri
-                mime = block.mime_type or "text/plain"
+                mime = _resource_mime(uri=block.uri, mime_type=block.mime_type)
                 parts.append(FilePart(
                     id="",
                     message_id="",
@@ -63,15 +101,29 @@ async def prompt_blocks_to_parts(prompt: list[PromptBlock]) -> list[Any]:
             resource = block.resource
             if isinstance(resource, TextResourceContents):
                 text = f"[Embedded resource: {resource.uri}]\n{resource.text}"
-            elif isinstance(resource, BlobResourceContents):
-                text = (
-                    f"[Embedded resource: {resource.uri}]\n"
-                    f"Binary content provided by client ({resource.mime_type or 'application/octet-stream'})."
-                )
-            else:
-                raise RequestError.invalid_params(
-                    {"message": f"Unsupported resource variant: {type(resource).__name__}"})
-            parts.append(TextPart(id="", message_id="", session_id="", text=text))
+                parts.append(TextPart(id="", message_id="", session_id="", text=text))
+                continue
+            if isinstance(resource, BlobResourceContents):
+                mime = resource.mime_type or "application/octet-stream"
+                filename = _resource_filename(uri=resource.uri, mime_type=mime)
+                if not mime.startswith("image/"):
+                    parts.append(TextPart(
+                        id="",
+                        message_id="",
+                        session_id="",
+                        text=f"[Embedded resource provided: {filename} ({mime})]",
+                    ))
+                parts.append(FilePart(
+                    id="",
+                    message_id="",
+                    session_id="",
+                    mime=mime,
+                    filename=filename,
+                    url=_data_url(mime, resource.blob),
+                ))
+                continue
+            raise RequestError.invalid_params(
+                {"message": f"Unsupported resource variant: {type(resource).__name__}"})
             continue
         if isinstance(block, ImageContentBlock):
             parts.append(FilePart(
@@ -101,4 +153,5 @@ async def prompt_blocks_to_parts(prompt: list[PromptBlock]) -> list[Any]:
             ))
             continue
         raise RequestError.invalid_params({"message": f"Unsupported prompt block type: {type(block).__name__}"})
+    logger.debug("[ACP] prompt mapped to parts={}", [_part_summary(part) for part in parts])
     return parts

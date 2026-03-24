@@ -598,8 +598,8 @@ class TelegramIMChannel(BaseIMChannel):
         if proxy.startswith(("explicit:", "env:")) and proxy != "env:none":
             return (
                 f"Telegram {method} connect failed. Active proxy configuration: {proxy}. "
-                "Check the local proxy, set im.telegram.proxy_url explicitly, "
-                "or disable environment proxies with im.telegram.trust_env=false."
+                "Check the local proxy, set channels.telegram.proxy_url explicitly, "
+                "or disable environment proxies with channels.telegram.trust_env=false."
             )
         return (
             f"Telegram {method} connect failed. No proxy is configured. "

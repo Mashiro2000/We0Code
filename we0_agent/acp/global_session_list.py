@@ -8,16 +8,21 @@ from loguru import logger
 
 from we0_agent.acp.helpers import iso_from_millis
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
+
+
+def _runtime_db_paths() -> list[Path]:
+    return list(ProjectPathResolver.runtime_db_paths(Constants.PathConstants.We0clawDir))
 
 
 async def list_all_sessions_global() -> list[SessionInfo]:
-    storage = Path(Constants.PathConstants.StoragePath)
-    if not storage.is_dir():
+    db_paths = _runtime_db_paths()
+    if not db_paths:
         return []
 
     best: dict[str, tuple[int, SessionInfo]] = {}
 
-    for db_path in sorted(storage.glob("*.db")):
+    for db_path in db_paths:
         try:
             async with aiosqlite.connect(db_path.as_posix()) as conn:
                 conn.row_factory = aiosqlite.Row
@@ -50,11 +55,11 @@ async def list_all_sessions_global() -> list[SessionInfo]:
 
 
 async def delete_session_global(session_id: str) -> bool:
-    storage = Path(Constants.PathConstants.StoragePath)
-    if not storage.is_dir():
+    db_paths = _runtime_db_paths()
+    if not db_paths:
         return False
 
-    for db_path in sorted(storage.glob("*.db")):
+    for db_path in db_paths:
         try:
             async with aiosqlite.connect(db_path.as_posix()) as conn:
                 cursor = await conn.execute(

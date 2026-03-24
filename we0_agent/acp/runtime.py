@@ -6,12 +6,10 @@ from typing import Any
 import acp
 from acp.schema import ModelInfo, PlanEntry, SessionModeState, SessionModelState
 
-from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
+from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.domain.entities.bus_message import SessionInfo
-from we0_agent.common.domain.entities.permission import PermissionRule, Ruleset
 from we0_agent.common.domain.entities.tasks import TaskV2
 from we0_agent.common.domain.entities.todos import TodoInfo
-from we0_agent.core.permission.permission import PermissionNext, get_permission_state
 from we0_agent.core.project.bootstrap import instance_bootstrap
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
@@ -22,8 +20,6 @@ from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.task import TaskSession
 from we0_agent.core.session.todo import TodoSession
 from we0_agent.core.storage import db as storage_db
-from we0_agent.core.storage.task_storage import TaskStorageState
-from we0_agent.core.storage.todo_storage import TodoStorageState
 from . import modes as session_modes
 from .bridge import ACPStreamBridge
 from .config_options import PermissionMode
@@ -43,13 +39,6 @@ async def run_in_project(
 async def bootstrap_project_runtime() -> None:
     await instance_bootstrap()
     await storage_db.init()
-    state = get_permission_state()
-    if not state["approved"]:
-        state["approved"].extend(PermissionNext.from_config({
-            Constants.PermissionNames.ALL: "allow",
-            Constants.PermissionNames.WRITE: "ask",
-            Constants.PermissionNames.EDIT: "ask",
-        }))
 
 
 async def create_runtime_session() -> str:
@@ -62,27 +51,11 @@ async def create_runtime_session_info() -> SessionInfo:
     return Session.from_row(row)
 
 
-def _coerce_permission_rules(value: Any) -> Ruleset | None:
-    if not isinstance(value, list):
-        return None
-
-    rules: Ruleset = []
-    for item in value:
-        try:
-            rule = item if isinstance(item, PermissionRule) else PermissionRule.model_validate(item)
-        except Exception:
-            return None
-        rules.append(rule)
-    return rules
-
-
 async def create_runtime_fork_session_info(parent_info: SessionInfo) -> SessionInfo:
-    inherited_permission = _coerce_permission_rules(parent_info.permission)
     fork_title = f"Fork of {parent_info.title}" if parent_info.title else None
     row = await Session.create(
         parent_id=parent_info.id,
         title=fork_title,
-        permission=inherited_permission,
     )
     return Session.from_row(row)
 
@@ -186,14 +159,9 @@ async def get_runtime_session_model(session_id: str) -> MessageModel | None:
 
 
 async def session_plan_entries(session_id: str) -> list[PlanEntry]:
-    todo_base_dir = await TodoStorageState.get_base_dir()
-    if todo_base_dir.joinpath(session_id).with_suffix(".json").exists():
-        todos = await TodoSession.get(session_id)
-        if todos:
-            return build_todo_plan_entries(todos)
-    task_base_dir = await TaskStorageState.get_base_dir()
-    if not task_base_dir.joinpath(session_id).exists():
-        return []
+    todos = await TodoSession.get(session_id)
+    if todos:
+        return build_todo_plan_entries(todos)
     return build_plan_entries(await TaskSession.list_all(session_id))
 
 
@@ -232,10 +200,10 @@ def format_session_tasks(tasks: list[TaskV2]) -> str:
 
 
 async def session_task_summary(session_id: str) -> str:
-    task_base_dir = await TaskStorageState.get_base_dir()
-    if not task_base_dir.joinpath(session_id).exists():
+    tasks = await TaskSession.list_all(session_id)
+    if not tasks:
         return "No tracked tasks for this session."
-    return format_session_tasks(await TaskSession.list_all(session_id))
+    return format_session_tasks(tasks)
 
 
 def _todo_sort_key(todo: TodoInfo) -> tuple[int, str]:
@@ -267,10 +235,10 @@ def format_session_todos(todos: list[TodoInfo]) -> str:
 
 
 async def session_todo_summary(session_id: str) -> str:
-    todo_base_dir = await TodoStorageState.get_base_dir()
-    if not todo_base_dir.joinpath(session_id).with_suffix(".json").exists():
+    todos = await TodoSession.get(session_id)
+    if not todos:
         return "No todos for this session."
-    return format_session_todos(await TodoSession.get(session_id))
+    return format_session_todos(todos)
 
 
 async def default_session_mode_id() -> str:

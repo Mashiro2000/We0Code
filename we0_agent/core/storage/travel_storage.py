@@ -1,8 +1,8 @@
 """Travel state storage — read/write travels/status.json and history.json.
 
 Directory layout:
-  ~/.we0claw/travels/status.json    — current travel state
-  ~/.we0claw/travels/history.json   — past trips
+  ~/.we0claw/alma/travels/status.json    — current travel state
+  ~/.we0claw/alma/travels/history.json   — past trips
 """
 import json
 from datetime import datetime, timezone
@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.utils.lock import Lock
 
-_TRAVELS_DIR = Path(Constants.PathConstants.AlmaTravelsPath)
+_TRAVELS_DIR: Path | None = None
 
 
 class TravelEvent(BaseModel):
@@ -52,7 +52,7 @@ class TravelStorage:
 
     @classmethod
     async def read_status(cls) -> TravelStatus:
-        path = _TRAVELS_DIR / "status.json"
+        path = cls._travels_dir() / "status.json"
         if not path.exists():
             return TravelStatus()
         try:
@@ -75,7 +75,7 @@ class TravelStorage:
 
     @classmethod
     async def write_status(cls, status: TravelStatus) -> None:
-        path = _TRAVELS_DIR / "status.json"
+        path = cls._travels_dir() / "status.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "traveling": status.traveling,
@@ -92,7 +92,7 @@ class TravelStorage:
 
     @classmethod
     async def read_history(cls) -> TravelHistory:
-        path = _TRAVELS_DIR / "history.json"
+        path = cls._travels_dir() / "history.json"
         if not path.exists():
             return TravelHistory()
         try:
@@ -111,7 +111,7 @@ class TravelStorage:
     async def append_trip(cls, trip: TravelTrip) -> None:
         history = await cls.read_history()
         history.trips.append(trip)
-        path = _TRAVELS_DIR / "history.json"
+        path = cls._travels_dir() / "history.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         async with await Lock.write(path.as_posix()):
             async with aiofiles.open(path, "w", encoding="utf-8") as f:
@@ -119,6 +119,12 @@ class TravelStorage:
                     {"trips": [t.model_dump() for t in history.trips]},
                     indent=2, ensure_ascii=False,
                 ))
+
+    @staticmethod
+    def _travels_dir() -> Path:
+        if _TRAVELS_DIR is not None:
+            return _TRAVELS_DIR
+        return Path(Constants.PathConstants.AlmaTravelsPath)
 
     @classmethod
     async def go(cls, destination: str, budget: int = 5000) -> TravelStatus:

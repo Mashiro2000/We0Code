@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, RootModel, SecretStr, model_validator
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
 from we0_agent.core.im.config import IMRoutingConfig, TelegramIMAppConfig
 
 
@@ -55,7 +57,119 @@ class ChatSettings(BaseModel):
 
 class PathSettings(BaseModel):
     workdir: str | None = None
-    skills_path: str | None = None
+
+
+PermissionActionConfig = Literal["ask", "allow", "deny"]
+PermissionPatternConfig = dict[str, PermissionActionConfig]
+PermissionRuleConfig = PermissionActionConfig | PermissionPatternConfig
+
+
+def _expand_permission_pattern(pattern: str) -> str:
+    home = os.path.expanduser("~")
+    if pattern.startswith("~/"):
+        return home + pattern[1:]
+    if pattern == "~":
+        return home
+    if pattern.startswith("$HOME/"):
+        return home + pattern[5:]
+    if pattern.startswith("$HOME"):
+        return home + pattern[5:]
+    return pattern
+
+
+class PermissionSettings(RootModel[dict[str, PermissionRuleConfig]]):
+    @model_validator(mode="before")
+    @classmethod
+    def _validate_root(cls, value: object) -> dict[str, PermissionRuleConfig]:
+        if isinstance(value, PermissionSettings):
+            return dict(value.root)
+        if value is None:
+            return {}
+        if not isinstance(value, Mapping):
+            raise ValueError("permission must be a mapping")
+
+        normalized: dict[str, PermissionRuleConfig] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ValueError("permission keys must be strings")
+            normalized[key] = cls._validate_rule_value(item)
+        return normalized
+
+    @staticmethod
+    def _validate_rule_value(value: object) -> PermissionRuleConfig:
+        if isinstance(value, str):
+            if value not in {"ask", "allow", "deny"}:
+                raise ValueError("permission actions must be ask, allow, or deny")
+            return cast(PermissionActionConfig, value)
+        if not isinstance(value, Mapping):
+            raise ValueError("permission rules must be a string or mapping")
+
+        nested: PermissionPatternConfig = {}
+        for pattern, action in value.items():
+            if not isinstance(pattern, str):
+                raise ValueError("permission patterns must be strings")
+            if not isinstance(action, str) or action not in {"ask", "allow", "deny"}:
+                raise ValueError("permission actions must be ask, allow, or deny")
+            nested[pattern] = cast(PermissionActionConfig, action)
+        return nested
+
+    @staticmethod
+    def defaults() -> PermissionSettings:
+        return PermissionSettings.model_validate({
+            Constants.PermissionNames.ALL: "allow",
+            Constants.PermissionNames.WRITE: "ask",
+            Constants.PermissionNames.EDIT: "ask",
+        })
+
+    def as_mapping(self) -> dict[str, PermissionRuleConfig]:
+        return dict(self.root)
+
+    def to_ruleset(self) -> Ruleset:
+        rules: Ruleset = []
+        for raw_permission, raw_value in self.root.items():
+            permission_name = Constants.ToolPermissionMap.canonical_permission_name(raw_permission)
+            if permission_name not in Constants.ToolPermissionMap.PERMISSION_VALUES:
+                continue
+            typed_permission = cast(PermissionName, permission_name)
+            if isinstance(raw_value, str):
+                rules.append(
+                    PermissionRule(
+                        permission=typed_permission,
+                        pattern="*",
+                        action=raw_value,
+                    )
+                )
+                continue
+            for pattern, action in raw_value.items():
+                rules.append(
+                    PermissionRule(
+                        permission=typed_permission,
+                        pattern=_expand_permission_pattern(pattern),
+                        action=action,
+                    )
+                )
+        return rules
+
+    @staticmethod
+    def from_ruleset(ruleset: Ruleset) -> PermissionSettings:
+        buckets: dict[str, dict[str, PermissionActionConfig]] = {}
+        order: list[str] = []
+
+        for rule in ruleset:
+            permission_name = Constants.ToolPermissionMap.canonical_permission_name(rule.permission)
+            if permission_name not in buckets:
+                buckets[permission_name] = {}
+                order.append(permission_name)
+            buckets[permission_name][rule.pattern] = rule.action
+
+        payload: dict[str, PermissionRuleConfig] = {}
+        for permission_name in order:
+            pattern_actions = buckets[permission_name]
+            if len(pattern_actions) == 1 and "*" in pattern_actions:
+                payload[permission_name] = pattern_actions["*"]
+            else:
+                payload[permission_name] = dict(pattern_actions)
+        return PermissionSettings.model_validate(payload)
 
 
 class LspSettings(BaseModel):
@@ -113,11 +227,17 @@ class RuntimeSettings(BaseModel):
     acp: RuntimeACPSettings = Field(default_factory=RuntimeACPSettings)
 
 
-class WebSettings(BaseModel):
-    jina_api_key: str = ""
+class JinaServiceSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    api_key: str = Field(default="", alias="apiKey")
 
 
-class IMSettings(BaseModel):
+class ServicesSettings(BaseModel):
+    jina: JinaServiceSettings = Field(default_factory=JinaServiceSettings)
+
+
+class ChannelsSettings(BaseModel):
     routing: IMRoutingConfig = Field(default_factory=IMRoutingConfig)
     telegram: TelegramIMAppConfig = Field(
         default_factory=lambda: TelegramIMAppConfig(
@@ -142,26 +262,38 @@ def resolve_project_path(raw: str | None, *, project_root: Path, fallback: str) 
     return str(path.resolve())
 
 
-class ProjectSettings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+class ProjectSettings(BaseModel):
+    model_config = ConfigDict(extra="ignore")
 
     chat: ChatSettings = Field(default_factory=ChatSettings)
     embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
+    permission: PermissionSettings = Field(default_factory=PermissionSettings.defaults)
     paths: PathSettings = Field(default_factory=PathSettings)
-    lsp: LspSettings | Literal[False] = Field(default_factory=LspSettings)
+    lsp: LspSettings = Field(default_factory=LspSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
-    web: WebSettings = Field(default_factory=WebSettings)
-    im: IMSettings = Field(default_factory=IMSettings)
+    services: ServicesSettings = Field(default_factory=ServicesSettings)
+    channels: ChannelsSettings = Field(default_factory=ChannelsSettings)
     heartbeat: HeartbeatSettings = Field(default_factory=HeartbeatSettings)
 
     _project_root: Path = PrivateAttr(default=Path("."))
-    _config_path: Path = PrivateAttr(default=Path("config.json"))
+    _config_path: Path = PrivateAttr(default=Path("settings.json"))
+    _baseline_payload: dict[str, object] = PrivateAttr(default_factory=dict)
+    _project_payload: dict[str, object] = PrivateAttr(default_factory=dict)
 
-    def bind_paths(self, *, project_root: Path, config_path: Path) -> ProjectSettings:
+    def bind_runtime_state(
+            self,
+            *,
+            project_root: Path,
+            config_path: Path,
+            baseline_payload: Mapping[str, object] | None = None,
+            project_payload: Mapping[str, object] | None = None,
+    ) -> ProjectSettings:
         self._project_root = project_root.resolve()
         self._config_path = config_path.resolve()
+        self._baseline_payload = _mapping_copy(baseline_payload)
+        self._project_payload = _mapping_copy(project_payload)
         return self
 
     @property
@@ -173,6 +305,14 @@ class ProjectSettings(BaseSettings):
         return str(self._config_path)
 
     @property
+    def baseline_payload(self) -> dict[str, object]:
+        return dict(self._baseline_payload)
+
+    @property
+    def project_payload(self) -> dict[str, object]:
+        return dict(self._project_payload)
+
+    @property
     def workdir(self) -> str:
         return resolve_project_path(
             self.paths.workdir,
@@ -181,21 +321,19 @@ class ProjectSettings(BaseSettings):
         )
 
     @property
-    def skills_path(self) -> str:
-        return resolve_project_path(
-            self.paths.skills_path,
-            project_root=self._project_root,
-            fallback=Constants.PathConstants.SkillsPath
-        )
+    def permission_rules(self) -> Ruleset:
+        return self.permission.to_ruleset()
 
     @property
     def lsp_disable_download(self) -> bool:
-        if self.lsp is False:
-            return False
         return self.lsp.disable_download
 
     @property
     def lsp_experimental_ty(self) -> bool:
-        if self.lsp is False:
-            return False
         return self.lsp.experimental_ty
+
+
+def _mapping_copy(value: Mapping[str, object] | None) -> dict[str, object]:
+    if value is None:
+        return {}
+    return {str(key): item for key, item in value.items()}

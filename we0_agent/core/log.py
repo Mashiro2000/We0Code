@@ -19,6 +19,9 @@ _LOG_NAME = f"{_log_ts}-{_log_id}.log"
 
 _LOG_FORMAT = "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<8} | {name}:{function}:{line} - {message}"
 _session_id_ctx: ContextVar[str | None] = ContextVar("log_session_id", default=None)
+_ACTIVE_LOG_FILE: Path | None = None
+_LOG_SINK_ID: int | None = None
+_LOGGER_INITIALIZED = False
 
 
 def _resolve_log_file() -> Path:
@@ -37,11 +40,40 @@ def _resolve_log_file() -> Path:
     raise OSError("Unable to initialize a writable log directory")
 
 
-LOG_FILE = _resolve_log_file()
+def _ensure_logger_base_config() -> None:
+    global _LOGGER_INITIALIZED
+    if _LOGGER_INITIALIZED:
+        return
+    logger.remove()
+    logger.configure(extra={"session_id": None}, patcher=_patch_record)
+    _LOGGER_INITIALIZED = True
+
+
+def _ensure_log_sink() -> Path:
+    global _ACTIVE_LOG_FILE, _LOG_SINK_ID
+
+    _ensure_logger_base_config()
+    log_file = _resolve_log_file()
+    if _ACTIVE_LOG_FILE == log_file and _LOG_SINK_ID is not None:
+        return log_file
+
+    if _LOG_SINK_ID is not None:
+        logger.remove(_LOG_SINK_ID)
+
+    _LOG_SINK_ID = logger.add(
+        str(log_file),
+        level="DEBUG",
+        rotation="10 MB",
+        retention="7 days",
+        format=_LOG_FORMAT,
+    )
+    _ACTIVE_LOG_FILE = log_file
+    return log_file
 
 
 def current_log_file(session_id: str | None = None) -> Path:
-    return LOG_FILE
+    del session_id
+    return _ensure_log_sink()
 
 
 @contextmanager
@@ -62,12 +94,10 @@ def _patch_record(record: "Record") -> None:
         record["extra"]["session_id"] = session_id
 
 
-logger.remove()
-logger.configure(extra={"session_id": None}, patcher=_patch_record)
-logger.add(
-    str(LOG_FILE),
-    level="DEBUG",
-    rotation="10 MB",
-    retention="7 days",
-    format=_LOG_FORMAT,
-)
+_ensure_log_sink()
+
+
+def __getattr__(name: str) -> Path:
+    if name == "LOG_FILE":
+        return current_log_file()
+    raise AttributeError(name)

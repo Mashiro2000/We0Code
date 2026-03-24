@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.im.models import IMInboundMessage
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.utils.lock import Lock
 
 
@@ -47,10 +48,10 @@ class TelegramNativePlan:
 
 
 class TelegramStickerStore:
-    """Persistent sticker cache under ``~/.we0claw/storage/im/telegram``."""
+    """Persistent sticker cache under ``~/.we0claw/im/telegram``."""
 
-    _ROOT: ClassVar[Path] = Path(Constants.PathConstants.StoragePath) / "im" / "telegram"
-    _PATH: ClassVar[Path] = _ROOT / "stickers.json"
+    _ROOT: ClassVar[Path | None] = None
+    _PATH: ClassVar[Path | None] = None
 
     @classmethod
     async def remember_raw_update(cls, raw_update: dict[str, Any] | None) -> None:
@@ -156,7 +157,15 @@ class TelegramStickerStore:
 
     @classmethod
     def _path(cls) -> Path:
-        return cls._PATH
+        if cls._PATH is not None:
+            return cls._PATH
+        return cls._root() / "stickers.json"
+
+    @classmethod
+    def _root(cls) -> Path:
+        if cls._ROOT is not None:
+            return cls._ROOT
+        return ProjectPathResolver.telegram_dir(Constants.PathConstants.We0clawDir)
 
 
 class TelegramNativeExperience:

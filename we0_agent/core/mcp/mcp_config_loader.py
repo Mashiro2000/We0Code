@@ -6,7 +6,7 @@ from fastmcp.mcp_config import MCPConfig, StdioMCPServer, RemoteMCPServer
 from fastmcp.utilities.types import FastMCPBaseModel
 from pydantic import BaseModel, Field, field_validator
 
-from we0_agent.common.constants.constants import ToolAccess, ToolAccessSource
+from we0_agent.common.constants.constants import Constants, ToolAccess, ToolAccessSource
 from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.log import current_log_file
 
@@ -152,7 +152,7 @@ class MCPRuntimeConfigLoader:
 
     @staticmethod
     def get() -> EnhancedMCPConfig:
-        paths = LayeredConfigHelper.config_paths()
+        paths = MCPRuntimeConfigLoader._config_paths()
         key = LayeredConfigHelper.cache_key(paths)
         cached = MCPRuntimeConfigLoader._CACHE.get(key)
         if cached is not None:
@@ -162,7 +162,7 @@ class MCPRuntimeConfigLoader:
         for path in paths:
             merged_servers = LayeredConfigHelper.deep_merge_mapping(
                 merged_servers,
-                LayeredConfigHelper.load_named_mapping(path, "mcpServers"),
+                LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.MCPServersSectionName),
             )
 
         config = EnhancedMCPConfig.from_dict({"mcpServers": merged_servers})
@@ -172,6 +172,10 @@ class MCPRuntimeConfigLoader:
     @staticmethod
     def clear_cache() -> None:
         MCPRuntimeConfigLoader._CACHE.clear()
+
+    @staticmethod
+    def _config_paths():
+        return LayeredConfigHelper.settings_paths()
 
 
 def get_mcp_config_loader() -> EnhancedMCPConfig:

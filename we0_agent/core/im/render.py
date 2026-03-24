@@ -267,13 +267,13 @@ def format_permission_prompt(payload: PermissionAskedPayload) -> str:
     lines.extend([
         "",
         "Tap a button below, or reply with one of:",
-        "- once / 同意 / 允许",
-        "- always / 总是允许 / 永久允许",
+        "- once / 同意一次 / 允许一次",
+        "- always / 总是允许 / 永久允许（当前项目）",
         "- reject / 拒绝 / 不允许",
         "",
         "Reply with one of:",
         "- once",
-        "- always",
+        "- always (persist for this project)",
         "- reject",
         "",
         "You can append a message after the choice, for example:",
@@ -293,7 +293,7 @@ def build_permission_actions(payload: PermissionAskedPayload) -> list[IMAction]:
         ),
         IMAction(
             id="permission:always",
-            label="Always allow",
+            label="Always allow in this project",
             value="always",
             metadata={"permission": payload.permission},
         ),
@@ -323,7 +323,20 @@ def parse_permission_reply(raw_text: str) -> tuple[Reply, str | None]:
     if choice in {"reject", "deny", "no", "n"}:
         return "reject", message
     normalized = _normalize_permission_reply_text(text)
-    if _matches_permission_alias(normalized, ("always", "总是允许", "永久允许", "一直允许", "始终允许")):
+    if _matches_permission_alias(
+        normalized,
+        (
+            "always",
+            "总是允许",
+            "永久允许",
+            "一直允许",
+            "始终允许",
+            "本项目总是允许",
+            "本项目永久允许",
+            "项目内总是允许",
+            "项目内永久允许",
+        ),
+    ):
         return "always", message
     if _matches_permission_alias(normalized, ("reject", "deny", "拒绝", "不同意", "不允许", "不要", "不行")):
         return "reject", message
