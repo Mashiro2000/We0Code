@@ -45,10 +45,10 @@ class TokenUsageReader:
             return int(total)
 
         reduced = (
-            int(tokens.input or 0)
-            + int(tokens.output or 0)
-            + int(tokens.reasoning or 0)
-            + cache_write
+                int(tokens.input or 0)
+                + int(tokens.output or 0)
+                + int(tokens.reasoning or 0)
+                + cache_write
         )
         if reduced > 0:
             return reduced

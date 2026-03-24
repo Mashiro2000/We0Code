@@ -100,14 +100,14 @@ class InteractionStackSnapshot:
         overlay_active = not modal_active and self.overlay_lane.active is not None
         panel_active = not modal_active and self.panel is not None
         widget_active = (
-            not modal_active
-            and not overlay_active
-            and self.inline_widget is not None
+                not modal_active
+                and not overlay_active
+                and self.inline_widget is not None
         )
         input_active = (
-            not modal_active
-            and not overlay_active
-            and (self.panel is None or not self.panel.blocks_input)
+                not modal_active
+                and not overlay_active
+                and (self.panel is None or not self.panel.blocks_input)
         )
         return KeyContext(
             mode=self.mode,

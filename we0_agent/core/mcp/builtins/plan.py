@@ -104,7 +104,8 @@ async def plan_enter(ctx: ToolContext) -> ToolResult:
             mode="plan",
             agent="plan",
             trigger="plan_enter",
-            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(ctx.tool_session_id),
+            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(
+                ctx.tool_session_id),
             teammate_name=teammate.agent_name if teammate is not None else None,
         )
     )
@@ -220,7 +221,8 @@ async def plan_exit(ctx: ToolContext) -> ToolResult:
             mode="build",
             agent="build",
             trigger="plan_exit",
-            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(ctx.tool_session_id),
+            team_name=teammate.team_name if teammate is not None else teammate_manager.team_name_for_session(
+                ctx.tool_session_id),
             teammate_name=teammate.agent_name if teammate is not None else None,
         )
     )

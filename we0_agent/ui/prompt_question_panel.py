@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+from prompt_toolkit.formatted_text import FormattedText
+
+from we0_agent.common.domain.entities.question import QuestionAskedPayload
+from we0_agent.ui.keyboard import KeyInput
+from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.question_ui import (
+    NextOption,
+    QuestionSelectionUI,
+    QuestionState,
+    ReviewOption,
+    TextOption,
+    TypeSomethingOption,
+    TYPE_SOMETHING_PLACEHOLDER,
+    blinking_terminal_cursor_text,
+)
+
+_Fragment = tuple[str, str]
+
+
+class PromptQuestionPanel:
+    def __init__(self, payload: QuestionAskedPayload) -> None:
+        self._payload = payload
+        self._ui = QuestionSelectionUI(payload)
+        try:
+            self._ui.setup()
+        except RuntimeError:
+            self._ui._states = self._ui.build_states()
+
+    @property
+    def call_id(self) -> str:
+        return self._payload.id
+
+    def handle_key(self, key: KeyInput) -> bool:
+        return self._ui.handle_key(key)
+
+    def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
+        parts: list[_Fragment] = []
+        parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
+
+        lines = self._render_lines()
+        if lines:
+            parts.append(("", "\n"))
+            for index, line in enumerate(lines):
+                parts.extend(self._truncate_fragments(line, width))
+                if index != len(lines) - 1:
+                    parts.append(("", "\n"))
+
+        return FormattedText(parts)
+
+    def _render_lines(self) -> list[list[_Fragment]]:
+        lines: list[list[_Fragment]] = []
+        is_review = self._ui._page >= len(self._ui._states)
+        state = self._ui._review_state if is_review else self._ui._states[self._ui._page]
+
+        lines.append(self._tab_bar_fragments(is_review=is_review))
+        lines.append([])
+        lines.append([("bold fg:#38bdf8", state.question)])
+        lines.append([])
+
+        if is_review:
+            lines.extend(self._review_lines())
+            if self._ui._review_error:
+                lines.append([])
+                lines.append([("bold fg:#f87171", self._ui._review_error)])
+            lines.append([])
+
+        lines.extend(self._option_lines(state))
+
+        preview_lines = self._preview_lines(state, is_review=is_review)
+        if preview_lines:
+            lines.append([])
+            lines.extend(preview_lines)
+
+        lines.append([])
+        lines.append([("fg:#6b7280", self._hint_text(state.multi_select))])
+        return lines
+
+    def _tab_bar_fragments(self, *, is_review: bool) -> list[_Fragment]:
+        parts: list[_Fragment] = [("fg:#6b7280", "← ")]
+        for index, state in enumerate(self._ui._states):
+            if index < self._ui._page:
+                parts.append(("fg:#9ca3af", f"☒ {state.header}  "))
+            elif index == self._ui._page and not is_review:
+                parts.append(("bold fg:#ffffff", f"☐ {state.header}  "))
+            else:
+                parts.append(("fg:#6b7280", f"☐ {state.header}  "))
+        submit_style = "bold fg:#4ade80" if is_review else "fg:#6b7280"
+        parts.append((submit_style, "✔ Submit"))
+        parts.append(("fg:#6b7280", " →"))
+        return parts
+
+    def _review_lines(self) -> list[list[_Fragment]]:
+        lines: list[list[_Fragment]] = []
+        for state in self._ui._states:
+            lines.append([("fg:#9ca3af", f" ● {state.question}")])
+            if state.selected:
+                lines.append([("fg:#4ade80", f"   → {self._ui._format_answers(state)}")])
+            else:
+                lines.append([("fg:#f87171", "   → Required")])
+        return lines
+
+    def _option_lines(self, state: QuestionState) -> list[list[_Fragment]]:
+        lines: list[list[_Fragment]] = []
+        for index, option in enumerate(state.options):
+            focused = index == state.focused
+            selected = index in state.selected
+            cursor = "❯" if focused else " "
+
+            if isinstance(option, ReviewOption):
+                style = "bold fg:#ffffff" if focused else "fg:#9ca3af"
+                lines.append([
+                    ("", f"  {cursor} {index + 1}. "),
+                    (style, option.label),
+                ])
+                continue
+
+            if isinstance(option, TypeSomethingOption):
+                display_label = option.label
+                label_style = "fg:#9ca3af"
+                if focused:
+                    if display_label == TYPE_SOMETHING_PLACEHOLDER:
+                        display_label = blinking_terminal_cursor_text()
+                    else:
+                        display_label = blinking_terminal_cursor_text(display_label)
+                        label_style = "bold fg:#ffffff"
+                elif display_label != TYPE_SOMETHING_PLACEHOLDER:
+                    label_style = "fg:#4ade80" if selected else "fg:#d1d5db"
+
+                line: list[_Fragment] = [("", f"  {cursor} {index + 1}. ")]
+                if state.multi_select:
+                    line.append(("", "[✔] " if selected else "[ ] "))
+                    line.append((label_style, display_label))
+                else:
+                    suffix = " ✔" if selected and not focused else ""
+                    line.append((label_style, f"{display_label}{suffix}"))
+                lines.append(line)
+                continue
+
+            if isinstance(option, NextOption):
+                style = "bold fg:#ffffff" if focused else "fg:#9ca3af"
+                lines.append([
+                    ("", f"  {cursor} {index + 1}. "),
+                    (style, option.label),
+                ])
+                continue
+
+            assert isinstance(option, TextOption)
+            line = [("", f"  {cursor} {index + 1}. ")]
+            if state.multi_select:
+                line.append(("", "[✔] " if selected else "[ ] "))
+                label_style = "fg:#4ade80" if selected else ("bold fg:#ffffff" if focused else "fg:#d1d5db")
+                line.append((label_style, option.label))
+            else:
+                label_style = "bold fg:#ffffff" if focused else "fg:#d1d5db"
+                suffix = " ✔" if selected else ""
+                line.append((label_style, f"{option.label}{suffix}"))
+            lines.append(line)
+            if option.description and focused:
+                lines.append([("fg:#6b7280", f"     {option.description}")])
+        return lines
+
+    @staticmethod
+    def _preview_lines(state: QuestionState, *, is_review: bool) -> list[list[_Fragment]]:
+        if is_review:
+            return []
+        option = state.options[state.focused]
+        if not isinstance(option, TextOption) or not option.preview:
+            return []
+        lines: list[list[_Fragment]] = [[("fg:#6b7280", "Preview:")]]
+        for line in option.preview.strip().splitlines():
+            lines.append([("fg:#9ca3af", f"  {line}")])
+        return lines
+
+    @staticmethod
+    def _hint_text(multi_select: bool) -> str:
+        if multi_select:
+            return (
+                "Enter to toggle · Type on 'Type something' · Next goes to next page · "
+                "←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+            )
+        return (
+            "Enter to select · Type on 'Type something' · "
+            "←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+        )
+
+    @staticmethod
+    def _truncate_fragments(fragments: list[_Fragment], width: int) -> list[_Fragment]:
+        if not fragments:
+            return [("", "")]
+        available = max(width, 1)
+        remaining = available
+        rendered: list[_Fragment] = []
+        for style, text in fragments:
+            if remaining <= 0:
+                break
+            if len(text) <= remaining:
+                rendered.append((style, text))
+                remaining -= len(text)
+                continue
+            if remaining == 1:
+                rendered.append((style, "…"))
+            else:
+                rendered.append((style, text[: remaining - 1] + "…"))
+            remaining = 0
+        return rendered

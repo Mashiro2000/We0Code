@@ -104,9 +104,9 @@ class BaseContextBuilder(BaseModel, ABC):
         return None
 
     async def analyze_tools(
-        self,
-        user_text: str,
-        available_tools: List[SelectionCandidate],
+            self,
+            user_text: str,
+            available_tools: List[SelectionCandidate],
     ) -> Optional[List[str]]:
         return None
 

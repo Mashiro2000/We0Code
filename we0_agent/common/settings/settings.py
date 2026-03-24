@@ -14,6 +14,7 @@ from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.project.project import Project
 
+
 class SettingsPayloadBuilder:
     _MISSING = object()
 

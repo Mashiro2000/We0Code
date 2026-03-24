@@ -59,7 +59,8 @@
 
 ### 2.3 Standalone modal selectors
 
-这类界面不属于 prompt panel，也不属于 live overlay，而是 `slash.py` 直接用 `rich.Live + KeyboardListener` 跑出来的临时 modal：
+这类界面不属于 prompt panel，也不属于 live overlay，而是 `slash.py` 直接用 `rich.Live + KeyboardListener` 跑出来的临时
+modal：
 
 1. `/model` -> `_ModelSelector`
 2. `/resume` -> `_SessionSelector`
@@ -266,7 +267,8 @@
 
 ### 7.3 当前是否在 standalone selector
 
-如果你看到的是一个临时的 `Panel + ↑/↓ + Enter/Esc` 界面，并且它不是 prompt/live 里的 footer 区块，大概率就是 `slash.py` 直接跑起来的 selector。
+如果你看到的是一个临时的 `Panel + ↑/↓ + Enter/Esc` 界面，并且它不是 prompt/live 里的 footer 区块，大概率就是 `slash.py`
+直接跑起来的 selector。
 
 最典型的是：
 

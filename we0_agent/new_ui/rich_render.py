@@ -44,10 +44,10 @@ def rich_style_to_prompt_style(style: RichStyle | None) -> str:
 
 
 def renderable_to_styled_lines(
-    renderable: RenderableType,
-    *,
-    width: int,
-    height: int | None = None,
+        renderable: RenderableType,
+        *,
+        width: int,
+        height: int | None = None,
 ) -> list[StyledLine]:
     console = Console(
         force_terminal=True,
@@ -72,9 +72,9 @@ def renderable_to_styled_lines(
 
 
 def formatted_text_to_styled_lines(
-    formatted_text: Iterable[Fragment],
-    *,
-    width: int | None = None,
+        formatted_text: Iterable[Fragment],
+        *,
+        width: int | None = None,
 ) -> list[StyledLine]:
     lines: list[list[Fragment]] = [[]]
     for style, text in formatted_text:

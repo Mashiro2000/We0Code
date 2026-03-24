@@ -14,8 +14,8 @@ from loguru import logger
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.tasks import TaskV2
 from we0_agent.common.exceptions.exceptions import NotFoundError
-from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.path_resolver.path_resolver import PathResolver
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.utils.lock import Lock
 

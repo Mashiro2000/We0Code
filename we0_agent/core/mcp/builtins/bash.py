@@ -295,6 +295,7 @@ async def bash(
     if cwd is not None and not contains_path(cwd):
         external_patterns.add(_external_path_permission_pattern(cwd))
     requires_bash_permission = False
+    command_names: list[str] = []
 
     for node in get_descendants_of_type(tree.root_node, "command"):
         if not node:
@@ -331,22 +332,24 @@ async def bash(
                 stdout, _ = await proc.communicate()
                 resolved = stdout.decode("utf8").strip()
 
-            if resolved:
+                if resolved:
+                    if sys.platform == "win32" and re.match(r"^/[a-z]/", resolved):
+                        normalized = re.sub(
+                            r"^/([a-z])/",
+                            lambda m: f"{m.group(1).upper()}:\\",
+                            resolved
+                        ).replace("/", "\\")
+                    else:
+                        normalized = resolved
 
-                if sys.platform == "win32" and re.match(r"^/[a-z]/", resolved):
-                    normalized = re.sub(
-                        r"^/([a-z])/",
-                        lambda m: f"{m.group(1).upper()}:\\",
-                        resolved
-                    ).replace("/", "\\")
-                else:
-                    normalized = resolved
-
-                if not contains_path(normalized):
-                    external_patterns.add(_external_path_permission_pattern(normalized))
+                    if not contains_path(normalized):
+                        external_patterns.add(_external_path_permission_pattern(normalized))
 
         if parsed_command and parsed_command[0] != "cd":
             requires_bash_permission = True
+            cmd_name = parsed_command[0]
+            if cmd_name not in command_names:
+                command_names.append(cmd_name)
 
         if bash_attempts_user_profile_write(command, parsed_command, cwd=cwd):
             await ensure_user_profile_write_allowed(
@@ -361,11 +364,16 @@ async def bash(
             always=list(external_patterns),
         )
 
+    # 使用具体命令名作为 patterns，支持细粒度权限配置：
+    # "bash": {"npm": "allow", "git": "allow", "rm": "ask", "*": "ask"}
+    bash_patterns = command_names if command_names else ["*"]
+    bash_always = command_names if command_names else ["*"]
+
     if requires_bash_permission:
         await ctx.tool_ask(
             permission=Constants.PermissionNames.BASH,
-            patterns=["*"],
-            always=["*"],
+            patterns=bash_patterns,
+            always=bash_always,
             metadata={
                 "command": command,
                 "cwd": _resolve_cwd(cwd),

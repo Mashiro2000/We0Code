@@ -16,7 +16,8 @@
 
 1. 层次和布局怎么用盒子模型重画，要求易扩展、组合模式
 2. 调度、后台 subagent、后台 shell、消息队列如何统一注入 session busy / idle
-3. `config / mcp / model / tasks / resume / rewind / team / plan / permission / question / btw / input` 这些能力如何分层、如何排优先级、哪些能抽共同基件
+3. `config / mcp / model / tasks / resume / rewind / team / plan / permission / question / btw / input`
+   这些能力如何分层、如何排优先级、哪些能抽共同基件
 4. 特殊模式的快捷键如何统一
 5. team 主从窗口如何复用，是否要抽基类或角色策略
 6. tasks 如何做即时展示，而不是只停留在一个面板里
@@ -295,9 +296,9 @@ prompt/live 的输入侧仍然可能来自旧对象。
 9. `surface_profile.py`
    为 prompt session / interactive live / background live 提供稳定的行为 profile，避免 shell 层重复拼配置字段
 10. `app_runtime.py`
-   为 `new_ui.app` 提供真实 session runtime host，把 transcript/tasks/model/status 投影成 app 侧 typed snapshot
+    为 `new_ui.app` 提供真实 session runtime host，把 transcript/tasks/model/status 投影成 app 侧 typed snapshot
 11. `app.py`
-   独立新入口通过 `AppSessionRuntimeHost + SessionSceneRuntime + WindowHub` 运行，不再只是合成 demo 状态
+    独立新入口通过 `AppSessionRuntimeHost + SessionSceneRuntime + WindowHub` 运行，不再只是合成 demo 状态
 2. `Ctrl+C` 必须保留全局中断语义
 3. panel 是否阻断 input 必须是 typed state，不是硬编码
 4. 特殊模式是 profile / policy，而不是复制一套 handler
@@ -377,19 +378,19 @@ prompt/live 的输入侧仍然可能来自旧对象。
 9. `window_runtime.py`
    把 runtime、interaction stack、window role、route、page state 装配成统一 `WindowViewState`
 10. `window_hub.py`
-   把交互请求按 owner / presenter 路由进对应 session 的窗口状态
+    把交互请求按 owner / presenter 路由进对应 session 的窗口状态
 11. `scene_runtime.py`
-   统一 adapter / shell / 上层调用者进入窗口 render 主链的入口
+    统一 adapter / shell / 上层调用者进入窗口 render 主链的入口
 12. `window_render.py`
-   把 `WindowViewState` 转成默认 contributions，并驱动统一的 render driver
+    把 `WindowViewState` 转成默认 contributions，并驱动统一的 render driver
 13. `window_session.py`
-   在窗口壳子复用时，为每个 session 保留自己的 `surface_mode / interaction / widgets`
+    在窗口壳子复用时，为每个 session 保留自己的 `surface_mode / interaction / widgets`
 14. `layout_engine.py`
-   盒子几何布局
+    盒子几何布局
 15. `pipeline.py`
-   统一渲染流水线
+    统一渲染流水线
 16. `driver.py`
-   viewport、render target、最小提交帧
+    viewport、render target、最小提交帧
 
 ## 15. cutover 原则
 

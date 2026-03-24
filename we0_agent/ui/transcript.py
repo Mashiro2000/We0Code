@@ -251,11 +251,11 @@ def render_session_transcript(
                     part
                     for part in mwp.parts
                     if (
-                        isinstance(part, TextPart)
-                        and part.synthetic
-                        and not part.ignored
-                        and part.text.strip()
-                        and (part.metadata or {}).get("source") == "team_message"
+                            isinstance(part, TextPart)
+                            and part.synthetic
+                            and not part.ignored
+                            and part.text.strip()
+                            and (part.metadata or {}).get("source") == "team_message"
                     )
                 ]
                 for teammate_part in teammate_parts:

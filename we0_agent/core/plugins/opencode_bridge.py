@@ -25,10 +25,10 @@ _T = TypeVar("_T", bound=BaseModel)
 
 
 def load_opencode_plugin(
-    entry: str | Path,
-    *,
-    export_name: str | None = None,
-    runtime: _JS_RUNTIME = "auto",
+        entry: str | Path,
+        *,
+        export_name: str | None = None,
+        runtime: _JS_RUNTIME = "auto",
 ) -> Plugin:
     entry_path = Path(entry).expanduser()
 
@@ -47,12 +47,12 @@ def load_opencode_plugin(
 
 class _OpenCodeBridgePlugin(Mapping[str, Callable[..., Any]]):
     def __init__(
-        self,
-        *,
-        entry_path: Path,
-        export_name: str | None,
-        runtime: _JS_RUNTIME,
-        context: PluginContext,
+            self,
+            *,
+            entry_path: Path,
+            export_name: str | None,
+            runtime: _JS_RUNTIME,
+            context: PluginContext,
     ) -> None:
         self._entry_path = entry_path
         self._export_name = export_name
@@ -307,9 +307,9 @@ def _build_bridge_command(runtime_name: Literal["node", "bun"], runtime_binary: 
 
 
 def _resolve_js_runtime(
-    entry_path: Path,
-    *,
-    preferred: _JS_RUNTIME = "auto",
+        entry_path: Path,
+        *,
+        preferred: _JS_RUNTIME = "auto",
 ) -> tuple[Literal["node", "bun"], str]:
     if preferred == "node":
         return "node", _resolve_node_binary()

@@ -17,6 +17,7 @@ from we0_agent.new_ui.runtime_state import (
 )
 from we0_agent.new_ui.spec import LiveOverlayKind
 from we0_agent.new_ui.widget import ChoiceItem, CommandItem, StreamLine, Widget, WidgetFactory
+from we0_agent.ui.mcp_panel import McpPanel
 from we0_agent.ui.prompt import (
     format_prompt_badge,
     format_thinking_token_status,
@@ -24,9 +25,8 @@ from we0_agent.ui.prompt import (
     get_current_prompt_hint,
 )
 from we0_agent.ui.question_ui import QuestionSelectionUI, ReviewOption, TextOption, TypeSomethingOption
-from we0_agent.ui.mcp_panel import McpPanel
 from we0_agent.ui.tasks.models import TaskItem
-from we0_agent.ui.tasks_panel import TaskPanel, build_task_snapshot
+from we0_agent.ui.tasks_panel import TaskPanel
 from we0_agent.ui.team_panel import TeamPanel
 from we0_agent.ui.visualize import _PermissionPanel
 
@@ -358,12 +358,14 @@ class PromptBridgeSnapshotFactory:
                 ),
                 header_lines=(
                     "  Manage MCP servers",
-                    f"  {mcp_panel._snapshot.total_count} server" + ("s" if mcp_panel._snapshot.total_count != 1 else ""),
+                    f"  {mcp_panel._snapshot.total_count} server" + (
+                        "s" if mcp_panel._snapshot.total_count != 1 else ""),
                     "",
                     "  mcp",
                 ) if any(section.title in {"stdio", "sse", "http"} for section in mcp_panel._snapshot.sections) else (
                     "  Manage MCP servers",
-                    f"  {mcp_panel._snapshot.total_count} server" + ("s" if mcp_panel._snapshot.total_count != 1 else ""),
+                    f"  {mcp_panel._snapshot.total_count} server" + (
+                        "s" if mcp_panel._snapshot.total_count != 1 else ""),
                 ),
                 footer_hint="  ↑↓ to navigate · Enter to confirm · Esc to cancel",
                 view_kind="mcp_list",
@@ -386,12 +388,12 @@ class PromptBridgeSnapshotFactory:
                     )
                     for member in snapshot.members
                 ) + (
-                    BridgeCommandEntry(
-                        command_id=TeamPanel.HIDE_SELECTION,
-                        label="hide",
-                        active=selected_name == TeamPanel.HIDE_SELECTION,
-                    ),
-                ),
+                          BridgeCommandEntry(
+                              command_id=TeamPanel.HIDE_SELECTION,
+                              label="hide",
+                              active=selected_name == TeamPanel.HIDE_SELECTION,
+                          ),
+                      ),
                 focused_index=PromptBridgeSnapshotFactory._focused_index(
                     selected_key=selected_name,
                     keys=keys,
@@ -580,7 +582,8 @@ class PromptBridgeSnapshotFactory:
         content_width = 62
         top = f"  ╭{'─' * (content_width + 2)}╮"
         bottom = f"  ╰{'─' * (content_width + 2)}╯"
-        body = [f"  │ {PromptBridgeSnapshotFactory._truncate(line, content_width + 1).ljust(content_width)} │" for line in visible]
+        body = [f"  │ {PromptBridgeSnapshotFactory._truncate(line, content_width + 1).ljust(content_width)} │" for line
+                in visible]
         return tuple([top, *body, bottom])
 
     @staticmethod
@@ -810,12 +813,12 @@ class LiveBridgeSnapshotFactory:
                 )
                 for member in members
             ) + (
-                BridgeCommandEntry(
-                    command_id=TeamPanel.HIDE_SELECTION,
-                    label="hide",
-                    active=selected_name == TeamPanel.HIDE_SELECTION,
-                ),
-            ),
+                      BridgeCommandEntry(
+                          command_id=TeamPanel.HIDE_SELECTION,
+                          label="hide",
+                          active=selected_name == TeamPanel.HIDE_SELECTION,
+                      ),
+                  ),
             focused_index=PromptBridgeSnapshotFactory._focused_index(
                 selected_key=selected_name,
                 keys=keys,

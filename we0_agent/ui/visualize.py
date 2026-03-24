@@ -673,9 +673,11 @@ class LiveView:
             slash_completions: list[CompletionItem] | None = None,
             file_root: Path | None = None,
             initial_team_notices: list[tuple[str, str]] | None = None,
+            auto_exit_on_idle: bool = False,
     ) -> None:
         self._session_id = session_id
         self._cancel_event = cancel_event
+        self._auto_exit_on_idle = auto_exit_on_idle
         self._interactive_keyboard = interactive_keyboard
         self._streaming_updates = streaming_updates
         self._queue_user_message_cb = queue_user_message_cb
@@ -690,6 +692,7 @@ class LiveView:
         self._draft_provider = draft_provider
         self._draft_setter = draft_setter
         self._input_buffer: str = self._load_draft_for_session(session_id) if interactive_keyboard else ""
+        self._input_cursor: int = len(self._input_buffer)
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
         self._task_summary_snapshot = SessionTaskSummarySnapshot()
         self._team_panel_store = TeamPanelStore()
@@ -732,7 +735,7 @@ class LiveView:
         self._default_content_status = default_content_status
         self._show_thinking_footer = show_thinking_footer
         self._idle_started_at = time.monotonic()
-        self._input_frame = InputFrameRenderer()
+        self._input_frame = InputFrameRenderer(border_style="fg:#9ca3af")
 
         self._need_recompose = False
         self._pending_idle_exit = False
@@ -924,23 +927,42 @@ class LiveView:
 
     def _set_input_buffer(self, text: str) -> None:
         self._input_buffer = text
+        self._input_cursor = len(text)
         self._sync_input_draft()
         if self._completer is not None:
             self._completer.update(self._input_buffer)
 
     def _append_input_text(self, text: str) -> None:
-        self._input_buffer += text
+        pos = self._input_cursor
+        self._input_buffer = self._input_buffer[:pos] + text + self._input_buffer[pos:]
+        self._input_cursor = pos + len(text)
         self._sync_input_draft()
         if self._completer is not None:
             self._completer.update(self._input_buffer)
 
     def _pop_input_char(self) -> None:
-        if not self._input_buffer:
+        pos = self._input_cursor
+        if pos <= 0 or not self._input_buffer:
             return
-        self._input_buffer = self._input_buffer[:-1]
+        self._input_buffer = self._input_buffer[:pos - 1] + self._input_buffer[pos:]
+        self._input_cursor = pos - 1
         self._sync_input_draft()
         if self._completer is not None:
             self._completer.update(self._input_buffer)
+
+    def _move_input_cursor_left(self) -> None:
+        if self._input_cursor > 0:
+            self._input_cursor -= 1
+
+    def _move_input_cursor_right(self) -> None:
+        if self._input_cursor < len(self._input_buffer):
+            self._input_cursor += 1
+
+    def _move_input_cursor_home(self) -> None:
+        self._input_cursor = 0
+
+    def _move_input_cursor_end(self) -> None:
+        self._input_cursor = len(self._input_buffer)
 
     def _set_question_input_buffer(self, text: str) -> None:
         self._question_input_buffer = text
@@ -1385,7 +1407,7 @@ class LiveView:
         if status.get("type") == "idle" and self._cancel_event is not None:
             # Interactive LiveView may immediately continue into a queued follow-up turn.
             # Defer closing until the owner flow decides the foreground run is truly done.
-            if self._interactive_keyboard:
+            if self._interactive_keyboard and not self._auto_exit_on_idle:
                 self._pending_idle_exit = True
                 self._need_recompose = True
                 return
@@ -1710,14 +1732,30 @@ class LiveView:
         width = max(console.width - 1, 1)
         prompt = Text(f"{PROMPT_SYMBOL} ", style=self._current_prompt_symbol_style())
         if self._interactive_keyboard:
-            if self._input_buffer:
-                prompt.append(self._input_buffer, style="white")
-            if active:
+            buf = self._input_buffer
+            pos = min(self._input_cursor, len(buf))
+            if buf:
+                before = buf[:pos]
+                after = buf[pos:]
+                if before:
+                    prompt.append(before, style="white")
+                if active:
+                    if after:
+                        prompt.append(after[0], style="black on white")
+                        if after[1:]:
+                            prompt.append(after[1:], style="white")
+                    else:
+                        prompt.append(TERMINAL_BLOCK_CURSOR, style="grey50")
+                else:
+                    if after:
+                        prompt.append(after, style="white")
+            elif active:
                 prompt.append(TERMINAL_BLOCK_CURSOR, style="grey50")
+        bottom_toolbar = self._compose_input_bottom_toolbar(width)
         return Group(
             self._compose_input_top_block(width),
             prompt,
-            self._compose_input_bottom_toolbar(width),
+            bottom_toolbar,
         )
 
     def _compose_waiting_hint(self, *, align_under_status_text: bool = False) -> RenderableType:
@@ -1734,22 +1772,11 @@ class LiveView:
             return Text("")
         snapshot = get_processing_snapshot()
         has_task_summary = (
-            self._interactive_keyboard
-            and not self._is_team_session()
-            and self._task_summary_snapshot.total_count > 0
+                self._interactive_keyboard
+                and not self._is_team_session()
+                and self._task_summary_snapshot.total_count > 0
         )
-        has_incomplete_tasks = self._task_summary_snapshot.total_count > self._task_summary_snapshot.completed_count
         if not snapshot.active:
-            if has_task_summary and has_incomplete_tasks:
-                status = Text(
-                    format_activity_status_head(
-                        "Processing…",
-                        frame=activity_status_frame(),
-                    ),
-                    style="grey70",
-                )
-                status.append(" (tasks pending)", style="grey50")
-                return status
             return Text("")
         label = activity_status_label(
             task_aware_activity_status(snapshot.status, has_task_summary=has_task_summary)
@@ -1780,6 +1807,8 @@ class LiveView:
                 not self._interactive_keyboard
                 or self._is_team_session()
                 or self._task_summary_snapshot.total_count <= 0
+                or self._permission_panel is not None
+                or self._question_panel is not None
         ):
             return Text("")
         return render_session_task_summary_rich(
@@ -1825,11 +1854,13 @@ class LiveView:
                 )
                 panel_height = max(console.height - reserved_height, 4)
                 parts.append(self._btw_panel.render(max_height=panel_height))
+            elif self._question_panel is not None:
+                parts.append(self._question_panel.render())
+            elif self._permission_panel is not None:
+                parts.append(self._permission_panel.render())
             elif self._should_render_live_input_frame():
                 parts.append(
-                    self._compose_input_frame(
-                        active=self._question_panel is None and self._permission_panel is None
-                    )
+                    self._compose_input_frame(active=True)
                 )
                 if self._completer is not None:
                     completions = self._completer.render()
@@ -1914,12 +1945,12 @@ class LiveView:
 
     def _can_expand_team_panel_with_down(self) -> bool:
         return (
-            self._interactive_keyboard
-            and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
-            and not self._team_panel_selection_active
-            and self._permission_panel is None
-            and not self._input_buffer
-            and not (self._completer is not None and self._completer.is_active)
+                self._interactive_keyboard
+                and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
+                and not self._team_panel_selection_active
+                and self._permission_panel is None
+                and not self._input_buffer
+                and not (self._completer is not None and self._completer.is_active)
         )
 
     def _open_team_panel_selection(self) -> bool:
@@ -2017,9 +2048,9 @@ class LiveView:
 
     def _should_render_live_input_frame(self) -> bool:
         return (
-            self._interactive_keyboard
-            and self._permission_panel is None
-            and self._question_panel is None
+                self._interactive_keyboard
+                and self._permission_panel is None
+                and self._question_panel is None
         )
 
     @staticmethod
@@ -2082,11 +2113,18 @@ class LiveView:
             return True
         if event != KeyEvent.ESCAPE:
             return False
+        # ESC 优先清除 input buffer，buffer 空时才中断
         if self._interactive_keyboard and (
                 self._session_queue_user_message_cb is not None
                 or self._queue_user_message_cb is not None
         ) and self._input_buffer:
-            return False
+            self._set_input_buffer("")
+            self._need_recompose = True
+            return True
+        # auto_exit_on_idle 模式（team watch）：idle 时 ESC 直接退出 view
+        if self._auto_exit_on_idle and self._pending_idle_exit:
+            self._cancel_event.set()
+            return True
         SessionPrompt.cancel(self._session_id)
         if not self._interactive_keyboard:
             self._cancel_event.set()
@@ -2117,16 +2155,6 @@ class LiveView:
 
     def compose(self) -> RenderableType:
         blocks = self._iter_render_blocks()
-
-        if self._question_panel is not None:
-            if blocks:
-                blocks.append(Text(""))
-            blocks.append(self._question_panel.render())
-
-        if self._permission_panel is not None:
-            if blocks:
-                blocks.append(Text(""))
-            blocks.append(self._permission_panel.render())
 
         if blocks:
             body = Group(Text(""), *blocks)
@@ -2349,9 +2377,9 @@ class LiveView:
             item.info.parent_id
             for item in history
             if (
-                isinstance(item.info, AssistantMessage)
-                and item.info.finish is None
-                and bool(item.info.parent_id)
+                    isinstance(item.info, AssistantMessage)
+                    and item.info.finish is None
+                    and bool(item.info.parent_id)
             )
         }
         self._hydrating_history = True
@@ -2360,8 +2388,8 @@ class LiveView:
                 self._on_message_updated(SimpleNamespace(payload=SimpleNamespace(info=item.info)))
                 replayed_team_part_ids: set[str] = set()
                 should_replay_team_parts = (
-                    self._replay_finished_history
-                    or item.info.id in unfinished_parent_ids
+                        self._replay_finished_history
+                        or item.info.id in unfinished_parent_ids
                 )
                 if should_replay_team_parts:
                     for part in item.parts:
@@ -2660,6 +2688,30 @@ class LiveView:
                                     live.update(self.compose(), refresh=True)
                                     self._need_recompose = False
                                     return
+                            case KeyEvent.LEFT:
+                                self._move_input_cursor_left()
+                                self._need_recompose = True
+                                live.update(self.compose(), refresh=True)
+                                self._need_recompose = False
+                                return
+                            case KeyEvent.RIGHT:
+                                self._move_input_cursor_right()
+                                self._need_recompose = True
+                                live.update(self.compose(), refresh=True)
+                                self._need_recompose = False
+                                return
+                            case KeyEvent.CTRL_A:
+                                self._move_input_cursor_home()
+                                self._need_recompose = True
+                                live.update(self.compose(), refresh=True)
+                                self._need_recompose = False
+                                return
+                            case KeyEvent.CTRL_E:
+                                self._move_input_cursor_end()
+                                self._need_recompose = True
+                                live.update(self.compose(), refresh=True)
+                                self._need_recompose = False
+                                return
                             case KeyEvent.BACKSPACE:
                                 if self._input_buffer:
                                     self._pop_input_char()

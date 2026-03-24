@@ -13,6 +13,7 @@ from we0_agent.ui.console import console
 from we0_agent.ui.layout import WelcomeCardModel, WelcomeCardRenderer
 
 _WELCOME_CARD_RENDERER = WelcomeCardRenderer()
+_cached_greeting: str | None = None
 
 _WELCOME_GREETINGS: tuple[str, ...] = (
     "Ready when you are.",
@@ -45,7 +46,10 @@ def _pick_info(info_items: list[WelcomeInfoItem], key: str, default: str = "") -
 
 
 def _random_welcome_greeting() -> str:
-    return random.choice(_WELCOME_GREETINGS)
+    global _cached_greeting
+    if _cached_greeting is None:
+        _cached_greeting = random.choice(_WELCOME_GREETINGS)
+    return _cached_greeting
 
 
 def _render_log_label(log_path: str) -> Text:

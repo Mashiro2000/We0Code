@@ -233,6 +233,11 @@ class WelcomeCardRenderer:
         self._brand_color = brand_color
         self._accent_color = accent_color
         self._logo_lines = logo_lines
+        # 缓存首次渲染的随机样式，resize repaint 时保持颜色一致
+        self._cached_frame_style: str | None = None
+        self._cached_title_style: str | None = None
+        self._cached_logo_style: str | None = None
+        self._cached_greeting_style: str | None = None
 
     @staticmethod
     def _clamp(value: int, lower: int, upper: int) -> int:
@@ -264,10 +269,15 @@ class WelcomeCardRenderer:
         return self._clamp(preferred, lower, upper)
 
     def render(self, model: WelcomeCardModel, *, terminal_width: int) -> Panel:
-        frame_style = _random_frame_style()
-        title_style = _random_title_style()
-        logo_style = _random_logo_style()
-        greeting_style = _random_greeting_style()
+        if self._cached_frame_style is None:
+            self._cached_frame_style = _random_frame_style()
+            self._cached_title_style = _random_title_style()
+            self._cached_logo_style = _random_logo_style()
+            self._cached_greeting_style = _random_greeting_style()
+        frame_style: str = self._cached_frame_style
+        title_style: str = self._cached_title_style or _random_title_style()
+        logo_style: str = self._cached_logo_style or _random_logo_style()
+        greeting_style: str = self._cached_greeting_style or _random_greeting_style()
         logo_padding = _leading_logo_padding(self._logo_lines)
         left_group = Group(
             Text(f"{logo_padding}{model.greeting}", style=greeting_style),

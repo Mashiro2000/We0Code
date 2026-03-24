@@ -7,7 +7,6 @@ if TYPE_CHECKING:
     from we0_agent.core.session.message import MessageModel
     from we0_agent.ui.prompt import PromptMode, PromptStatus
 
-
 ActivityStatus = Literal["compacting", "processing", "responding"]
 PromptImagePayload = Mapping[str, object]
 

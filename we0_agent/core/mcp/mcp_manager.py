@@ -39,6 +39,7 @@ class MCPServerManager:
     _configured_tool_access: Dict[str, ToolAccess] = {}
     _external_transports: Dict[str, object] = {}
     _runtime_statuses: Dict[str, MCPServerRuntimeStatus] = {}
+    _deferred_connect_task: asyncio.Task[None] | None = None
 
     @staticmethod
     def get_main_mcp() -> FastMCP:
@@ -49,6 +50,9 @@ class MCPServerManager:
     @staticmethod
     def reset():
         """重置所有状态（用于测试或重新初始化）"""
+        if MCPServerManager._deferred_connect_task is not None:
+            MCPServerManager._deferred_connect_task.cancel()
+            MCPServerManager._deferred_connect_task = None
         MCPServerManager._main_mcp = None
         MCPServerManager._builtin_cache.clear()
         MCPServerManager._builtin_tool_names.clear()
@@ -60,9 +64,12 @@ class MCPServerManager:
 
     @staticmethod
     async def reload() -> None:
+        """重新加载所有 MCP server（同步等待外部连接完成）。"""
         await MCPServerManager.close_external_transports()
         MCPServerManager.reset()
         await MCPServerManager.initialize()
+        # reload 是用户主动操作（如 reconnect），等待后台连接完成
+        await MCPServerManager.await_deferred_connect()
 
     @staticmethod
     async def close_external_transports() -> None:
@@ -107,7 +114,7 @@ class MCPServerManager:
     def _set_runtime_status(
             server_name: str,
             *,
-            state: str,
+            state: str,  # MCPServerRuntimeStatus.state literal
             active_tool_count: int = 0,
             total_tool_count: int = 0,
             error: str | None = None,
@@ -121,13 +128,19 @@ class MCPServerManager:
 
     @staticmethod
     async def initialize():
-        """初始化：加载所有 builtin + 外部 MCP 到主实例"""
+        """初始化：加载所有 builtin + 外部 MCP 到主实例。
+
+        Builtin 工具同步加载；外部 MCP server 在后台异步连接，不阻塞启动。
+        """
         mcp = MCPServerManager.get_main_mcp()
         MCPServerManager._builtin_tool_names.clear()
         MCPServerManager._module_tool_names.clear()
         MCPServerManager._runtime_statuses.clear()
         await MCPServerManager.load_builtins_from_config(mcp)
-        await MCPServerManager.load_servers_from_config(mcp)
+
+        # 外部 MCP server: 先标记 connecting 状态，然后后台异步连接
+        MCPServerManager._schedule_deferred_external_connect(mcp)
+
         builtin_configs_by_module = await MCPServerManager._get_effective_builtin_configs_by_module()
         # 缓存 builtin 工具名，initialize 后只需一次 list_tools
         for module_spec, mcp_instance in MCPServerManager._builtin_cache.items():
@@ -139,7 +152,44 @@ class MCPServerManager:
                 tool_names.add(t.name)
             MCPServerManager._module_tool_names[module_spec] = tool_names
 
-        logger.info("MCPServerManager initialized")
+        logger.info("MCPServerManager initialized (external servers connecting in background)")
+
+    @staticmethod
+    def _schedule_deferred_external_connect(target_mcp: FastMCP) -> None:
+        """为所有 enabled 外部 server 设置 connecting 状态，然后启动后台连接 task。"""
+        config = get_mcp_config_loader()
+        external_servers = {
+            name: server for name, server in config.get_enabled_servers().items()
+            if not isinstance(server, BuiltinMCPServer)
+        }
+        if not external_servers:
+            logger.info("  No external MCP servers to connect")
+            return
+
+        # 先给所有外部 server 标记为 connecting
+        for name in external_servers:
+            MCPServerManager._set_runtime_status(name, state="connecting")
+
+        async def _connect_all() -> None:
+            try:
+                await MCPServerManager.load_servers_from_config(target_mcp)
+            except Exception as exc:
+                logger.error("[mcp] deferred external connect failed: {}", exc)
+
+        MCPServerManager._deferred_connect_task = asyncio.create_task(_connect_all())
+
+    @staticmethod
+    async def await_deferred_connect() -> None:
+        """等待后台外部 MCP 连接完成。由 reload() 等需要同步等待的场景调用。"""
+        task = MCPServerManager._deferred_connect_task
+        if task is None or task.done():
+            return
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.error("[mcp] await_deferred_connect error: {}", exc)
 
     @staticmethod
     def get_module_tool_names(module_spec: str) -> set[str]:

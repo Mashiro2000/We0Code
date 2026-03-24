@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import random
-from pathlib import Path
 import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final, Literal
 
 from prompt_toolkit.application import Application
@@ -30,9 +30,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from we0_agent.new_ui.canvas_renderer import DefaultWidgetPresenter
-from we0_agent.core.commands import CommandRegistry, CommandSpec, SlashCommandParser
 from we0_agent.core.background.cron_scheduler import CronSchedulerManager
+from we0_agent.core.commands import CommandRegistry, CommandSpec, SlashCommandParser
 from we0_agent.core.log import current_log_file
 from we0_agent.core.project.bootstrap import instance_bootstrap_background, instance_bootstrap_foreground
 from we0_agent.core.project.instance import Instance
@@ -44,6 +43,7 @@ from we0_agent.new_ui.app_runtime import (
     AppSessionRuntimeHost,
     AppTaskItem,
 )
+from we0_agent.new_ui.canvas_renderer import DefaultWidgetPresenter
 from we0_agent.new_ui.driver import MemoryRenderTarget, StaticViewportProvider
 from we0_agent.new_ui.geometry import Size
 from we0_agent.new_ui.interaction_event import (
@@ -72,12 +72,12 @@ from we0_agent.new_ui.runtime_state import (
     SessionMode,
     SessionRuntimeController,
 )
+from we0_agent.new_ui.scene_runtime import SessionSceneRenderRequest, SessionSceneRuntime
 from we0_agent.new_ui.spec import BodyAnchorMode, BoxSlot, LiveOverlayKind, ModalKind, SurfaceMode
 from we0_agent.new_ui.surface import WidgetBundle
 from we0_agent.new_ui.theme import ChromeTheme, ThemeLibrary
 from we0_agent.new_ui.widget import ChoiceItem, CommandItem, StreamLine, Widget, WidgetFactory
 from we0_agent.new_ui.window import InteractionOrigin, InteractionRequestContext, WindowRole
-from we0_agent.new_ui.scene_runtime import SessionSceneRenderRequest, SessionSceneRuntime
 from we0_agent.new_ui.window_hub import WindowHubUpdate
 from we0_agent.ui.activity_animation import scan_activity_formatted_text
 from we0_agent.ui.activity_status import (
@@ -295,19 +295,19 @@ class NewUiAppModel:
         self._runtime_submitter = submitter
 
     def bind_session_actions(
-        self,
-        *,
-        new_session: Callable[[], None] | None = None,
-        resume_session: Callable[[str], None] | None = None,
+            self,
+            *,
+            new_session: Callable[[], None] | None = None,
+            resume_session: Callable[[str], None] | None = None,
     ) -> None:
         self._new_session_requester = new_session
         self._resume_session_requester = resume_session
 
     def bind_mcp_actions(
-        self,
-        *,
-        refresh: Callable[[], None] | None = None,
-        run_action: Callable[[str, str], None] | None = None,
+            self,
+            *,
+            refresh: Callable[[], None] | None = None,
+            run_action: Callable[[str, str], None] | None = None,
     ) -> None:
         self._mcp_refresh_requester = refresh
         self._mcp_action_requester = run_action
@@ -768,11 +768,11 @@ class NewUiAppModel:
     def _can_start_escape_sequence(self) -> bool:
         snapshot = self._interaction_snapshot()
         return (
-            snapshot.modal is None
-            and snapshot.overlay_lane.active is None
-            and snapshot.panel is None
-            and snapshot.input_state is not None
-            and snapshot.key_context().input_active
+                snapshot.modal is None
+                and snapshot.overlay_lane.active is None
+                and snapshot.panel is None
+                and snapshot.input_state is not None
+                and snapshot.key_context().input_active
         )
 
     def _handle_command(self, command: str) -> None:
@@ -1141,7 +1141,8 @@ class NewUiAppModel:
             return str(Path.cwd().resolve())
 
     def _open_panel(self, kind: PanelSurfaceKind) -> None:
-        if kind in {PanelSurfaceKind.TASKS, PanelSurfaceKind.MCP, PanelSurfaceKind.CONFIG, PanelSurfaceKind.PROMPT_PERMISSION}:
+        if kind in {PanelSurfaceKind.TASKS, PanelSurfaceKind.MCP, PanelSurfaceKind.CONFIG,
+                    PanelSurfaceKind.PROMPT_PERMISSION}:
             self.surface_mode = SurfaceMode.PROMPT
         if kind == PanelSurfaceKind.TASKS:
             self._task_panel_state[self.current_session_id] = TaskPanelViewState()
@@ -1450,11 +1451,11 @@ class NewUiAppModel:
             )
 
     def _widget_bundle(
-        self,
-        *,
-        viewport: Size,
-        animated_cursor: bool = False,
-        include_docks: bool = True,
+            self,
+            *,
+            viewport: Size,
+            animated_cursor: bool = False,
+            include_docks: bool = True,
     ) -> WidgetBundle:
         state = self._cached_state()
         input_widgets = self._input_widgets(viewport, animated_cursor=animated_cursor) if include_docks else ()
@@ -1528,8 +1529,8 @@ class NewUiAppModel:
         local_lines = self._local_body_lines(width=body_width)
         session_lines = self._backend_body_lines(width=body_width)
         if self._should_keep_welcome_card(
-            session_lines=session_lines,
-            local_lines=local_lines,
+                session_lines=session_lines,
+                local_lines=local_lines,
         ):
             widgets.append(self._welcome_widget(viewport))
         elif session_lines or local_lines:
@@ -1561,10 +1562,10 @@ class NewUiAppModel:
         return BodyAnchorMode.TOP if self._should_keep_welcome_card() else BodyAnchorMode.BOTTOM
 
     def _should_keep_welcome_card(
-        self,
-        *,
-        session_lines: tuple[StreamLine, ...] | None = None,
-        local_lines: tuple[StreamLine, ...] | None = None,
+            self,
+            *,
+            session_lines: tuple[StreamLine, ...] | None = None,
+            local_lines: tuple[StreamLine, ...] | None = None,
     ) -> bool:
         block_count = len(self._transcript[self.current_session_id]) + len(
             self._backend_transcript.get(self.current_session_id, ())
@@ -1577,9 +1578,9 @@ class NewUiAppModel:
         resolved_local_lines = local_lines or tuple()
         runtime = self._runtime_for(self.current_session_id).snapshot()
         return (
-            runtime.activity.kind != SessionActivityKind.IDLE
-            and not resolved_session_lines
-            and not resolved_local_lines
+                runtime.activity.kind != SessionActivityKind.IDLE
+                and not resolved_session_lines
+                and not resolved_local_lines
         )
 
     @staticmethod
@@ -1680,7 +1681,8 @@ class NewUiAppModel:
                     title="btw",
                     lines=(
                         StreamLine(line_id="btw:question", source="system", text="What if presenter is not the owner?"),
-                        StreamLine(line_id="btw:answer", source="assistant", text="Route by owner, present in active window."),
+                        StreamLine(line_id="btw:answer", source="assistant",
+                                   text="Route by owner, present in active window."),
                         StreamLine(line_id="btw:hint", source="system", text="Press Enter or Esc to dismiss."),
                     ),
                 ),
@@ -1800,10 +1802,10 @@ class NewUiAppModel:
         )
 
     def _render_transcript_lines(
-        self,
-        transcript_lines: list[StreamLine] | tuple[StreamLine, ...],
-        *,
-        width: int,
+            self,
+            transcript_lines: list[StreamLine] | tuple[StreamLine, ...],
+            *,
+            width: int,
     ) -> tuple[StreamLine, ...]:
         rendered: list[StreamLine] = []
         previous_group: str | None = None
@@ -1811,11 +1813,11 @@ class NewUiAppModel:
         for line in transcript_lines:
             current_group = self._transcript_group_key(line)
             if (
-                rendered
-                and previous_group is not None
-                and current_group != previous_group
-                and previous_source is not None
-                and line.source != previous_source
+                    rendered
+                    and previous_group is not None
+                    and current_group != previous_group
+                    and previous_source is not None
+                    and line.source != previous_source
             ):
                 rendered.append(
                     StreamLine(
@@ -1846,10 +1848,10 @@ class NewUiAppModel:
         return line_id
 
     def _expand_transcript_line(
-        self,
-        line: StreamLine,
-        *,
-        width: int,
+            self,
+            line: StreamLine,
+            *,
+            width: int,
     ) -> tuple[StreamLine, ...]:
         formatted_lines = self._transcript_formatted_lines(line.source, line.text, width=width)
         if not formatted_lines:
@@ -1877,7 +1879,8 @@ class NewUiAppModel:
         width = max(viewport.width, 1)
         card = WelcomeCardModel(
             app_name="we0",
-            model_name=self._backend_snapshot.get(self.current_session_id, AppRuntimeSnapshot(session_id=None, status_kind="idle")).model_label or "unknown",
+            model_name=self._backend_snapshot.get(self.current_session_id, AppRuntimeSnapshot(session_id=None,
+                                                                                              status_kind="idle")).model_label or "unknown",
             cwd=str(Path.cwd()),
             log_path=str(current_log_file(self.current_session_id)),
             tips_title="Tips for getting started",
@@ -1945,11 +1948,11 @@ class NewUiAppModel:
         return self._formatted_text_lines(formatted, width=width)
 
     def _legacy_input_prompt_lines(
-        self,
-        *,
-        text: str,
-        placeholder: str,
-        cursor_visible: bool,
+            self,
+            *,
+            text: str,
+            placeholder: str,
+            cursor_visible: bool,
     ) -> list[tuple[tuple[str, str], ...]]:
         runtime = self._runtime_for(self.current_session_id).snapshot()
         if runtime.mode == SessionMode.SHELL:
@@ -2079,10 +2082,10 @@ class NewUiAppModel:
 
     @classmethod
     def _formatted_text_lines(
-        cls,
-        value: FormattedText,
-        *,
-        width: int,
+            cls,
+            value: FormattedText,
+            *,
+            width: int,
     ) -> list[tuple[tuple[str, str], ...]]:
         lines: list[list[tuple[str, str]]] = [[]]
         for style, text in cls._plain_formatted_fragments(value):
@@ -2116,7 +2119,7 @@ class NewUiAppModel:
 
     @staticmethod
     def _flatten_formatted_lines(
-        lines: list[tuple[tuple[str, str], ...]] | tuple[tuple[tuple[str, str], ...], ...],
+            lines: list[tuple[tuple[str, str], ...]] | tuple[tuple[tuple[str, str], ...], ...],
     ) -> list[tuple[str, str]]:
         fragments: list[tuple[str, str]] = []
         normalized = list(lines)
@@ -2127,11 +2130,11 @@ class NewUiAppModel:
         return fragments
 
     def _transcript_formatted_lines(
-        self,
-        source: str,
-        text: str,
-        *,
-        width: int,
+            self,
+            source: str,
+            text: str,
+            *,
+            width: int,
     ) -> tuple[tuple[tuple[str, str], ...], ...]:
         normalized = text.rstrip("\n")
         if source == "user":
@@ -2158,10 +2161,10 @@ class NewUiAppModel:
         return ((("", normalized[: max(width, 0)]),),) if normalized else (tuple(),)
 
     def _user_transcript_formatted_lines(
-        self,
-        text: str,
-        *,
-        width: int,
+            self,
+            text: str,
+            *,
+            width: int,
     ) -> tuple[tuple[tuple[str, str], ...], ...]:
         lines = text.splitlines() or [""]
         fragments: list[tuple[tuple[str, str], ...]] = []
@@ -2771,9 +2774,9 @@ class NewUiAppModel:
         return "processing"
 
     def _set_activity_banner_status(
-        self,
-        session_id: str,
-        status: ActivityStatus | None,
+            self,
+            session_id: str,
+            status: ActivityStatus | None,
     ) -> None:
         current = self._activity_banner_state.get(session_id, ActivityBannerState())
         if status is None:
@@ -3088,7 +3091,8 @@ class NewUiAppModel:
     def _bind_scene_windows(self) -> None:
         active_session_id = self.current_session_id
         for index, profile in enumerate(self._window_profiles):
-            runtime = self._runtime if profile.session_id == self.session_id else self._runtime_by_session.get(profile.session_id)
+            runtime = self._runtime if profile.session_id == self.session_id else self._runtime_by_session.get(
+                profile.session_id)
             if runtime is None:
                 runtime = SessionRuntimeController(session_id=profile.session_id)
             self._runtime_by_session[profile.session_id] = runtime
@@ -3163,9 +3167,9 @@ class NewUiAppModel:
             return
         target = SurfaceMode.PROMPT if status_kind == "idle" else SurfaceMode.LIVE
         if target == SurfaceMode.PROMPT and (
-            state.interaction.modal is not None
-            or state.interaction.overlay_lane.active is not None
-            or state.interaction.panel is not None
+                state.interaction.modal is not None
+                or state.interaction.overlay_lane.active is not None
+                or state.interaction.panel is not None
         ):
             return
         if state.surface_mode == target:
@@ -3213,10 +3217,10 @@ class NewUiAppModel:
 
 class NewUiTerminalApp:
     def __init__(
-        self,
-        model: NewUiAppModel | None = None,
-        *,
-        backend: AppSessionRuntimeHost | None = None,
+            self,
+            model: NewUiAppModel | None = None,
+            *,
+            backend: AppSessionRuntimeHost | None = None,
     ) -> None:
         self.model = model or NewUiAppModel()
         self._backend = backend
@@ -3650,6 +3654,7 @@ class NewUiTerminalApp:
         self.model.apply_backend_snapshot(snapshot)
         if refresh_sessions:
             await self._refresh_recent_sessions()
+
 
 async def _run_new_ui(session_id: str | None = None) -> None:
     await storage_db.init()

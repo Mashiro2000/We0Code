@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from typing import Literal
 from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,7 +16,7 @@ class SessionToolOverlay(BaseModel):
 
 
 class MCPServerRuntimeStatus(BaseModel):
-    state: Literal["connected", "disabled", "failed", "unknown"] = "unknown"
+    state: Literal["connected", "connecting", "disabled", "failed", "unknown"] = "unknown"
     active_tool_count: int = 0
     total_tool_count: int = 0
     error: str | None = None

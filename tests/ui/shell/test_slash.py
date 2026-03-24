@@ -311,20 +311,25 @@ async def test_mcp_command_enables_named_server(monkeypatch: pytest.MonkeyPatch)
     calls: list[tuple[str, bool]] = []
     printed: list[str] = []
 
-    async def _set_enabled(server_name: str, enabled: bool) -> None:
+    async def _set_enabled(server_name: str, enabled: bool) -> str:
         calls.append((server_name, enabled))
+        return f"{server_name} enabled"
 
-    app = SimpleNamespace(set_mcp_server_enabled=_set_enabled)
-
+    monkeypatch.setattr(
+        "we0_agent.ui.mcp_panel.McpPanelActions.set_enabled",
+        _set_enabled,
+    )
     monkeypatch.setattr(
         "we0_agent.ui.slash.console.print",
         lambda message, *args, **kwargs: printed.append(str(message)),
     )
 
+    app = SimpleNamespace(open_mcp_panel=lambda: None)
+
     await mcp(app, "enable context7")
 
     assert calls == [("context7", True)]
-    assert printed == []
+    assert len(printed) == 1
 
 
 def test_vim_command_toggles_editor_mode(monkeypatch: pytest.MonkeyPatch) -> None:

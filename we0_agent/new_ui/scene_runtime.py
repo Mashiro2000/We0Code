@@ -47,12 +47,12 @@ class SessionSceneRuntime:
         self.hub = SessionWindowHub(controller=self.controller)
 
     def bind_window(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
-        active: bool = False,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
+            active: bool = False,
     ) -> WindowBinding:
         return self.hub.bind_window(
             window_id=window_id,
@@ -71,10 +71,10 @@ class SessionSceneRuntime:
         return self.controller.cached_state(session_id)
 
     def render(
-        self,
-        request: SessionSceneRenderRequest,
-        *,
-        viewport: Size | None = None,
+            self,
+            request: SessionSceneRenderRequest,
+            *,
+            viewport: Size | None = None,
     ) -> WindowRenderResult:
         if viewport is not None:
             self.viewport_provider.viewport = viewport

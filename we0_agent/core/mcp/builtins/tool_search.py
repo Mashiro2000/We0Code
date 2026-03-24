@@ -6,7 +6,7 @@ from fastmcp import FastMCP
 from fastmcp.tools.tool import ToolResult
 from mcp.types import TextContent
 
-from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
+from we0_agent.common.constants.constants import AgentMode, Constants
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.mcp.mcp_manager import MCPServerManager
 

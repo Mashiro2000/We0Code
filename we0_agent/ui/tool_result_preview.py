@@ -253,10 +253,10 @@ class ToolResultPreviewFormatter:
             if not raw_body_lines:
                 return None
             content_lines = [
-                line
-                for line in raw_body_lines
-                if not (line.startswith("(") and line.endswith(")"))
-            ] or raw_body_lines
+                                line
+                                for line in raw_body_lines
+                                if not (line.startswith("(") and line.endswith(")"))
+                            ] or raw_body_lines
             count = len(content_lines)
             return ToolResultPreview(
                 lines=(

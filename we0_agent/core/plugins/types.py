@@ -54,11 +54,11 @@ class RuntimeMessageModelRef(BaseModel):
 
     @classmethod
     def from_message_model(
-        cls,
-        model: Any | None,
-        *,
-        provider_id: str | None = None,
-        model_id: str | None = None,
+            cls,
+            model: Any | None,
+            *,
+            provider_id: str | None = None,
+            model_id: str | None = None,
     ) -> "RuntimeMessageModelRef":
         if model is None:
             return cls(providerID=provider_id, modelID=model_id)
@@ -84,14 +84,14 @@ class RuntimeUserMessage(BaseModel):
 
     @classmethod
     def from_user_message(
-        cls,
-        message: Any | None,
-        *,
-        session_id: str | None = None,
-        agent: str | None = None,
-        provider_id: str | None = None,
-        model_id: str | None = None,
-        variant: str | None = None,
+            cls,
+            message: Any | None,
+            *,
+            session_id: str | None = None,
+            agent: str | None = None,
+            provider_id: str | None = None,
+            model_id: str | None = None,
+            variant: str | None = None,
     ) -> "RuntimeUserMessage":
         if message is None:
             return cls(
@@ -167,12 +167,12 @@ class RuntimeModelRef(BaseModel):
 
     @classmethod
     def from_model_card(
-        cls,
-        *,
-        provider_id: str,
-        model_id: str,
-        model_card: Any | None = None,
-        provider_family: str | None = None,
+            cls,
+            *,
+            provider_id: str,
+            model_id: str,
+            model_card: Any | None = None,
+            provider_family: str | None = None,
     ) -> "RuntimeModelRef":
         api_id = getattr(model_card, "id", None) or model_id
         output_limit = getattr(model_card, "max_tokens", None)
@@ -197,10 +197,10 @@ class ProviderContext(BaseModel):
 
     @classmethod
     def from_provider_card(
-        cls,
-        provider: Any | None,
-        *,
-        source: Literal["env", "config", "custom", "api"] = "config",
+            cls,
+            provider: Any | None,
+            *,
+            source: Literal["env", "config", "custom", "api"] = "config",
     ) -> "ProviderContext":
         if provider is None:
             return cls(source=source)
@@ -401,27 +401,27 @@ class SupportsChatHeadersHook(Protocol):
 @runtime_checkable
 class SupportsCommandExecuteBeforeHook(Protocol):
     def command_execute_before(
-        self,
-        input: CommandExecuteBeforeHookInput,
-        output: CommandExecuteBeforeHookOutput,
+            self,
+            input: CommandExecuteBeforeHookInput,
+            output: CommandExecuteBeforeHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsToolExecuteBeforeHook(Protocol):
     def tool_execute_before(
-        self,
-        input: ToolExecuteBeforeHookInput,
-        output: ToolExecuteBeforeHookOutput,
+            self,
+            input: ToolExecuteBeforeHookInput,
+            output: ToolExecuteBeforeHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsToolExecuteAfterHook(Protocol):
     def tool_execute_after(
-        self,
-        input: ToolExecuteAfterHookInput,
-        output: ToolExecuteAfterHookOutput,
+            self,
+            input: ToolExecuteAfterHookInput,
+            output: ToolExecuteAfterHookOutput,
     ) -> HookResult: ...
 
 
@@ -438,36 +438,36 @@ class SupportsToolDefinitionHook(Protocol):
 @runtime_checkable
 class SupportsExperimentalChatMessagesTransformHook(Protocol):
     def experimental_chat_messages_transform(
-        self,
-        input: ExperimentalChatMessagesTransformHookInput,
-        output: ExperimentalChatMessagesTransformHookOutput,
+            self,
+            input: ExperimentalChatMessagesTransformHookInput,
+            output: ExperimentalChatMessagesTransformHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsExperimentalChatSystemTransformHook(Protocol):
     def experimental_chat_system_transform(
-        self,
-        input: ExperimentalChatSystemTransformHookInput,
-        output: ExperimentalChatSystemTransformHookOutput,
+            self,
+            input: ExperimentalChatSystemTransformHookInput,
+            output: ExperimentalChatSystemTransformHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsExperimentalSessionCompactingHook(Protocol):
     def experimental_session_compacting(
-        self,
-        input: ExperimentalSessionCompactingHookInput,
-        output: ExperimentalSessionCompactingHookOutput,
+            self,
+            input: ExperimentalSessionCompactingHookInput,
+            output: ExperimentalSessionCompactingHookOutput,
     ) -> HookResult: ...
 
 
 @runtime_checkable
 class SupportsExperimentalTextCompleteHook(Protocol):
     def experimental_text_complete(
-        self,
-        input: ExperimentalTextCompleteHookInput,
-        output: ExperimentalTextCompleteHookOutput,
+            self,
+            input: ExperimentalTextCompleteHookInput,
+            output: ExperimentalTextCompleteHookOutput,
     ) -> HookResult: ...
 
 
@@ -477,20 +477,20 @@ class SupportsEventHook(Protocol):
 
 
 PluginInstance: TypeAlias = (
-    SupportsChatMessageHook
-    | SupportsChatParamsHook
-    | SupportsChatHeadersHook
-    | SupportsCommandExecuteBeforeHook
-    | SupportsToolExecuteBeforeHook
-    | SupportsToolExecuteAfterHook
-    | SupportsShellEnvHook
-    | SupportsToolDefinitionHook
-    | SupportsExperimentalChatMessagesTransformHook
-    | SupportsExperimentalChatSystemTransformHook
-    | SupportsExperimentalSessionCompactingHook
-    | SupportsExperimentalTextCompleteHook
-    | SupportsEventHook
-    | PluginHookMap
+        SupportsChatMessageHook
+        | SupportsChatParamsHook
+        | SupportsChatHeadersHook
+        | SupportsCommandExecuteBeforeHook
+        | SupportsToolExecuteBeforeHook
+        | SupportsToolExecuteAfterHook
+        | SupportsShellEnvHook
+        | SupportsToolDefinitionHook
+        | SupportsExperimentalChatMessagesTransformHook
+        | SupportsExperimentalChatSystemTransformHook
+        | SupportsExperimentalSessionCompactingHook
+        | SupportsExperimentalTextCompleteHook
+        | SupportsEventHook
+        | PluginHookMap
 )
 
 Plugin = Callable[[PluginContext], PluginInstance | Awaitable[PluginInstance]]

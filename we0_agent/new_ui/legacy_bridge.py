@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from we0_agent.new_ui.bridge_snapshot import LiveBridgeSnapshot, LiveBridgeSnapshotFactory, PromptBridgeSnapshot, PromptBridgeSnapshotFactory
+from we0_agent.new_ui.bridge_snapshot import LiveBridgeSnapshot, LiveBridgeSnapshotFactory, PromptBridgeSnapshot, \
+    PromptBridgeSnapshotFactory
 from we0_agent.ui.btw_panel import BtwPanel
 from we0_agent.ui.mcp_panel import McpPanel
 from we0_agent.ui.prompt import CustomPromptSession, PromptMode, PromptStatus

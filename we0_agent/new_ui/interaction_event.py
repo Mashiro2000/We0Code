@@ -109,16 +109,16 @@ class ClearInputEvent(InteractionEvent):
 
 
 InteractionEventType = (
-    OpenPanelEvent
-    | ClosePanelEvent
-    | EnqueueOverlayEvent
-    | DismissActiveOverlayEvent
-    | OpenModalEvent
-    | CloseModalEvent
-    | SetInlineWidgetEvent
-    | ClearInlineWidgetEvent
-    | SetInputEvent
-    | ClearInputEvent
+        OpenPanelEvent
+        | ClosePanelEvent
+        | EnqueueOverlayEvent
+        | DismissActiveOverlayEvent
+        | OpenModalEvent
+        | CloseModalEvent
+        | SetInlineWidgetEvent
+        | ClearInlineWidgetEvent
+        | SetInputEvent
+        | ClearInputEvent
 )
 
 

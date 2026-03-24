@@ -237,5 +237,6 @@ class TeamMessageNoticeFormatter:
         return TeamPanel.resolve_member_color(
             normalized_agent_name,
             color=runtime_info.color if runtime_info is not None else None,
-            is_lead=bool(runtime_info.is_lead) if runtime_info is not None else normalized_agent_name == TeamPanel.LEAD_AGENT_NAME,
+            is_lead=bool(
+                runtime_info.is_lead) if runtime_info is not None else normalized_agent_name == TeamPanel.LEAD_AGENT_NAME,
         )

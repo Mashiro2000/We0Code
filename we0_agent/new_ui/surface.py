@@ -213,10 +213,10 @@ class WidgetBundle:
         return self.replace_slot(slot, ())
 
     def with_default_contributions(
-        self,
-        *,
-        allow_input: bool | None = None,
-        allow_footer: bool | None = None,
+            self,
+            *,
+            allow_input: bool | None = None,
+            allow_footer: bool | None = None,
     ) -> "WidgetBundle":
         return WidgetBundle(
             body=self.body,
@@ -274,9 +274,9 @@ class WidgetBundle:
 class SurfaceAssembler:
     @staticmethod
     def assemble(
-        layout: ResolvedPageLayout,
-        *,
-        widgets: WidgetBundle | None = None,
+            layout: ResolvedPageLayout,
+            *,
+            widgets: WidgetBundle | None = None,
     ) -> PageSurfaceTree:
         bundle = widgets or WidgetBundle()
         slot_nodes = tuple(
@@ -308,11 +308,11 @@ class SurfaceAssembler:
 
     @staticmethod
     def _node_for_box(
-        box: ResolvedBox,
-        *,
-        widgets: tuple[Widget, ...],
-        body_scroll_offset: int,
-        body_anchor: BodyAnchorMode,
+            box: ResolvedBox,
+            *,
+            widgets: tuple[Widget, ...],
+            body_scroll_offset: int,
+            body_anchor: BodyAnchorMode,
     ) -> SurfaceNode:
         descriptor = SurfaceDescriptor(
             surface_id=box.box_id,

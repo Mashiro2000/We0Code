@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time as _time
 import uuid
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from we0_agent.core.session.message import (
     TextPart, ReasoningPart, ToolPart, StepStartPart, StepFinishPart,
     SnapshotPart, PatchPart, FilePart, AgentPart, RetryPart,
 )
+from we0_agent.core.session.runtime_permission import SessionRuntimePermissionStore
 from we0_agent.core.session.session_config import (
     PermissionMode,
     ReasoningVisibility,
@@ -58,7 +58,6 @@ from we0_agent.core.session.session_config import (
     SessionProjectRootResolver,
     UsageUpdatesMode,
 )
-from we0_agent.core.session.runtime_permission import SessionRuntimePermissionStore
 from we0_agent.core.session.thinking_state import set_thinking_enabled as set_project_thinking_enabled
 from we0_agent.core.storage.db import get_session
 from we0_agent.core.storage.schema import MessageRow, PartRow, SessionRow
@@ -483,10 +482,10 @@ class Session:
                 part
                 for part in parts
                 if part.synthetic is True
-                and not part.ignored
-                and bool(part.text.strip())
-                and isinstance(part.metadata, dict)
-                and part.metadata.get("source") == "team_message"
+                   and not part.ignored
+                   and bool(part.text.strip())
+                   and isinstance(part.metadata, dict)
+                   and part.metadata.get("source") == "team_message"
             ]
 
         return []

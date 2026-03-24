@@ -47,6 +47,7 @@ from we0_agent.ui.activity_status import ActivityStatus
 from we0_agent.ui.btw_panel import BtwPanel
 from we0_agent.ui.console import console
 from we0_agent.ui.inline_completer import CompletionItem
+from we0_agent.ui.mcp_panel import McpPanelController
 from we0_agent.ui.prompt import (
     build_waiting_prompt_hint,
     CustomPromptSession,
@@ -125,6 +126,7 @@ class Shell:
         self._bus_unsubs: list[Any] = []
         self._input_drafts: dict[str, str] = {}
         self._task_panel_controller = TaskPanelController()
+        self._mcp_panel_controller = McpPanelController()
         self._agent_command_specs: dict[str, CommandSpec] = {}
         self._agent_command_map: dict[str, CommandSpec] = {}
         self._shell_command_specs: dict[str, CommandSpec] = {}
@@ -140,6 +142,7 @@ class Shell:
         self._pending_prompt_spacing: int = 0
         self._runtime_init_task: asyncio.Task[None] | None = None
         self._runtime_init_error: str | None = None
+        self._last_terminal_columns: int = self._current_terminal_columns()
         self._refresh_slash_commands()
 
     @property
@@ -197,6 +200,25 @@ class Shell:
             return False
         return True
 
+    @staticmethod
+    def _current_terminal_columns() -> int:
+        import shutil
+        return shutil.get_terminal_size().columns
+
+    async def _repaint_on_resize_if_needed(self) -> bool:
+        """检测终端宽度变化，若变化则 repaint transcript。返回是否触发了 repaint。"""
+        new_cols = self._current_terminal_columns()
+        if new_cols == self._last_terminal_columns:
+            return False
+        self._last_terminal_columns = new_cols
+        if self._session_id is None:
+            return False
+        await repaint_session_transcript(
+            self._session_id, show_welcome=True, app_name=self.name,
+        )
+        await self._suppress_prompt_team_notices_just_repainted(self._session_id)
+        return True
+
     def _flush_prompt_spacing(self) -> None:
         if self._pending_prompt_spacing <= 0:
             return
@@ -224,6 +246,9 @@ class Shell:
 
     def open_tasks_panel(self) -> None:
         self._task_panel_controller.open()
+
+    def open_mcp_panel(self) -> None:
+        self._mcp_panel_controller.open()
 
     def _command_root(self) -> str:
         try:
@@ -608,9 +633,9 @@ class Shell:
             try:
                 await SessionPrompt.prompt(prompt_input)
                 while (
-                    interactive_keyboard
-                    and not cancel_event.is_set()
-                    and await self._session_has_pending_followup(session_id)
+                        interactive_keyboard
+                        and not cancel_event.is_set()
+                        and await self._session_has_pending_followup(session_id)
                 ):
                     await SessionPrompt.loop(LoopInput(session_id=session_id))
             except Exception as e:
@@ -644,6 +669,7 @@ class Shell:
             if interactive_keyboard:
                 self._suppress_prompt_duplicates_from_live_view(view)
             self._set_foreground_processing_state(False)
+            self._last_terminal_columns = self._current_terminal_columns()
             self._start_background_task(self._sync_session_runtime_preferences(session_id))
             if session_id in self._pending_background_watch_sessions:
                 self._maybe_start_background_watch(session_id)
@@ -733,12 +759,14 @@ class Shell:
                 draft_provider=lambda: self._get_session_draft(),
                 draft_setter=lambda text: self._set_session_draft(text),
                 task_panel_controller=self._task_panel_controller,
+                mcp_panel_controller=self._mcp_panel_controller,
         ) as prompt_session:
             self._prompt_session = prompt_session
             try:
                 ctrl_c_armed_until = 0.0
                 while True:
                     try:
+                        await self._repaint_on_resize_if_needed()
                         self._flush_prompt_spacing()
                         user_input = await prompt_session.prompt()
                     except KeyboardInterrupt:
@@ -979,23 +1007,83 @@ class Shell:
                 return
         except LookupError:
             return
+
+        is_team = self._foreground_session_is_teammate()
+
+        async def _queue_live_user_message(target_session_id: str, text: str) -> None:
+            await SessionPrompt.prompt(
+                await self._build_prompt_input(
+                    session_id=target_session_id,
+                    model=await self._session_model_or_default(target_session_id),
+                    no_reply=True,
+                    parts=await resolve_prompt_parts(text),
+                )
+            )
+
         self._active_command = True
-        cancel_event = asyncio.Event()
-        view = LiveView(
-            session_id=sid,
-            cancel_event=cancel_event,
-            interactive_keyboard=False,
-            streaming_updates=True,
-            draft_provider=lambda: self._get_session_draft(sid),
-            draft_setter=lambda text: self._set_session_draft(text, session_id=sid),
-            idle_status="responding",
-            show_thinking_footer=False,
+        self._set_foreground_processing_state(
+            True, "responding", allow_hint_fallback=is_team,
         )
+        cancel_event = asyncio.Event()
+        if is_team:
+            slash_completions = [
+                CompletionItem(
+                    text=f"/{cmd.name} ",
+                    display=f"/{cmd.name}",
+                    description=cmd.description,
+                )
+                for cmd in self._available_slash_commands.values()
+            ]
+            try:
+                file_root = Path(Instance.directory())
+            except LookupError:
+                file_root = Path.cwd()
+            view = LiveView(
+                session_id=sid,
+                cancel_event=cancel_event,
+                interactive_keyboard=True,
+                streaming_updates=True,
+                session_queue_user_message_cb=_queue_live_user_message,
+                session_command_handler=lambda target_session_id, text: self._handle_live_command(
+                    text, session_id=target_session_id
+                ),
+                draft_provider=lambda: self._get_session_draft(sid),
+                draft_setter=lambda text: self._set_session_draft(text, session_id=sid),
+                session_draft_provider=self._get_session_draft,
+                session_draft_setter=lambda target_session_id, text: self._set_session_draft(
+                    text, session_id=target_session_id,
+                ),
+                session_switch_cb=lambda target_session_id: self._switch_foreground_session(
+                    target_session_id, repaint=False,
+                ),
+                show_thinking_footer=False,
+                slash_completions=slash_completions,
+                file_root=file_root,
+                auto_exit_on_idle=True,
+            )
+        else:
+            view = LiveView(
+                session_id=sid,
+                cancel_event=cancel_event,
+                interactive_keyboard=False,
+                streaming_updates=True,
+                draft_provider=lambda: self._get_session_draft(sid),
+                draft_setter=lambda text: self._set_session_draft(text, session_id=sid),
+                idle_status="responding",
+                show_thinking_footer=False,
+            )
         try:
             await view.run()
         finally:
             self._active_command = False
+            self._set_foreground_processing_state(False)
             self._suppress_prompt_duplicates_from_live_view(view)
+            # team 模式：watch 结束后切回 lead session
+            if is_team:
+                teammate = teammate_manager.get_teammate(sid)
+                lead_sid = teammate.lead_session_id if teammate is not None else None
+                if lead_sid and lead_sid != self._session_id:
+                    await self._switch_foreground_session(lead_sid)
             self._queue_prompt_spacing(lines=2)
 
     async def run_command(self, user_input: str | UserInput, *, interactive_keyboard: bool = True) -> bool:
@@ -1146,6 +1234,10 @@ async def main(session_id: str | None = None) -> None:
         get_permission_state()["approved"].extend(
             PermissionNext.from_config({
                 Constants.PermissionNames.ALL: "allow",
+                Constants.PermissionNames.READ: "ask",
+                Constants.PermissionNames.BASH: "ask",
+                Constants.PermissionNames.GLOB: "ask",
+                Constants.PermissionNames.GREP: "ask",
                 Constants.PermissionNames.WRITE: "ask",
                 Constants.PermissionNames.EDIT: "ask",
             })

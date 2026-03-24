@@ -117,6 +117,15 @@ class PermissionSettings(RootModel[dict[str, PermissionRuleConfig]]):
     def defaults() -> PermissionSettings:
         return PermissionSettings.model_validate({
             Constants.PermissionNames.ALL: "allow",
+            # Read/Glob/Grep skip tool_ask() for in-project paths (via
+            # is_project_path), so these "ask" rules only affect access to
+            # files *outside* the working directory.
+            Constants.PermissionNames.READ: "ask",
+            Constants.PermissionNames.GLOB: "ask",
+            Constants.PermissionNames.GREP: "ask",
+            # Bash uses EXTERNAL_DIRECTORY for out-of-project path access;
+            # the bash permission itself covers command execution.
+            Constants.PermissionNames.BASH: "ask",
             Constants.PermissionNames.WRITE: "ask",
             Constants.PermissionNames.EDIT: "ask",
         })

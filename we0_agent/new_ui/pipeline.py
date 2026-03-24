@@ -43,11 +43,11 @@ class RenderPipeline:
         )
 
     def render_prompt(
-        self,
-        *,
-        prompt_state: PromptPageState,
-        viewport: Size,
-        runtime: SessionRuntimeSnapshot | None = None,
+            self,
+            *,
+            prompt_state: PromptPageState,
+            viewport: Size,
+            runtime: SessionRuntimeSnapshot | None = None,
     ) -> RenderScene:
         layout = RootBoxResolver.resolve_prompt(prompt_state)
         context = CompositionContext(
@@ -59,11 +59,11 @@ class RenderPipeline:
         return self.render(context, viewport=viewport)
 
     def render_live(
-        self,
-        *,
-        live_state: LivePageState,
-        viewport: Size,
-        runtime: SessionRuntimeSnapshot | None = None,
+            self,
+            *,
+            live_state: LivePageState,
+            viewport: Size,
+            runtime: SessionRuntimeSnapshot | None = None,
     ) -> RenderScene:
         layout = RootBoxResolver.resolve_live(live_state)
         context = CompositionContext(
@@ -75,11 +75,11 @@ class RenderPipeline:
         return self.render(context, viewport=viewport)
 
     def render_modal(
-        self,
-        *,
-        modal_state: ModalPageState,
-        viewport: Size,
-        runtime: SessionRuntimeSnapshot | None = None,
+            self,
+            *,
+            modal_state: ModalPageState,
+            viewport: Size,
+            runtime: SessionRuntimeSnapshot | None = None,
     ) -> RenderScene:
         layout = RootBoxResolver.resolve_modal(modal_state)
         context = CompositionContext(

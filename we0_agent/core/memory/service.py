@@ -27,7 +27,6 @@ from sqlmodel import col, select
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.memory.embedding import EmbeddingConfig, generate_embedding
-from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.memory.schema import (
     METADATA_GET_SQL,
     METADATA_SET_SQL,
@@ -39,6 +38,7 @@ from we0_agent.core.memory.schema import (
     VEC_TABLE_SQL,
     VEC_UPDATE_SQL,
 )
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.storage import db as storage_db
 

@@ -47,10 +47,10 @@ class BridgePromptSurfaceRuntime:
     runtime: SessionSceneRuntime = field(default_factory=SessionSceneRuntime)
 
     def snapshot(
-        self,
-        bridge: LegacyPromptBridge,
-        *,
-        viewport: Size,
+            self,
+            bridge: LegacyPromptBridge,
+            *,
+            viewport: Size,
     ) -> PromptSurfaceSnapshot:
         render_state = LegacyPromptSurfaceBuilder.build(bridge.snapshot())
         result = self.runtime.render(render_state.request, viewport=viewport)
@@ -71,10 +71,10 @@ class BridgeLiveSurfaceRuntime:
     runtime: SessionSceneRuntime = field(default_factory=SessionSceneRuntime)
 
     def snapshot(
-        self,
-        bridge: LegacyLiveBridge,
-        *,
-        viewport: Size,
+            self,
+            bridge: LegacyLiveBridge,
+            *,
+            viewport: Size,
     ) -> LiveSurfaceSnapshot:
         render_state = LegacyLiveSurfaceBuilder.build(bridge.snapshot())
         result = self.runtime.render(render_state.request, viewport=viewport)

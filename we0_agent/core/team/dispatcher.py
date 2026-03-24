@@ -36,6 +36,7 @@ class TeamMessageNotification(BaseModel):
             count=self.count + other.count,
         )
 
+
 class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
     def __init__(self) -> None:
         super().__init__("TeamMessage")
@@ -76,7 +77,8 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
         senders = {
             str(getattr(message, "from_agent", "")).strip()
             for message in unread
-            if str(getattr(message, "from_agent", "")).strip() and str(getattr(message, "from_agent", "")).strip() != "team-lead"
+            if str(getattr(message, "from_agent", "")).strip() and str(
+                getattr(message, "from_agent", "")).strip() != "team-lead"
         }
         if len(senders) == 1:
             return next(iter(senders))

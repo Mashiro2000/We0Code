@@ -79,10 +79,10 @@ def _rich_style_to_prompt_style(style: RichStyle | None) -> str:
 
 
 def _renderable_to_styled_lines(
-    renderable: RenderableType,
-    *,
-    width: int,
-    height: int | None = None,
+        renderable: RenderableType,
+        *,
+        width: int,
+        height: int | None = None,
 ) -> list[StyledLine]:
     console = Console(
         force_terminal=True,
@@ -207,7 +207,8 @@ class DefaultWidgetPresenter(WidgetPresenter):
     def _present_hero_card(self, widget: HeroCardWidget, *, width: int) -> list[str]:
         inset = min(self._theme.hero_inset, max(width // 8, 0))
         available_width = max(width - inset, 12)
-        card_width = max(min(available_width, self._theme.hero_max_width), min(self._theme.hero_min_width, available_width))
+        card_width = max(min(available_width, self._theme.hero_max_width),
+                         min(self._theme.hero_min_width, available_width))
         if card_width >= width:
             inset = 0
             card_width = width
@@ -331,10 +332,10 @@ class _Canvas:
 
 class CanvasRenderer:
     def __init__(
-        self,
-        presenter: WidgetPresenter | None = None,
-        *,
-        theme: ChromeTheme | None = None,
+            self,
+            presenter: WidgetPresenter | None = None,
+            *,
+            theme: ChromeTheme | None = None,
     ) -> None:
         self._theme = theme or ChromeTheme()
         self._presenter = presenter or DefaultWidgetPresenter(self._theme)
@@ -374,13 +375,13 @@ class CanvasRenderer:
             canvas.draw_fragments(frame.rect.x, frame.rect.y + index, line)
 
     def _body_visible_lines(
-        self,
-        lines: list[StyledLine],
-        *,
-        height: int,
-        scroll_offset: int,
-        body_anchor: BodyAnchorMode,
-        width: int,
+            self,
+            lines: list[StyledLine],
+            *,
+            height: int,
+            scroll_offset: int,
+            body_anchor: BodyAnchorMode,
+            width: int,
     ) -> list[StyledLine]:
         if height <= 0:
             return []
@@ -518,11 +519,11 @@ class CanvasRenderer:
             canvas.draw_fragments(frame.rect.x + 1, frame.rect.y + 1 + index, line)
 
     def _styled_widget_lines(
-        self,
-        widgets: tuple[Widget, ...],
-        *,
-        width: int,
-        slot: BoxSlot,
+            self,
+            widgets: tuple[Widget, ...],
+            *,
+            width: int,
+            slot: BoxSlot,
     ) -> list[StyledLine]:
         lines: list[StyledLine] = []
         for widget in widgets:
@@ -582,11 +583,11 @@ class CanvasRenderer:
         ]
 
     def _styled_choice_lines(
-        self,
-        widget: ChoiceWidget,
-        *,
-        width: int,
-        slot: BoxSlot,
+            self,
+            widget: ChoiceWidget,
+            *,
+            width: int,
+            slot: BoxSlot,
     ) -> list[StyledLine]:
         lines: list[StyledLine] = []
         for question_line in widget.question.splitlines():
@@ -610,11 +611,11 @@ class CanvasRenderer:
         return lines
 
     def _styled_command_browser_lines(
-        self,
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
-        slot: BoxSlot,
+            self,
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
+            slot: BoxSlot,
     ) -> list[StyledLine]:
         if slot == BoxSlot.PANEL:
             return self._styled_panel_command_browser_lines(widget, width=width)
@@ -637,10 +638,10 @@ class CanvasRenderer:
         return lines
 
     def _styled_panel_command_browser_lines(
-        self,
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
+            self,
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
     ) -> list[StyledLine]:
         scope = self._panel_scope(widget)
         if scope == "team":
@@ -699,7 +700,8 @@ class CanvasRenderer:
                 scope="tasks",
             )
             lines.append(self._task_entry_line(item, width=width, active=active))
-        self._append_panel_footer_hint(lines, widget, width=width, default_hint="  ↑/↓ to select · Enter to view · x to stop · Esc to close")
+        self._append_panel_footer_hint(lines, widget, width=width,
+                                       default_hint="  ↑/↓ to select · Enter to view · x to stop · Esc to close")
         return lines
 
     def _styled_mcp_panel_lines(self, widget: CommandBrowserWidget, *, width: int) -> list[StyledLine]:
@@ -725,7 +727,8 @@ class CanvasRenderer:
                 scope="mcp",
             )
             lines.append(self._mcp_entry_line(item, width=width, active=active))
-        self._append_panel_footer_hint(lines, widget, width=width, default_hint="  ↑/↓ to navigate · Enter to confirm · Esc to cancel")
+        self._append_panel_footer_hint(lines, widget, width=width,
+                                       default_hint="  ↑/↓ to navigate · Enter to confirm · Esc to cancel")
         return lines
 
     def _styled_config_panel_lines(self, widget: CommandBrowserWidget, *, width: int) -> list[StyledLine]:
@@ -741,15 +744,16 @@ class CanvasRenderer:
         return lines
 
     def _styled_generic_panel_command_lines(
-        self,
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
+            self,
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
     ) -> list[StyledLine]:
         lines = self._styled_panel_header_lines(
             widget,
             width=width,
-            defaults=((f"  {self._surface_title_from_value(widget.descriptor.title)}",) if widget.descriptor.title.strip() else ()),
+            defaults=(
+                (f"  {self._surface_title_from_value(widget.descriptor.title)}",) if widget.descriptor.title.strip() else ()),
         )
         for index, item in enumerate(widget.items):
             active = index == widget.focused_index
@@ -762,10 +766,10 @@ class CanvasRenderer:
         return lines
 
     def _styled_detail_command_browser_lines(
-        self,
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
+            self,
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
     ) -> list[StyledLine]:
         lines = self._styled_panel_header_lines(widget, width=width, defaults=())
         for index, item in enumerate(widget.items):
@@ -780,11 +784,11 @@ class CanvasRenderer:
         return lines
 
     def _styled_panel_header_lines(
-        self,
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
-        defaults: tuple[str, ...],
+            self,
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
+            defaults: tuple[str, ...],
     ) -> list[StyledLine]:
         source_lines = widget.header_lines or defaults
         lines: list[StyledLine] = []
@@ -801,12 +805,12 @@ class CanvasRenderer:
         return lines
 
     def _append_panel_footer_hint(
-        self,
-        lines: list[StyledLine],
-        widget: CommandBrowserWidget,
-        *,
-        width: int,
-        default_hint: str,
+            self,
+            lines: list[StyledLine],
+            widget: CommandBrowserWidget,
+            *,
+            width: int,
+            default_hint: str,
     ) -> None:
         hint = widget.footer_hint or default_hint
         if not hint:
@@ -815,13 +819,13 @@ class CanvasRenderer:
         lines.append(((self._theme.body_muted_style, self._truncate(hint, width)),))
 
     def _append_panel_section_heading(
-        self,
-        lines: list[StyledLine],
-        *,
-        width: int,
-        title: str,
-        previous_title: str,
-        scope: str,
+            self,
+            lines: list[StyledLine],
+            *,
+            width: int,
+            title: str,
+            previous_title: str,
+            scope: str,
     ) -> str:
         if not title or title == previous_title:
             return previous_title
@@ -907,11 +911,11 @@ class CanvasRenderer:
         return any(isinstance(widget, FormattedBlockWidget) for widget in widgets)
 
     def _render_footer_status_line(
-        self,
-        *,
-        width: int,
-        left_text: str,
-        right_text: str,
+            self,
+            *,
+            width: int,
+            left_text: str,
+            right_text: str,
     ) -> StyledLine:
         if width <= 0:
             return tuple()
@@ -1000,11 +1004,11 @@ class CanvasRenderer:
         return payload not in {"team", "team_panel"}
 
     def _clip_panel_lines(
-        self,
-        widgets: tuple[Widget, ...],
-        *,
-        lines: list[StyledLine],
-        content_height: int,
+            self,
+            widgets: tuple[Widget, ...],
+            *,
+            lines: list[StyledLine],
+            content_height: int,
     ) -> list[StyledLine]:
         if content_height <= 0 or len(lines) <= content_height:
             return lines
@@ -1056,14 +1060,15 @@ class CanvasRenderer:
         return None
 
     def _command_entry_line(
-        self,
-        item: CommandItem,
-        *,
-        width: int,
-        active: bool,
+            self,
+            item: CommandItem,
+            *,
+            width: int,
+            active: bool,
     ) -> StyledLine:
         prefix_fragments = self._panel_active_prefix(active=active)
-        base_style = self._theme.command_active_style if active else (item.line_style or self._command_item_style(item.status))
+        base_style = self._theme.command_active_style if active else (
+                    item.line_style or self._command_item_style(item.status))
         status_style = self._command_status_style(item.status)
         label_prefix = f"{item.label}"
         available = max(width - self._fragments_length(prefix_fragments), 1)
@@ -1077,17 +1082,18 @@ class CanvasRenderer:
                 (status_style, self._truncate(status_text, max(available - len(label_text), 0))),
             ]
             return self._trim_fragments(tuple(fragments), width)
-        return self._trim_fragments(tuple([*prefix_fragments, (base_style, self._truncate(label_prefix, available))]), width)
+        return self._trim_fragments(tuple([*prefix_fragments, (base_style, self._truncate(label_prefix, available))]),
+                                    width)
 
     def _task_entry_line(
-        self,
-        item: CommandItem,
-        *,
-        width: int,
-        active: bool,
+            self,
+            item: CommandItem,
+            *,
+            width: int,
+            active: bool,
     ) -> StyledLine:
         style = self._theme.command_active_style if active else (
-            item.line_style or self._task_item_style(item.status)
+                item.line_style or self._task_item_style(item.status)
         )
         prefix = f"  {self._theme.active_pointer} " if active else "    "
         line = f"{prefix}{item.label}"
@@ -1096,15 +1102,15 @@ class CanvasRenderer:
         return ((style, self._truncate(line, width)),)
 
     def _mcp_entry_line(
-        self,
-        item: CommandItem,
-        *,
-        width: int,
-        active: bool,
+            self,
+            item: CommandItem,
+            *,
+            width: int,
+            active: bool,
     ) -> StyledLine:
         prefix = f"  {self._theme.active_pointer} " if active else "    "
         style = self._theme.command_active_style if active else (
-            item.line_style or self._mcp_item_style(item.status)
+                item.line_style or self._mcp_item_style(item.status)
         )
         line = f"{prefix}{item.label}"
         if item.status:

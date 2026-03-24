@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from we0_agent.new_ui.interaction_stack import InteractionStackSnapshot
+from we0_agent.new_ui.runtime_state import SessionRuntimeSnapshot
 from we0_agent.new_ui.spec import SurfaceMode
 from we0_agent.new_ui.surface import WidgetBundle
 from we0_agent.new_ui.window import (
@@ -12,7 +13,6 @@ from we0_agent.new_ui.window import (
     WindowRole,
 )
 from we0_agent.new_ui.window_render import WindowRenderCoordinator, WindowRenderResult
-from we0_agent.new_ui.runtime_state import SessionRuntimeSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,11 +54,11 @@ class SessionWindowController:
     renderer: WindowRenderCoordinator = field(default_factory=WindowRenderCoordinator)
 
     def bind_window(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
     ) -> SessionWindow:
         return self.reuse.bind(
             window_id=window_id,
@@ -67,10 +67,10 @@ class SessionWindowController:
         )
 
     def state_for(
-        self,
-        *,
-        session_id: str,
-        surface_mode: SurfaceMode,
+            self,
+            *,
+            session_id: str,
+            surface_mode: SurfaceMode,
     ) -> SessionViewportState:
         return self.viewport_store.ensure(
             session_id=session_id,
@@ -81,12 +81,12 @@ class SessionWindowController:
         return self.viewport_store.get(session_id)
 
     def update_state(
-        self,
-        *,
-        session_id: str,
-        surface_mode: SurfaceMode | None = None,
-        interaction: InteractionStackSnapshot | None = None,
-        widgets: WidgetBundle | None = None,
+            self,
+            *,
+            session_id: str,
+            surface_mode: SurfaceMode | None = None,
+            interaction: InteractionStackSnapshot | None = None,
+            widgets: WidgetBundle | None = None,
     ) -> SessionViewportState:
         existing = self.viewport_store.get(session_id)
         resolved_surface_mode = surface_mode or (existing.surface_mode if existing is not None else SurfaceMode.PROMPT)
@@ -103,16 +103,16 @@ class SessionWindowController:
         return self.viewport_store.save(updated)
 
     def render(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
-        request: InteractionRequestContext,
-        runtime: SessionRuntimeSnapshot,
-        surface_mode: SurfaceMode,
-        interaction: InteractionStackSnapshot | None = None,
-        widgets: WidgetBundle | None = None,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
+            request: InteractionRequestContext,
+            runtime: SessionRuntimeSnapshot,
+            surface_mode: SurfaceMode,
+            interaction: InteractionStackSnapshot | None = None,
+            widgets: WidgetBundle | None = None,
     ) -> WindowRenderResult:
         window = self.bind_window(
             window_id=window_id,

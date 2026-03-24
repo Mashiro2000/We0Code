@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent, AgentInfo
-from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.notification import notification_manager
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.plugins.manager import PluginManager

@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-from rich.color import Color
 from rich.console import Console, ConsoleOptions, RenderResult, RenderableType
 from rich.markdown import BlockQuote, CodeBlock, Heading, HorizontalRule, Markdown
 from rich.segment import Segment
-from rich.style import Style
 from rich.syntax import Syntax
 from rich.text import Text
 from rich.theme import Theme
@@ -136,59 +134,6 @@ class _MarkdownRenderable:
 
 def render_markdown(markup: str, *, prefix: str | None = None) -> RenderableType:
     return _MarkdownRenderable(markup, prefix=prefix)
-
-
-def _rich_color_token(color: Color) -> str:
-    triplet = color.triplet
-    if triplet is not None:
-        return f"#{triplet.red:02x}{triplet.green:02x}{triplet.blue:02x}"
-    truecolor = color.get_truecolor()
-    if truecolor is not None:
-        return f"#{truecolor.red:02x}{truecolor.green:02x}{truecolor.blue:02x}"
-    if color.name:
-        return color.name
-    return "default"
-
-
-def _prompt_style_from_rich_style(style: Style | None) -> str:
-    if style is None:
-        return ""
-    tokens: list[str] = []
-    if style.bold:
-        tokens.append("bold")
-    if style.italic:
-        tokens.append("italic")
-    if style.underline:
-        tokens.append("underline")
-    if style.strike:
-        tokens.append("strike")
-    if style.color is not None:
-        tokens.append(f"fg:{_rich_color_token(style.color)}")
-    if style.bgcolor is not None:
-        tokens.append(f"bg:{_rich_color_token(style.bgcolor)}")
-    return " ".join(tokens)
-
-
-def renderable_to_formatted_lines(
-    renderable: RenderableType,
-    *,
-    width: int,
-) -> tuple[tuple[tuple[str, str], ...], ...]:
-    lines = console.render_lines(
-        renderable,
-        console.options.update(width=max(width, 1), height=None),
-        pad=False,
-        new_lines=False,
-    )
-    formatted_lines: list[tuple[tuple[str, str], ...]] = []
-    for line in lines:
-        fragments: list[tuple[str, str]] = []
-        for segment in line:
-            if segment.control or not segment.text:
-                continue
-            fragments.append((_prompt_style_from_rich_style(segment.style), segment.text))
-        formatted_lines.append(tuple(fragments))
-    return tuple(formatted_lines)
 
 
 def is_rejection_text(text: str) -> bool:

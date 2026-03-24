@@ -72,8 +72,8 @@ from .commands import (
 from .config_options import ACPConfigState, apply_config_option, build_config_option_update, build_config_options
 from .config_options import PermissionMode
 from .global_session_list import delete_session_global, list_all_sessions_global
-from .helpers import iso_from_millis, project_version, render_message_error, tool_call_snapshot
 from .helpers import content_block_from_file_part
+from .helpers import iso_from_millis, project_version, render_message_error, tool_call_snapshot
 from .mcp_adapter import bind_session_mcp_servers, bind_session_overlay
 from .models import DemoSession, McpServer, PromptBlock, PromptTurnRuntimeResult
 from .plan_updates import build_plan_update
@@ -1277,7 +1277,3 @@ async def run_server(*, response_delay_seconds: float = 0.05) -> None:
         use_unstable_protocol=True,
         observers=[_log_stream_event],
     )
-
-
-async def run_demo_server(*, response_delay_seconds: float = 0.05) -> None:
-    await run_server(response_delay_seconds=response_delay_seconds)

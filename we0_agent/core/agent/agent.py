@@ -23,7 +23,6 @@ from we0_agent.core.utils.markdown_frontmatter import (
 
 _RULESET_ADAPTER = TypeAdapter(Ruleset)
 
-
 # ---------------------------------------------------------------------------
 # Prompt 常量 — 从 PromptRegistry 获取
 # ---------------------------------------------------------------------------
@@ -33,7 +32,6 @@ _PROMPT_SUMMARY = _prompts.get(_C.PromptKeys.AGENT_SUMMARY)
 _PROMPT_EXPLORE = _prompts.get(_C.PromptKeys.AGENT_EXPLORE)
 _PROMPT_URL_ANALYZER = _prompts.get(_C.PromptKeys.AGENT_URL_ANALYZER)
 _PROMPT_COMPACTION = _prompts.get(_C.PromptKeys.AGENT_COMPACTION)
-
 
 AgentModeName = Literal["subagent", "primary", "all"]
 
@@ -252,9 +250,9 @@ class AgentMarkdownParser:
 
     @staticmethod
     def coerce_permission(
-        *,
-        permission: object | None,
-        tools: Mapping[str, bool] | None,
+            *,
+            permission: object | None,
+            tools: Mapping[str, bool] | None,
     ) -> Ruleset | None:
         direct_rules: Ruleset | None = None
         if permission is not None:

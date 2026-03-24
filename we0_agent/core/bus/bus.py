@@ -72,7 +72,8 @@ class BusEvents:
     # --- Agent Runtime Events ---
     AgentRuntimeSpawned: BusEventDef[AgentRuntimeSpawnedPayload] = BusEventDef(type="agent.runtime.spawned")
     AgentRuntimeClosed: BusEventDef[AgentRuntimeClosedPayload] = BusEventDef(type="agent.runtime.closed")
-    AgentRuntimeModeChanged: BusEventDef[AgentRuntimeModeChangedPayload] = BusEventDef(type="agent.runtime.mode_changed")
+    AgentRuntimeModeChanged: BusEventDef[AgentRuntimeModeChangedPayload] = BusEventDef(
+        type="agent.runtime.mode_changed")
 
     # --- Team Message Events ---
     TeamMessageSent: BusEventDef[TeamMessageSentPayload] = BusEventDef(type="team.message.sent")

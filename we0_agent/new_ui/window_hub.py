@@ -59,12 +59,12 @@ class WindowBindingRegistry:
     _active_window_id: str | None = None
 
     def bind(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
-        active: bool = False,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
+            active: bool = False,
     ) -> WindowBinding:
         existing = self._bindings_by_window.get(window_id)
         if existing is not None and existing.session_id != session_id:
@@ -141,12 +141,12 @@ class SessionWindowHub:
     _base_surface_modes: dict[str, SurfaceMode] = field(default_factory=dict)
 
     def bind_window(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
-        active: bool = False,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
+            active: bool = False,
     ) -> WindowBinding:
         self.controller.bind_window(
             window_id=window_id,
@@ -194,8 +194,8 @@ class SessionWindowHub:
         )
 
     def _resolve_route(
-        self,
-        request: InteractionRequestContext,
+            self,
+            request: InteractionRequestContext,
     ) -> tuple[InteractionRoute, WindowBinding]:
         normalized = self._normalize_request(request)
         role = self._role_for_request(normalized)
@@ -229,14 +229,14 @@ class SessionWindowHub:
         return WindowRole.SOLO
 
     def _apply(
-        self,
-        *,
-        event: InteractionEventType,
-        presenter_session_id: str,
-        route: InteractionRoute,
-        interaction: InteractionStackSnapshot,
-        widgets: WidgetBundle,
-        current_surface_mode: SurfaceMode,
+            self,
+            *,
+            event: InteractionEventType,
+            presenter_session_id: str,
+            route: InteractionRoute,
+            interaction: InteractionStackSnapshot,
+            widgets: WidgetBundle,
+            current_surface_mode: SurfaceMode,
     ) -> tuple[InteractionStackSnapshot, WidgetBundle, SurfaceMode]:
         controller = InteractionStackController.from_snapshot(interaction)
         surface_mode = event.surface_mode or current_surface_mode

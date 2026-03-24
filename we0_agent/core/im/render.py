@@ -324,18 +324,18 @@ def parse_permission_reply(raw_text: str) -> tuple[Reply, str | None]:
         return "reject", message
     normalized = _normalize_permission_reply_text(text)
     if _matches_permission_alias(
-        normalized,
-        (
-            "always",
-            "总是允许",
-            "永久允许",
-            "一直允许",
-            "始终允许",
-            "本项目总是允许",
-            "本项目永久允许",
-            "项目内总是允许",
-            "项目内永久允许",
-        ),
+            normalized,
+            (
+                    "always",
+                    "总是允许",
+                    "永久允许",
+                    "一直允许",
+                    "始终允许",
+                    "本项目总是允许",
+                    "本项目永久允许",
+                    "项目内总是允许",
+                    "项目内永久允许",
+            ),
     ):
         return "always", message
     if _matches_permission_alias(normalized, ("reject", "deny", "拒绝", "不同意", "不允许", "不要", "不行")):

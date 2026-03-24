@@ -110,7 +110,7 @@ def _filter_history_for_btw(history: list[MessageWithParts]) -> list[MessageWith
         message
         for message in history
         if not TeamMessageVisibility.is_team_message_turn(message)
-        and not TeamMessageVisibility.is_team_message_reply(message, team_message_turn_ids)
+           and not TeamMessageVisibility.is_team_message_reply(message, team_message_turn_ids)
     ]
 
 

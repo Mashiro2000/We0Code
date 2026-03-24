@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
 from typing import Final, Literal
 
 from we0_agent.common.domain.entities.permission import PermissionRequest
@@ -16,10 +15,10 @@ _DEFAULT_SCENARIO: Final[PreviewScenario] = "live-permission"
 
 
 def render_preview(
-    scenario: PreviewScenario,
-    *,
-    width: int = 100,
-    height: int = 28,
+        scenario: PreviewScenario,
+        *,
+        width: int = 100,
+        height: int = 28,
 ) -> str:
     viewport = Size(width=max(width, 40), height=max(height, 12))
     if scenario == "prompt-permission":

@@ -64,7 +64,6 @@ class ResolvedTools(BaseModel):
 # ── ToolResolver ──────────────────────────────────────────────────────────────
 
 class ToolResolver:
-
     _SELECTION_DESC_MAX_LEN = 200
 
     @staticmethod
@@ -306,12 +305,12 @@ class ToolResolver:
         litellm_tools: Optional[List[Dict[str, Any]]] = []
         for t in tool_map.values():
             if not (
-                supports_defer and (
+                    supports_defer and (
                     t.name == Constants.ToolNames.TOOL_SEARCH
                     or t.name not in lazy_names
                     or t.name in activated_names
-                )
-                or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
+            )
+                    or not supports_defer and t.name != Constants.ToolNames.TOOL_SEARCH
             ):
                 continue
 

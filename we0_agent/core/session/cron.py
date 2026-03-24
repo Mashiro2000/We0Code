@@ -235,7 +235,7 @@ class CronSession:
         if datetime.fromtimestamp(next_fire / 1000).minute % JITTER_ONESHOT_MINUTE_MOD != 0:
             return next_fire
         early_shift = JITTER_ONESHOT_FLOOR_MS + CronSession.id_to_fraction(job_id) * (
-                    JITTER_ONESHOT_MAX_MS - JITTER_ONESHOT_FLOOR_MS)
+                JITTER_ONESHOT_MAX_MS - JITTER_ONESHOT_FLOOR_MS)
         return max(next_fire - early_shift, created_at)
 
     @staticmethod

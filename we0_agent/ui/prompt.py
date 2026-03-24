@@ -95,6 +95,7 @@ from we0_agent.ui.clipboard import (
 )
 from we0_agent.ui.console import console, is_rejection_text
 from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
 from we0_agent.ui.tasks.session_summary_render import render_session_task_summary_formatted
@@ -823,7 +824,7 @@ _processing_paused_total: float = 0.0
 _current_model_label: str = ""
 _THINKING_STATUS_RESERVED_WIDTH = len("999999 tokens | think off")
 _MAX_COMPLETION_ROWS = 8
-_MAX_INPUT_ROWS = 6
+_MAX_INPUT_ROWS = 3
 _ESCAPE_TIMEOUT = 0.15
 _TERMINAL_ESCAPE_TIMEOUT = 0.05
 _DOUBLE_ESCAPE_WINDOW = 0.35
@@ -831,6 +832,7 @@ _CTRL_C_EXIT_WINDOW = 2.0
 _EXIT_PROMPT = object()
 _OPEN_REWIND_PICKER = object()
 _CLOSE_TASK_PANEL = object()
+_CLOSE_MCP_PANEL = object()
 _SWITCH_TEAM_SESSION = object()
 _OPEN_BACKGROUND_LIVE_VIEW = object()
 _current_prompt_mode: PromptMode = PromptMode.AGENT
@@ -1526,6 +1528,7 @@ class CustomPromptSession:
             draft_provider: Callable[[], str] = lambda: "",
             draft_setter: Callable[[str], None] = lambda _text: None,
             task_panel_controller: TaskPanelController | None = None,
+            mcp_panel_controller: McpPanelController | None = None,
             task_summary_store: SessionTaskSummaryStore | None = None,
             input_enabled: Callable[[], bool] = lambda: True,
             input_block_message: Callable[[], tuple[str, str] | None] | None = None,
@@ -1555,12 +1558,18 @@ class CustomPromptSession:
         self._last_session_agent: str | None = None
         self._session_agent_synced = False
         self._plan_context_active = False
-        self._input_frame: InputFrameRenderer = InputFrameRenderer()
+        self._input_frame: InputFrameRenderer = InputFrameRenderer(border_style="fg:#9ca3af")
         self._input_windows: list[Any] = []
         self._task_panel_controller = task_panel_controller or TaskPanelController()
         self._task_panel = TaskPanel(
             self._task_panel_controller,
             notify=lambda message: toast(message, topic="tasks-panel", immediate=True),
+            input_frame=self._input_frame,
+        )
+        self._mcp_panel_controller = mcp_panel_controller or McpPanelController()
+        self._mcp_panel = McpPanel(
+            self._mcp_panel_controller,
+            notify=lambda message: toast(message, topic="mcp-panel", immediate=True),
             input_frame=self._input_frame,
         )
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
@@ -1670,15 +1679,28 @@ class CustomPromptSession:
             return self._task_panel.is_open and self._task_panel.in_detail
 
         @Condition
+        def mcp_panel_open() -> bool:
+            return self._mcp_panel.is_open
+
+        @Condition
+        def mcp_panel_list_open() -> bool:
+            return self._mcp_panel.is_open and not self._mcp_panel.in_detail
+
+        @Condition
+        def mcp_panel_detail_open() -> bool:
+            return self._mcp_panel.is_open and self._mcp_panel.in_detail
+
+        @Condition
         def prompt_input_active() -> bool:
-            return not self._task_panel.is_open
+            return not self._task_panel.is_open and not self._mcp_panel.is_open
 
         @Condition
         def team_panel_available() -> bool:
             return (
-                TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
-                and self._mode == PromptMode.AGENT
-                and not self._task_panel.is_open
+                    TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
+                    and self._mode == PromptMode.AGENT
+                    and not self._task_panel.is_open
+                    and not self._mcp_panel.is_open
             )
 
         @Condition
@@ -1710,9 +1732,10 @@ class CustomPromptSession:
         @Condition
         def editable_prompt_input() -> bool:
             return (
-                not self._task_panel.is_open
-                and self._prompt_permission_panel is None
-                and not external_input_blocked()
+                    not self._task_panel.is_open
+                    and not self._mcp_panel.is_open
+                    and self._prompt_permission_panel is None
+                    and not external_input_blocked()
             )
 
         @Condition
@@ -1780,6 +1803,54 @@ class CustomPromptSession:
             self._task_panel.close()
             self._focus_input_buffer()
             event.app.exit(result=_CLOSE_TASK_PANEL)
+
+        # ---- MCP panel key bindings ----
+        _mcp_panel_kb = KeyBindings()
+
+        @_mcp_panel_kb.add("enter", filter=mcp_panel_list_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.open_detail()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("enter", filter=mcp_panel_detail_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            event.app.create_background_task(self._mcp_panel.activate_selected())
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("left", filter=mcp_panel_detail_open, eager=True)
+        @_mcp_panel_kb.add("backspace", filter=mcp_panel_detail_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.go_back()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("up", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("k", filter=mcp_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.move(-1)
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("down", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("j", filter=mcp_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.move(1)
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("q", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("escape", filter=mcp_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._mcp_panel.in_detail:
+                self._mcp_panel.go_back()
+                event.app.invalidate()
+                return
+            self._mcp_panel.close()
+            self._focus_input_buffer()
+            event.app.exit(result=_CLOSE_MCP_PANEL)
 
         @_kb.add("enter", filter=prompt_input_active & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
@@ -1911,21 +1982,27 @@ class CustomPromptSession:
                 self._prompt_permission_panel.move_down()
             event.app.invalidate()
 
-        @_kb.add("backspace", filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        @_kb.add("backspace",
+                 filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported,
+                 eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._prompt_permission_panel is not None:
                 self._prompt_permission_panel.pop_selected_input_char()
             event.app.invalidate()
 
-        @_kb.add("space", filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        @_kb.add("space",
+                 filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported,
+                 eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._prompt_permission_panel is not None:
                 self._prompt_permission_panel.append_selected_input_text(" ")
             event.app.invalidate()
 
-        @_kb.add(Keys.Any, filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported, eager=True)
+        @_kb.add(Keys.Any,
+                 filter=prompt_input_active & permission_prompt_active & permission_prompt_selected_input_supported,
+                 eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._prompt_permission_panel is not None and event.data:
@@ -1953,7 +2030,7 @@ class CustomPromptSession:
         @_kb.add(
             "up",
             filter=prompt_input_active & (~permission_prompt_active) & agent_mode & has_pending_images & (
-            ~has_manual_completions) & (~image_strip_active),
+                    ~has_manual_completions) & (~image_strip_active),
             eager=True,
         )
         def _(event: KeyPressEvent) -> None:
@@ -2241,10 +2318,28 @@ class CustomPromptSession:
             self._task_panel_window,
             filter=tasks_panel_open,
         )
-        self._session.default_buffer.read_only = tasks_panel_open | permission_prompt_active | external_input_blocked
+        self._mcp_panel_control = FormattedTextControl(
+            text=self._render_mcp_panel,
+            focusable=mcp_panel_open,
+            key_bindings=_mcp_panel_kb,
+            show_cursor=False,
+            modal=True,
+        )
+        self._mcp_panel_window = Window(
+            content=self._mcp_panel_control,
+            dont_extend_height=True,
+            wrap_lines=False,
+            always_hide_cursor=True,
+        )
+        self._mcp_panel_container = ConditionalContainer(
+            self._mcp_panel_window,
+            filter=mcp_panel_open,
+        )
+        self._session.default_buffer.read_only = tasks_panel_open | mcp_panel_open | permission_prompt_active | external_input_blocked
         self._session.app.timeoutlen = _ESCAPE_TIMEOUT
         self._session.app.ttimeoutlen = _TERMINAL_ESCAPE_TIMEOUT
         self._install_task_panel_container()
+        self._install_mcp_panel_container()
         self._capture_input_windows()
 
         @self._session.default_buffer.on_text_insert.add_handler
@@ -2460,7 +2555,7 @@ class CustomPromptSession:
             renderer.erase(leave_alternate_screen=False)
 
     def _render_message(self) -> FormattedText:
-        if self._task_panel.is_open:
+        if self._task_panel.is_open or self._mcp_panel.is_open:
             return FormattedText([])
         frame_width = self._get_frame_width()
         fragments: list[tuple[str, str]] = []
@@ -2574,7 +2669,8 @@ class CustomPromptSession:
             parts.extend(_formatted_fragments(self._render_image_strip()))
             parts.append(("", "\n"))
 
-        parts.append(("", "\n"))
+        if parts:
+            parts.append(("", "\n"))
         input_top = self._render_input_top_block(frame_width)
         parts.extend(_formatted_fragments(input_top))
         return FormattedText(parts)
@@ -2605,10 +2701,10 @@ class CustomPromptSession:
 
     @staticmethod
     def _append_prompt_inline_markdown(
-        parts: list[tuple[str, str]],
-        text: str,
-        *,
-        base_style: str,
+            parts: list[tuple[str, str]],
+            text: str,
+            *,
+            base_style: str,
     ) -> None:
         if not text:
             return
@@ -2622,9 +2718,9 @@ class CustomPromptSession:
             if token.startswith("`") and token.endswith("`"):
                 parts.append(("bold fg:#60a5fa", token[1:-1]))
             elif (
-                token.startswith("**") and token.endswith("**")
+                    token.startswith("**") and token.endswith("**")
             ) or (
-                token.startswith("__") and token.endswith("__")
+                    token.startswith("__") and token.endswith("__")
             ):
                 parts.append((f"bold {base_style}".strip(), token[2:-2]))
             else:
@@ -2834,6 +2930,7 @@ class CustomPromptSession:
         if (
                 self._mode != PromptMode.AGENT
                 or self._task_panel.is_open
+                or self._mcp_panel.is_open
                 or self._prompt_permission_panel is not None
                 or not self._team_panel_snapshot.available
                 or self._team_panel_selection_active
@@ -2929,6 +3026,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._is_team_session()
                 and not self._task_panel.is_open
+                and not self._mcp_panel.is_open
                 and self._task_summary_snapshot.total_count > 0
         )
 
@@ -2992,6 +3090,7 @@ class CustomPromptSession:
         return (
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
+                and not self._mcp_panel.is_open
                 and self._prompt_permission_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and self._team_panel_selection_active
@@ -3015,14 +3114,15 @@ class CustomPromptSession:
     def _can_expand_team_panel_with_down(self, buffer: Buffer | None = None) -> bool:
         target = buffer or self._session.default_buffer
         return (
-            self._mode == PromptMode.AGENT
-            and not self._task_panel.is_open
-            and self._prompt_permission_panel is None
-            and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
-            and not self._team_panel_selection_active
-            and not self._manual_completions
-            and not self._image_strip_active
-            and not target.text
+                self._mode == PromptMode.AGENT
+                and not self._task_panel.is_open
+                and not self._mcp_panel.is_open
+                and self._prompt_permission_panel is None
+                and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
+                and not self._team_panel_selection_active
+                and not self._manual_completions
+                and not self._image_strip_active
+                and not target.text
         )
 
     def _open_team_panel_selection(self) -> bool:
@@ -3863,8 +3963,8 @@ class CustomPromptSession:
 
     def _is_inline_manual_completion_context(self, buffer: Buffer) -> bool:
         return (
-            self._is_inline_command_completion_context(buffer)
-            or self._is_inline_file_completion_context(buffer)
+                self._is_inline_command_completion_context(buffer)
+                or self._is_inline_file_completion_context(buffer)
         )
 
     @staticmethod
@@ -4000,6 +4100,22 @@ class CustomPromptSession:
         except Exception:
             pass
 
+    def _install_mcp_panel_container(self) -> None:
+        root = self._session.app.layout.container
+        children = getattr(root, "children", None)
+        if not isinstance(children, list):
+            return
+        if self._mcp_panel_container in children:
+            return
+        insert_at = max(len(children) - 1, 0)
+        children.insert(insert_at, self._mcp_panel_container)
+
+    def _focus_mcp_panel(self) -> None:
+        try:
+            self._session.app.layout.focus(self._mcp_panel_window)
+        except Exception:
+            pass
+
     def _focus_input_buffer(self) -> None:
         try:
             self._session.app.layout.focus(self._session.default_buffer)
@@ -4015,7 +4131,7 @@ class CustomPromptSession:
             if isinstance(content, BufferControl) and content.buffer is default_buffer:
                 window.height = lambda: (
                     Dimension(min=0, max=0)
-                    if self._task_panel.is_open or self._prompt_permission_panel is not None
+                    if self._task_panel.is_open or self._mcp_panel.is_open or self._prompt_permission_panel is not None
                     else Dimension(min=1, max=_MAX_INPUT_ROWS)
                 )
                 # Keep the input collapsed to its content height instead of
@@ -4115,6 +4231,10 @@ class CustomPromptSession:
             changed = changed or get_current_prompt_hint() != previous_hint
             changed = changed or self._external_input_block_message() != previous_external_block
 
+            # task panel 打开时，运行中的任务需要持续刷新以更新 duration、output 等
+            if self._task_panel.is_open:
+                changed = True
+
             return changed or _current_toast("left") is not None
 
         async def _refresh(interval: float) -> None:
@@ -4131,8 +4251,8 @@ class CustomPromptSession:
                     processing_snapshot = get_processing_snapshot()
                     has_toast = _current_toast("left") is not None
                     editing_permission_input = (
-                        self._prompt_permission_panel is not None
-                        and self._prompt_permission_panel.is_editing_selected_input()
+                            self._prompt_permission_panel is not None
+                            and self._prompt_permission_panel.is_editing_selected_input()
                     )
                     if _should_invalidate_status_refresh(
                             snapshot=processing_snapshot,
@@ -4187,7 +4307,11 @@ class CustomPromptSession:
             return pending_switch
 
         while True:
-            if self._task_panel_controller.is_open:
+            if self._mcp_panel_controller.is_open:
+                self._mcp_panel.open()
+                await self._mcp_panel.refresh()
+                self._focus_mcp_panel()
+            elif self._task_panel_controller.is_open:
                 self._task_panel.open()
                 self._focus_task_panel()
             else:
@@ -4203,6 +4327,10 @@ class CustomPromptSession:
             if result is _EXIT_PROMPT:
                 raise EOFError
             if result is _CLOSE_TASK_PANEL:
+                self._focus_input_buffer()
+                default_text = self._session.default_buffer.text or default_text
+                continue
+            if result is _CLOSE_MCP_PANEL:
                 self._focus_input_buffer()
                 default_text = self._session.default_buffer.text or default_text
                 continue
@@ -4506,7 +4634,7 @@ class CustomPromptSession:
         self._publish_prompt_indicator()
 
     def _render_bottom_toolbar(self) -> FormattedText:
-        if self._task_panel.is_open:
+        if self._task_panel.is_open or self._mcp_panel.is_open:
             return FormattedText([])
         toast_text = self._consume_left_toast()
         width = self._get_frame_width()
@@ -4571,6 +4699,13 @@ class CustomPromptSession:
             toast_text=self._consume_left_toast(),
         )
 
+    def _render_mcp_panel(self) -> FormattedText:
+        return self._mcp_panel.render(
+            width=self._get_frame_width(),
+            height=self._get_terminal_height(),
+            toast_text=self._consume_left_toast(),
+        )
+
     def _render_team_panel(self) -> FormattedText:
         if not self._should_render_team_panel():
             return FormattedText([])
@@ -4608,6 +4743,12 @@ class CustomPromptSession:
         if app is not None:
             return max(app.output.get_size().columns - 1, 1)
         return max(shutil.get_terminal_size().columns - 1, 1)
+
+    def _get_terminal_height(self) -> int:
+        app = get_app_or_none()
+        if app is not None:
+            return max(app.output.get_size().rows, 6)
+        return max(shutil.get_terminal_size().lines, 6)
 
 
 import asyncio  # noqa: E402 — needed for task creation inside methods

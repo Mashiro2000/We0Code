@@ -58,13 +58,13 @@ class WindowRuntimeBinder:
     registry: WindowPolicyRegistry = field(default_factory=WindowPolicyRegistry)
 
     def bind(
-        self,
-        *,
-        window: SessionWindow,
-        request: InteractionRequestContext,
-        runtime: SessionRuntimeSnapshot,
-        interaction: InteractionStackSnapshot,
-        surface_mode: SurfaceMode,
+            self,
+            *,
+            window: SessionWindow,
+            request: InteractionRequestContext,
+            runtime: SessionRuntimeSnapshot,
+            interaction: InteractionStackSnapshot,
+            surface_mode: SurfaceMode,
     ) -> WindowViewState:
         policy = self.registry.get(window.role)
         normalized_request = self._normalize_request(
@@ -75,7 +75,8 @@ class WindowRuntimeBinder:
         route = policy.resolve_route(normalized_request)
         normalized_interaction = replace(interaction, mode=runtime.mode)
         resolved_mode = SurfaceMode.MODAL if normalized_interaction.modal is not None else surface_mode
-        prompt_page = self._prompt_page(normalized_interaction, runtime) if resolved_mode == SurfaceMode.PROMPT else None
+        prompt_page = self._prompt_page(normalized_interaction,
+                                        runtime) if resolved_mode == SurfaceMode.PROMPT else None
         live_page = self._live_page(normalized_interaction) if resolved_mode == SurfaceMode.LIVE else None
         modal_page = (
             ModalPageState(kind=normalized_interaction.modal.kind)
@@ -96,10 +97,10 @@ class WindowRuntimeBinder:
 
     @staticmethod
     def _normalize_request(
-        *,
-        window: SessionWindow,
-        request: InteractionRequestContext,
-        runtime: SessionRuntimeSnapshot,
+            *,
+            window: SessionWindow,
+            request: InteractionRequestContext,
+            runtime: SessionRuntimeSnapshot,
     ) -> InteractionRequestContext:
         presenter_candidates = request.presenter_candidates or tuple(
             candidate
@@ -119,8 +120,8 @@ class WindowRuntimeBinder:
 
     @staticmethod
     def _prompt_page(
-        interaction: InteractionStackSnapshot,
-        runtime: SessionRuntimeSnapshot,
+            interaction: InteractionStackSnapshot,
+            runtime: SessionRuntimeSnapshot,
     ) -> PromptPageState:
         panel_kind = interaction.panel.kind if interaction.panel is not None else None
         primary_blocker = runtime.primary_blocker()
@@ -132,8 +133,8 @@ class WindowRuntimeBinder:
             team_panel_open=panel_kind == PanelSurfaceKind.TEAM,
             config_open=panel_kind == PanelSurfaceKind.CONFIG,
             external_input_blocked=(
-                primary_blocker is not None
-                and primary_blocker.reason == InputBlockReason.EXTERNAL_INIT
+                    primary_blocker is not None
+                    and primary_blocker.reason == InputBlockReason.EXTERNAL_INIT
             ),
             footer_visible=True,
         )
@@ -148,8 +149,8 @@ class WindowRuntimeBinder:
             overlay_lane=interaction.overlay_lane,
             team_panel_open=panel_kind == PanelSurfaceKind.TEAM,
             completer_open=(
-                inline_widget is not None
-                and inline_widget.kind == InlineWidgetKind.COMPLETER
+                    inline_widget is not None
+                    and inline_widget.kind == InlineWidgetKind.COMPLETER
             ),
             footer_visible=True,
         )

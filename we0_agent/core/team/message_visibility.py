@@ -10,12 +10,12 @@ class TeamMessageVisibility:
     @staticmethod
     def is_team_message_part(part: object) -> bool:
         return (
-            isinstance(part, TextPart)
-            and part.synthetic is True
-            and not part.ignored
-            and bool(part.text.strip())
-            and isinstance(part.metadata, dict)
-            and part.metadata.get("source") == "team_message"
+                isinstance(part, TextPart)
+                and part.synthetic is True
+                and not part.ignored
+                and bool(part.text.strip())
+                and isinstance(part.metadata, dict)
+                and part.metadata.get("source") == "team_message"
         )
 
     @staticmethod
@@ -42,6 +42,6 @@ class TeamMessageVisibility:
             team_message_turn_ids: Collection[str],
     ) -> bool:
         return (
-            isinstance(message.info, AssistantMessage)
-            and message.info.parent_id in team_message_turn_ids
+                isinstance(message.info, AssistantMessage)
+                and message.info.parent_id in team_message_turn_ids
         )

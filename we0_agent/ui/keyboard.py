@@ -19,6 +19,7 @@ class KeyEvent(Enum):
     ESCAPE = auto()
     TAB = auto()
     SPACE = auto()
+    CTRL_A = auto()
     CTRL_E = auto()
     NUM_1 = auto()
     NUM_2 = auto()
@@ -235,6 +236,8 @@ def _listen_for_keyboard_unix(
                 emit(KeyEvent.SPACE)
             elif c == b"\t":
                 emit(KeyEvent.TAB)
+            elif c == b"\x01":  # Ctrl+A
+                emit(KeyEvent.CTRL_A)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
             elif c == b"\x03":  # Ctrl+C
@@ -334,6 +337,8 @@ def _listen_for_keyboard_windows(
                 emit(KeyEvent.SPACE)
             elif c == b"\t":
                 emit(KeyEvent.TAB)
+            elif c == b"\x01":  # Ctrl+A
+                emit(KeyEvent.CTRL_A)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
             elif c == b"\x03":  # Ctrl+C

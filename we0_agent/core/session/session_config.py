@@ -5,7 +5,6 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.model_card import ModelCard
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.project import Project

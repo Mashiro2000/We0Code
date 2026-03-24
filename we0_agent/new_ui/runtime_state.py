@@ -237,20 +237,20 @@ class SessionRuntimeController:
         return self.snapshot()
 
     def clear_input_blocker(
-        self,
-        *,
-        reason: InputBlockReason,
-        source_id: str = "",
+            self,
+            *,
+            reason: InputBlockReason,
+            source_id: str = "",
     ) -> SessionRuntimeSnapshot:
         self._input_blockers.pop((reason, source_id), None)
         return self.snapshot()
 
     def bind_foreground(
-        self,
-        *,
-        foreground_session_id: str | None,
-        foreground_owner_session_id: str | None = None,
-        presenter_session_id: str | None = None,
+            self,
+            *,
+            foreground_session_id: str | None,
+            foreground_owner_session_id: str | None = None,
+            presenter_session_id: str | None = None,
     ) -> SessionRuntimeSnapshot:
         self._foreground_session_id = foreground_session_id
         self._foreground_owner_session_id = foreground_owner_session_id or foreground_session_id
@@ -278,10 +278,10 @@ class SessionRuntimeController:
         )
 
     def _derive_activity_kind(
-        self,
-        background_jobs: tuple[BackgroundJobState, ...],
-        queued_events: tuple[QueuedEvent, ...],
-        input_blockers: tuple[InputBlocker, ...],
+            self,
+            background_jobs: tuple[BackgroundJobState, ...],
+            queued_events: tuple[QueuedEvent, ...],
+            input_blockers: tuple[InputBlocker, ...],
     ) -> SessionActivityKind:
         if input_blockers:
             return SessionActivityKind.BLOCKED
@@ -292,10 +292,10 @@ class SessionRuntimeController:
         return SessionActivityKind.IDLE
 
     def _derive_activity_reason(
-        self,
-        background_jobs: tuple[BackgroundJobState, ...],
-        queued_events: tuple[QueuedEvent, ...],
-        input_blockers: tuple[InputBlocker, ...],
+            self,
+            background_jobs: tuple[BackgroundJobState, ...],
+            queued_events: tuple[QueuedEvent, ...],
+            input_blockers: tuple[InputBlocker, ...],
     ) -> str:
         if input_blockers:
             blocker = max(input_blockers, key=lambda item: item.priority)

@@ -79,16 +79,16 @@ class CurrentChatToolDeliveryInspector:
             if len(remainder) >= 2 and remainder[0] == "dm":
                 args = CurrentChatToolDeliveryInspector.extract_alma_args(remainder[1:], limit=2)
                 if len(args) >= 2 and CurrentChatToolDeliveryInspector.is_current_private_chat_target(
-                    args[0],
-                    inbound,
+                        args[0],
+                        inbound,
                 ):
                     return CurrentChatToolDelivery(suppress_direct_reply=True)
 
             if len(remainder) >= 3 and remainder[:2] == ["group", "send"]:
                 args = CurrentChatToolDeliveryInspector.extract_alma_args(remainder[2:], limit=2)
                 if len(args) >= 2 and CurrentChatToolDeliveryInspector.is_current_group_chat_target(
-                    args[0],
-                    inbound,
+                        args[0],
+                        inbound,
                 ):
                     return CurrentChatToolDelivery(
                         suppress_direct_reply=True,
@@ -100,7 +100,8 @@ class CurrentChatToolDeliveryInspector:
                 if args and CurrentChatToolDeliveryInspector.is_current_chat_target(args[0], inbound):
                     return CurrentChatToolDelivery(
                         suppress_direct_reply=True,
-                        group_log_text="[sticker]" if CurrentChatToolDeliveryInspector.is_group_message(inbound) else None,
+                        group_log_text="[sticker]" if CurrentChatToolDeliveryInspector.is_group_message(
+                            inbound) else None,
                     )
 
         return CurrentChatToolDelivery()
@@ -125,8 +126,8 @@ class CurrentChatToolDeliveryInspector:
     @staticmethod
     def is_current_group_chat_target(target: str, inbound: IMInboundMessage) -> bool:
         return (
-            CurrentChatToolDeliveryInspector.is_group_message(inbound)
-            and str(target).strip() == inbound.conversation.chat_id
+                CurrentChatToolDeliveryInspector.is_group_message(inbound)
+                and str(target).strip() == inbound.conversation.chat_id
         )
 
     @staticmethod

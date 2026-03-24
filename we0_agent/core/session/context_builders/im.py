@@ -94,9 +94,9 @@ class IMContextBuilder(BaseContextBuilder):
         return SemanticMemoryPayload(text=context, memories=memories)
 
     async def analyze_tools(
-        self,
-        user_text: str,
-        available_tools: List[SelectionCandidate],
+            self,
+            user_text: str,
+            available_tools: List[SelectionCandidate],
     ) -> Optional[List[str]]:
         selected = await self._analyze_name_selection(
             user_text=user_text,

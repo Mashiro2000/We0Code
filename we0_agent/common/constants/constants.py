@@ -301,9 +301,6 @@ class Constants:
         def ProjectAgentsRelativePath(cls) -> str:
             return os.path.join(cls.ProjectConfigDirName, "agents")
 
-
-
-
         @classproperty
         def AppPath(cls) -> str:
             return os.path.join(cls.RootPath, "we0_server")
@@ -311,8 +308,6 @@ class Constants:
         @classproperty
         def ResourcesPath(cls) -> str:
             return os.path.join(cls.RootPath, "resources")
-
-
 
         We0clawDir: str = os.path.join(os.path.expanduser("~"), ".we0claw")
         Home: str = os.path.expanduser("~")
@@ -551,8 +546,8 @@ class Constants:
                 project_id: str | None = None,
         ) -> Path:
             return (
-                Constants.PathConstants.team_inboxes_dir(team_name, project_id=project_id)
-                / f"{agent_name}.json"
+                    Constants.PathConstants.team_inboxes_dir(team_name, project_id=project_id)
+                    / f"{agent_name}.json"
             )
 
         @staticmethod

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import time
-
 from we0_agent.new_ui.bridge_snapshot import BridgeWidgetMapper, LiveBridgeSnapshot
 from we0_agent.new_ui.interaction_stack import (
     InlineWidgetKind,
@@ -26,9 +24,6 @@ from we0_agent.new_ui.scene_runtime import SessionSceneRenderRequest
 from we0_agent.new_ui.spec import SurfaceMode
 from we0_agent.new_ui.surface import WidgetBundle
 from we0_agent.new_ui.widget import Widget
-from we0_agent.ui.prompt import (
-    get_current_prompt_hint,
-)
 
 
 class LegacyLiveStateBuilder:
@@ -109,8 +104,8 @@ class LegacyLiveWidgetBuilder:
 class LegacyLiveInteractionBuilder:
     @staticmethod
     def build(
-        snapshot: LiveBridgeSnapshot,
-        render_state: LiveRenderState,
+            snapshot: LiveBridgeSnapshot,
+            render_state: LiveRenderState,
     ) -> InteractionStackSnapshot:
         session_id = snapshot.session_id
         controller = InteractionStackController(mode=render_state.runtime_snapshot.mode)

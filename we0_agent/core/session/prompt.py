@@ -102,9 +102,9 @@ class SessionState(BaseModel):
 
 class ToolSelectionAnalyzer(Protocol):
     async def analyze_tools(
-        self,
-        user_text: str,
-        available_tools: List[SelectionCandidate],
+            self,
+            user_text: str,
+            available_tools: List[SelectionCandidate],
     ) -> Optional[List[str]]:
         ...
 
@@ -336,13 +336,13 @@ async def _extract_memories_safe(session_id: str, *, is_group: bool = False, use
 
 
 async def _select_tools_for_turn(
-    *,
-    session_id: str,
-    ctx_builder: ToolSelectionAnalyzer,
-    resolved: Any,
-    user_text: str,
-    mode: AgentMode,
-    source: ChannelSource | None,
+        *,
+        session_id: str,
+        ctx_builder: ToolSelectionAnalyzer,
+        resolved: Any,
+        user_text: str,
+        mode: AgentMode,
+        source: ChannelSource | None,
 ) -> Any:
     """Filter the currently resolved tool payload using IM tool analysis.
 
@@ -795,9 +795,9 @@ class SessionPrompt:
                     )
 
                     if (
-                        resolved.litellm_tools
-                        and not is_last_step
-                        and (loop_input.mode or AgentMode.TUI).is_im
+                            resolved.litellm_tools
+                            and not is_last_step
+                            and (loop_input.mode or AgentMode.TUI).is_im
                     ):
                         resolved = await _select_tools_for_turn(
                             session_id=session_id,

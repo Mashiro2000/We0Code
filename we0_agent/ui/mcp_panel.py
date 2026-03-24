@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Literal
 
 from prompt_toolkit.formatted_text import FormattedText
@@ -268,7 +268,8 @@ class McpPanel:
             lines.append(("fg:#9ca3af", toast_text))
             lines.append(("", ""))
         lines.append(("bold fg:#ffffff", "  Manage MCP servers"))
-        lines.append(("fg:#d1d5db", f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
+        lines.append(
+            ("fg:#d1d5db", f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
         remote_sections = [section for section in self._snapshot.sections if section.title in {"stdio", "sse", "http"}]
         builtin_sections = [section for section in self._snapshot.sections if section.title == "builtin"]
 
@@ -423,6 +424,10 @@ async def build_mcp_snapshot() -> McpPanelSnapshot:
         elif runtime is None:
             status = "unknown"
             status_text = "… unknown"
+            status_style = "fg:#fbbf24"
+        elif runtime.state == "connecting":
+            status = "connecting"
+            status_text = "◌ connecting…"
             status_style = "fg:#fbbf24"
         elif runtime.state == "connected":
             status = "connected"

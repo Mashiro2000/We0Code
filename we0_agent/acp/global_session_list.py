@@ -27,11 +27,11 @@ async def list_all_sessions_global() -> list[SessionInfo]:
             async with aiosqlite.connect(db_path.as_posix()) as conn:
                 conn.row_factory = aiosqlite.Row
                 async with conn.execute(
-                    """
-                    SELECT id, directory, title, time_updated
-                    FROM session
-                    WHERE time_archived IS NULL
-                    """,
+                        """
+                        SELECT id, directory, title, time_updated
+                        FROM session
+                        WHERE time_archived IS NULL
+                        """,
                 ) as cursor:
                     async for row in cursor:
                         sid = row["id"]

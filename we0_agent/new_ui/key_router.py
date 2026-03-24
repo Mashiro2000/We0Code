@@ -99,12 +99,12 @@ class KeyRouter:
     )
 
     def register(
-        self,
-        *,
-        scope: KeyScope,
-        handler_id: str,
-        callback: KeyHandler,
-        priority: int = 0,
+            self,
+            *,
+            scope: KeyScope,
+            handler_id: str,
+            callback: KeyHandler,
+            priority: int = 0,
     ) -> None:
         self._handlers[scope].append(
             RegisteredKeyHandler(
@@ -127,10 +127,10 @@ class KeyRouter:
 
     @staticmethod
     def _normalize_result(
-        value: bool | KeyHandlingResult,
-        *,
-        scope: KeyScope,
-        handler_id: str,
+            value: bool | KeyHandlingResult,
+            *,
+            scope: KeyScope,
+            handler_id: str,
     ) -> KeyHandlingResult:
         if isinstance(value, KeyHandlingResult):
             if value.scope is not None and value.handler_id:

@@ -192,13 +192,14 @@ modal 不参与 overlay 或 panel 竞争。
 9. `scene_presenter.py`
    提供统一 scene 组装入口，adapter 不再各自拼 composer/pipeline
 10. `scene_runtime.py`
-   提供统一窗口级 render 入口，adapter 现在走 `SessionWindowController + WindowRenderCoordinator`
+    提供统一窗口级 render 入口，adapter 现在走 `SessionWindowController + WindowRenderCoordinator`
 
 这一步的意义是：
 
 1. `shell_app` 不再直接依赖旧 UI 的内部字段组合
 2. 新 UI 已经进入真实 shell 路径，而不是只停留在 debug renderer
-3. legacy 状态提取和 scene 组装已经分层，后续替换 prompt_toolkit / rich renderer 时，优先改 bridge/runtime，不再回到 `shell_app` 拆耦合
+3. legacy 状态提取和 scene 组装已经分层，后续替换 prompt_toolkit / rich renderer 时，优先改 bridge/runtime，不再回到
+   `shell_app` 拆耦合
 4. prompt/live 的 legacy 提取逻辑已经分文件，不再继续堆进一个巨型 builder
 5. builder 现在优先消费 typed bridge snapshot，而不是直接绑定 legacy object 细节
 6. builder 入口现在只接收 typed bridge snapshot，legacy bridge 只允许停在 adapter/runtime 外圈
@@ -207,11 +208,11 @@ modal 不参与 overlay 或 panel 竞争。
 9. `PromptSessionSurface` / `LiveSurface` 现在正式暴露 `snapshot()`，供后续 shell cutover 直接消费 surface snapshot
 10. `PromptSessionSurface` / `LiveSurface` 都在补 typed `status()`，让 shell 侧读取 hint / notice / btw 状态时不再依赖零散方法
 11. `surface_config.py`
-   prompt/live 的构造参数已经收敛成 typed config，避免 `shell_app` 继续散着拼 adapter kwargs
+    prompt/live 的构造参数已经收敛成 typed config，避免 `shell_app` 继续散着拼 adapter kwargs
 12. `surface_factory.py`
-   `shell_app` 通过 surface factory 创建 prompt/live surface，不再直接绑定具体 adapter 类
+    `shell_app` 通过 surface factory 创建 prompt/live surface，不再直接绑定具体 adapter 类
 13. `surface_profile.py`
-   interactive live / background live / prompt session 的行为模板收敛成固定 profile，保证同一种 UI 行为走同一套配置
+    interactive live / background live / prompt session 的行为模板收敛成固定 profile，保证同一种 UI 行为走同一套配置
 
 过渡层裁剪原则：
 
@@ -224,7 +225,8 @@ modal 不参与 overlay 或 panel 竞争。
 1. `interaction_event.py`
    把 permission / question / btw / panel / modal / input 这些交互请求提升成 typed event
 2. `window_hub.py`
-   负责把 event 通过 `owner_session_id / presenter_session_id / bubble_chain` 路由到正确窗口，并把结果注入 `SessionWindowController`
+   负责把 event 通过 `owner_session_id / presenter_session_id / bubble_chain` 路由到正确窗口，并把结果注入
+   `SessionWindowController`
 3. `scene_runtime.py`
    负责把 `SessionSceneRenderRequest` 喂给 `SessionWindowController`，统一管理 viewport、window shell 和 render diff
 
@@ -285,15 +287,15 @@ LOGURU_LEVEL=ERROR PYTHONPATH=. python -m we0_agent.new_ui.app
 9. `interaction_event.py`
    负责声明窗口交互的 typed event，不再让 permission / modal / panel 用裸参数散落传递
 10. `runtime_state.py`
-   已经显式拆出 `SourceKind / SurfaceKind / ActivityState`，避免把来源、显示位置、忙闲状态压成一个枚举
+    已经显式拆出 `SourceKind / SurfaceKind / ActivityState`，避免把来源、显示位置、忙闲状态压成一个枚举
 11. `window_hub.py`
-   负责把交互事件按 owner / presenter 路由到正确 session，并维护 overlay widget 的 FIFO 提升
+    负责把交互事件按 owner / presenter 路由到正确 session，并维护 overlay widget 的 FIFO 提升
 12. `scene_runtime.py`
-   负责把 adapter / 上层接入收束到统一 `SessionSceneRenderRequest`
+    负责把 adapter / 上层接入收束到统一 `SessionSceneRenderRequest`
 13. `window_render.py`
-   负责把 `WindowViewState -> ContributionRegistry -> RenderDriver` 串成统一窗口级渲染主链
+    负责把 `WindowViewState -> ContributionRegistry -> RenderDriver` 串成统一窗口级渲染主链
 14. `window_session.py`
-   负责在窗口壳子复用时保留每个 session 的 `surface_mode / interaction / widgets`，避免 lead 和 teammate 的状态串在一起
+    负责在窗口壳子复用时保留每个 session 的 `surface_mode / interaction / widgets`，避免 lead 和 teammate 的状态串在一起
 
 新增的 typed 交互输入状态：
 

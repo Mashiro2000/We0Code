@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-import time
 from typing import Literal, cast
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
@@ -34,7 +34,6 @@ from we0_agent.core.session.status import SessionStatus
 from we0_agent.ui.tool_labels import fallback_tool_label, format_tool_header
 from we0_agent.ui.tool_result_preview import ToolResultPreviewFormatter
 from we0_agent.ui.transcript import visible_messages
-
 
 RuntimeStatusKind = Literal["idle", "busy", "retry"]
 ToolProgressStatus = Literal["running", "completed", "error"]
@@ -105,19 +104,19 @@ class RuntimeTranscriptMapper:
 
     @staticmethod
     def _user_lines(
-        *,
-        message_id: str,
-        parts: Sequence[object],
+            *,
+            message_id: str,
+            parts: Sequence[object],
     ) -> list[AppRuntimeLine]:
         results: list[AppRuntimeLine] = []
         index = 0
         for part in parts:
             if not (
-                isinstance(part, TextPart)
-                and part.synthetic
-                and not part.ignored
-                and part.text.strip()
-                and (part.metadata or {}).get("source") == "team_message"
+                    isinstance(part, TextPart)
+                    and part.synthetic
+                    and not part.ignored
+                    and part.text.strip()
+                    and (part.metadata or {}).get("source") == "team_message"
             ):
                 continue
             results.append(
@@ -133,10 +132,10 @@ class RuntimeTranscriptMapper:
             part.text.strip()
             for part in parts
             if (
-                isinstance(part, TextPart)
-                and not part.synthetic
-                and not part.ignored
-                and part.text.strip()
+                    isinstance(part, TextPart)
+                    and not part.synthetic
+                    and not part.ignored
+                    and part.text.strip()
             )
         ).strip()
         for segment in RuntimeTranscriptMapper._message_segments(user_text):
@@ -165,9 +164,9 @@ class RuntimeTranscriptMapper:
 
     @staticmethod
     def _assistant_lines(
-        *,
-        message_id: str,
-        parts: Sequence[object],
+            *,
+            message_id: str,
+            parts: Sequence[object],
     ) -> list[AppRuntimeLine]:
         results: list[AppRuntimeLine] = []
         index = 0
@@ -203,10 +202,10 @@ class RuntimeTranscriptMapper:
 
     @staticmethod
     def _tool_lines(
-        *,
-        message_id: str,
-        part: ToolPart,
-        start_index: int,
+            *,
+            message_id: str,
+            part: ToolPart,
+            start_index: int,
     ) -> list[AppRuntimeLine]:
         state = part.state
         if not isinstance(state, (ToolStateCompleted, ToolStateError)):
@@ -449,7 +448,7 @@ class RuntimeTaskMapper:
             prompt_lines=tuple(text_parts.get(first_user_message_id or "", ())),
             recent_tools=tuple(
                 tool_states[key]
-                for key in tool_order[-RuntimeTaskMapper._RECENT_TOOL_LIMIT :]
+                for key in tool_order[-RuntimeTaskMapper._RECENT_TOOL_LIMIT:]
                 if key in tool_states
             ),
             tool_use_count=len(tool_states),
@@ -635,11 +634,11 @@ class AppSessionRuntimeHost:
         return row.id
 
     async def _build_prompt_input(
-        self,
-        *,
-        session_id: str,
-        text: str,
-        no_reply: bool,
+            self,
+            *,
+            session_id: str,
+            text: str,
+            no_reply: bool,
     ) -> PromptInput:
         model = await self._session_model_or_default(session_id)
         agent = await Session.get_last_user_agent(session_id)

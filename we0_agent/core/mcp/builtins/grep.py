@@ -54,11 +54,13 @@ async def grep(
     else:
         search_path_obj = Path(Instance.directory()).resolve()
 
-    if search_path_obj.is_file():
-        raise ToolError(f"Path is a file, not a directory: {search_path_obj}")
+    is_file_target = search_path_obj.is_file()
 
     if not PermissionPatternResolver.is_project_path(search_path_obj):
-        permission_pattern = PermissionPatternResolver.directory_tree(search_path_obj)
+        if is_file_target:
+            permission_pattern = PermissionPatternResolver.file_path(search_path_obj)
+        else:
+            permission_pattern = PermissionPatternResolver.directory_tree(search_path_obj)
         await ctx.tool_ask(
             permission=Constants.PermissionNames.GREP,
             patterns=[permission_pattern],
@@ -85,7 +87,7 @@ async def grep(
         "--regexp",
         pattern,
     ]
-    if include:
+    if include and not is_file_target:
         args.extend(["--glob", include])
     args.append(search_path_obj.as_posix())
 

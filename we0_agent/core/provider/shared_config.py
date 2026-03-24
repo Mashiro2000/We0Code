@@ -129,9 +129,9 @@ def invalidate_capabilities_cache() -> None:
 def _lookup_capabilities(model_id: str, provider_key: str) -> dict[str, Any] | None:
     cache = _get_capabilities_cache()
     return (
-        cache.get(f"{provider_key}:{model_id}")
-        or cache.get(model_id)
-        or cache.get(f"{provider_key}/{model_id}")
+            cache.get(f"{provider_key}:{model_id}")
+            or cache.get(model_id)
+            or cache.get(f"{provider_key}/{model_id}")
     )
 
 

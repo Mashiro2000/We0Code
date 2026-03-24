@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from enum import Enum
 
 from we0_agent.new_ui.geometry import Rect, Size
-from we0_agent.new_ui.page import ResolvedBox
 from we0_agent.new_ui.spec import BoxSlot, BoxVisibility, CoverageMode
 from we0_agent.new_ui.surface import PageSurfaceTree, SurfaceNode
 from we0_agent.new_ui.widget import (
@@ -209,7 +208,8 @@ class DefaultMeasurementPolicy(MeasurementPolicy):
             widths = [len(job.title) + len(job.preview) + 8 for job in widget.jobs]
             return max(widths, default=32)
         if isinstance(widget, HeroCardWidget):
-            left = max([len(widget.greeting), *[len(line) for line in widget.logo_lines], *[len(line) for line in widget.meta_lines]], default=36)
+            left = max([len(widget.greeting), *[len(line) for line in widget.logo_lines],
+                        *[len(line) for line in widget.meta_lines]], default=36)
             right = max([len(widget.tips_title), *[len(line) for line in widget.tips_lines]], default=22)
             return left + right + 9
         if isinstance(widget, StreamWidget):
@@ -322,11 +322,11 @@ class BoxLayoutEngine:
         )
 
     def _allocate_dock(
-        self,
-        node: SurfaceNode | None,
-        flow: Rect,
-        *,
-        layer: LayoutLayer,
+            self,
+            node: SurfaceNode | None,
+            flow: Rect,
+            *,
+            layer: LayoutLayer,
     ) -> SurfaceFrame | None:
         if node is None or not node.descriptor.visible:
             return None
@@ -351,12 +351,12 @@ class BoxLayoutEngine:
         )
 
     def _allocate_overlay(
-        self,
-        node: SurfaceNode | None,
-        *,
-        viewport: Rect,
-        input_frame: SurfaceFrame | None,
-        footer_frame: SurfaceFrame | None,
+            self,
+            node: SurfaceNode | None,
+            *,
+            viewport: Rect,
+            input_frame: SurfaceFrame | None,
+            footer_frame: SurfaceFrame | None,
     ) -> SurfaceFrame | None:
         if node is None or not node.descriptor.visible:
             return None

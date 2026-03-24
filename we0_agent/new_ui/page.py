@@ -298,8 +298,8 @@ class RootBoxResolver:
 
     @staticmethod
     def _prompt_footer_visibility(
-        panel: PromptPanelKind | None,
-        footer_visible: bool,
+            panel: PromptPanelKind | None,
+            footer_visible: bool,
     ) -> BoxVisibility:
         if not footer_visible:
             return BoxVisibility.HIDDEN
@@ -309,9 +309,9 @@ class RootBoxResolver:
 
     @staticmethod
     def _prompt_input_focus(
-        *,
-        panel: PromptPanelKind | None,
-        external_input_blocked: bool,
+            *,
+            panel: PromptPanelKind | None,
+            external_input_blocked: bool,
     ) -> FocusPolicy:
         if panel in {
             PromptPanelKind.PROMPT_PERMISSION,
@@ -325,10 +325,10 @@ class RootBoxResolver:
 
     @staticmethod
     def _live_input_focus(
-        *,
-        interactive: bool,
-        active_overlay: OverlayTicket | None,
-        team_panel_open: bool,
+            *,
+            interactive: bool,
+            active_overlay: OverlayTicket | None,
+            team_panel_open: bool,
     ) -> FocusPolicy:
         if not interactive:
             return FocusPolicy.BLOCKED
@@ -338,9 +338,9 @@ class RootBoxResolver:
 
     @staticmethod
     def _active_slot_for_prompt(
-        *,
-        panel_visibility: BoxVisibility,
-        input_focus: FocusPolicy,
+            *,
+            panel_visibility: BoxVisibility,
+            input_focus: FocusPolicy,
     ) -> BoxSlot:
         if panel_visibility == BoxVisibility.VISIBLE:
             return BoxSlot.PANEL
@@ -350,10 +350,10 @@ class RootBoxResolver:
 
     @staticmethod
     def _active_slot_for_live(
-        *,
-        active_overlay: OverlayTicket | None,
-        panel_visible: bool,
-        input_focus: FocusPolicy,
+            *,
+            active_overlay: OverlayTicket | None,
+            panel_visible: bool,
+            input_focus: FocusPolicy,
     ) -> BoxSlot:
         if active_overlay is not None:
             return BoxSlot.OVERLAY

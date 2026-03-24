@@ -152,20 +152,20 @@ class HeroCardWidget(Widget):
 class WidgetFactory:
     @staticmethod
     def input(
-        *,
-        widget_id: str,
-        prompt: str,
-        text: str = "",
-        placeholder: str = "",
-        draft_id: str = "",
-        cursor_visible: bool = False,
-        cursor_text: str = "█",
-        focused: bool = False,
-        frame_label: str = "",
-        accent_style: str = "",
-        separator_style: str = "",
-        hint_text: str = "",
-        hint_style: str = "",
+            *,
+            widget_id: str,
+            prompt: str,
+            text: str = "",
+            placeholder: str = "",
+            draft_id: str = "",
+            cursor_visible: bool = False,
+            cursor_text: str = "█",
+            focused: bool = False,
+            frame_label: str = "",
+            accent_style: str = "",
+            separator_style: str = "",
+            hint_text: str = "",
+            hint_style: str = "",
     ) -> TextInputWidget:
         return TextInputWidget(
             descriptor=WidgetDescriptor(
@@ -190,17 +190,17 @@ class WidgetFactory:
 
     @staticmethod
     def choice(
-        *,
-        widget_id: str,
-        title: str,
-        question: str,
-        items: tuple[ChoiceItem, ...],
-        blocking: bool = True,
-        selection_mode: SelectionMode = SelectionMode.SINGLE,
-        focused_index: int = 0,
-        allow_freeform: bool = False,
-        freeform_text: str = "",
-        footer_hint: str = "",
+            *,
+            widget_id: str,
+            title: str,
+            question: str,
+            items: tuple[ChoiceItem, ...],
+            blocking: bool = True,
+            selection_mode: SelectionMode = SelectionMode.SINGLE,
+            focused_index: int = 0,
+            allow_freeform: bool = False,
+            freeform_text: str = "",
+            footer_hint: str = "",
     ) -> ChoiceWidget:
         return ChoiceWidget(
             descriptor=WidgetDescriptor(
@@ -220,17 +220,17 @@ class WidgetFactory:
 
     @staticmethod
     def command_browser(
-        *,
-        widget_id: str,
-        title: str,
-        scope_id: str,
-        items: tuple[CommandItem, ...],
-        focused_index: int = 0,
-        detail_text: str = "",
-        supports_search: bool = False,
-        header_lines: tuple[str, ...] = (),
-        footer_hint: str = "",
-        view_kind: str = "list",
+            *,
+            widget_id: str,
+            title: str,
+            scope_id: str,
+            items: tuple[CommandItem, ...],
+            focused_index: int = 0,
+            detail_text: str = "",
+            supports_search: bool = False,
+            header_lines: tuple[str, ...] = (),
+            footer_hint: str = "",
+            view_kind: str = "list",
     ) -> CommandBrowserWidget:
         return CommandBrowserWidget(
             descriptor=WidgetDescriptor(
@@ -250,11 +250,11 @@ class WidgetFactory:
 
     @staticmethod
     def stream(
-        *,
-        widget_id: str,
-        title: str,
-        lines: tuple[StreamLine, ...],
-        streaming: bool = False,
+            *,
+            widget_id: str,
+            title: str,
+            lines: tuple[StreamLine, ...],
+            streaming: bool = False,
     ) -> StreamWidget:
         return StreamWidget(
             descriptor=WidgetDescriptor(
@@ -268,10 +268,10 @@ class WidgetFactory:
 
     @staticmethod
     def formatted_block(
-        *,
-        widget_id: str,
-        title: str,
-        lines: tuple[FormattedLine, ...],
+            *,
+            widget_id: str,
+            title: str,
+            lines: tuple[FormattedLine, ...],
     ) -> FormattedBlockWidget:
         return FormattedBlockWidget(
             descriptor=WidgetDescriptor(
@@ -284,10 +284,10 @@ class WidgetFactory:
 
     @staticmethod
     def rich_block(
-        *,
-        widget_id: str,
-        title: str,
-        renderable: RenderableType,
+            *,
+            widget_id: str,
+            title: str,
+            renderable: RenderableType,
     ) -> RichBlockWidget:
         return RichBlockWidget(
             descriptor=WidgetDescriptor(
@@ -300,10 +300,10 @@ class WidgetFactory:
 
     @staticmethod
     def task_preview(
-        *,
-        widget_id: str,
-        jobs: tuple[BackgroundJobState, ...],
-        max_items: int = 3,
+            *,
+            widget_id: str,
+            jobs: tuple[BackgroundJobState, ...],
+            max_items: int = 3,
     ) -> TaskPreviewWidget:
         return TaskPreviewWidget(
             descriptor=WidgetDescriptor(
@@ -317,14 +317,14 @@ class WidgetFactory:
 
     @staticmethod
     def hero_card(
-        *,
-        widget_id: str,
-        eyebrow: str,
-        greeting: str,
-        logo_lines: tuple[str, ...],
-        meta_lines: tuple[str, ...],
-        tips_title: str,
-        tips_lines: tuple[str, ...],
+            *,
+            widget_id: str,
+            eyebrow: str,
+            greeting: str,
+            logo_lines: tuple[str, ...],
+            meta_lines: tuple[str, ...],
+            tips_title: str,
+            tips_lines: tuple[str, ...],
     ) -> HeroCardWidget:
         return HeroCardWidget(
             descriptor=WidgetDescriptor(

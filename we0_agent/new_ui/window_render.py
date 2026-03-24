@@ -13,14 +13,15 @@ from we0_agent.new_ui.composer import (
     RuntimeTaskPreviewContribution,
     StaticWidgetContribution,
 )
-from we0_agent.new_ui.driver import DriverResult, MemoryRenderTarget, RenderDriver, RenderTarget, StaticViewportProvider, ViewportProvider
+from we0_agent.new_ui.driver import DriverResult, MemoryRenderTarget, RenderDriver, RenderTarget, \
+    StaticViewportProvider, ViewportProvider
 from we0_agent.new_ui.geometry import Size
+from we0_agent.new_ui.interaction_stack import InteractionStackSnapshot
+from we0_agent.new_ui.runtime_state import SessionRuntimeSnapshot
 from we0_agent.new_ui.spec import BodyAnchorMode, BoxSlot, SurfaceMode
 from we0_agent.new_ui.surface import WidgetBundle
 from we0_agent.new_ui.window import InteractionRequestContext, SessionWindow
 from we0_agent.new_ui.window_runtime import WindowRuntimeBinder, WindowViewState
-from we0_agent.new_ui.interaction_stack import InteractionStackSnapshot
-from we0_agent.new_ui.runtime_state import SessionRuntimeSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +33,10 @@ class WindowRenderResult:
 @dataclass(slots=True)
 class DefaultWindowContributionFactory:
     def build(
-        self,
-        view_state: WindowViewState,
-        *,
-        widgets: WidgetBundle | None = None,
+            self,
+            view_state: WindowViewState,
+            *,
+            widgets: WidgetBundle | None = None,
     ) -> ContributionRegistry:
         registry = ContributionRegistry()
         registry.body_scroll_offset = widgets.body_scroll_offset if widgets is not None else 0
@@ -46,12 +47,12 @@ class DefaultWindowContributionFactory:
             registry.register(RuntimeFooterContribution())
         bundle = widgets or WidgetBundle()
         for slot, slot_widgets in (
-            (BoxSlot.BODY, bundle.body),
-            (BoxSlot.PANEL, bundle.panel),
-            (BoxSlot.OVERLAY, bundle.overlay),
-            (BoxSlot.INPUT, bundle.input),
-            (BoxSlot.FOOTER, bundle.footer),
-            (BoxSlot.MODAL, bundle.modal),
+                (BoxSlot.BODY, bundle.body),
+                (BoxSlot.PANEL, bundle.panel),
+                (BoxSlot.OVERLAY, bundle.overlay),
+                (BoxSlot.INPUT, bundle.input),
+                (BoxSlot.FOOTER, bundle.footer),
+                (BoxSlot.MODAL, bundle.modal),
         ):
             if not slot_widgets:
                 continue
@@ -116,11 +117,11 @@ class WindowRenderCoordinator:
 
     @classmethod
     def with_render_target(
-        cls,
-        *,
-        viewport: Size,
-        render_target: RenderTarget,
-        viewport_provider: ViewportProvider | None = None,
+            cls,
+            *,
+            viewport: Size,
+            render_target: RenderTarget,
+            viewport_provider: ViewportProvider | None = None,
     ) -> "WindowRenderCoordinator":
         return cls(
             driver=RenderDriver(
@@ -130,14 +131,14 @@ class WindowRenderCoordinator:
         )
 
     def render(
-        self,
-        *,
-        window: SessionWindow,
-        request: InteractionRequestContext,
-        runtime: SessionRuntimeSnapshot,
-        interaction: InteractionStackSnapshot,
-        surface_mode: SurfaceMode,
-        widgets: WidgetBundle | None = None,
+            self,
+            *,
+            window: SessionWindow,
+            request: InteractionRequestContext,
+            runtime: SessionRuntimeSnapshot,
+            interaction: InteractionStackSnapshot,
+            surface_mode: SurfaceMode,
+            widgets: WidgetBundle | None = None,
     ) -> WindowRenderResult:
         view_state = self.binder.bind(
             window=window,

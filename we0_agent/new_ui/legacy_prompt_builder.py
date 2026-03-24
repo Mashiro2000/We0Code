@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from we0_agent.new_ui.bridge_snapshot import BridgeWidgetMapper, PromptBridgeSnapshot
 from we0_agent.new_ui.interaction_stack import (
     InputState,
     InteractionStackController,
@@ -7,7 +8,6 @@ from we0_agent.new_ui.interaction_stack import (
     PanelSurfaceKind,
     PanelTicket,
 )
-from we0_agent.new_ui.bridge_snapshot import BridgeWidgetMapper, PromptBridgeSnapshot
 from we0_agent.new_ui.legacy_surface_common import (
     LegacySurfaceCommon,
     LegacySurfaceRenderState,
@@ -89,8 +89,8 @@ class LegacyPromptWidgetBuilder:
 class LegacyPromptInteractionBuilder:
     @staticmethod
     def build(
-        snapshot: PromptBridgeSnapshot,
-        render_state: PromptRenderState,
+            snapshot: PromptBridgeSnapshot,
+            render_state: PromptRenderState,
     ) -> InteractionStackSnapshot:
         session_id = snapshot.session_id
         controller = InteractionStackController(mode=render_state.runtime_snapshot.mode)

@@ -1,56 +1,3 @@
-from we0_agent.new_ui.overlay import OverlayLane, OverlayLaneState, OverlayTicket
-from we0_agent.new_ui.page import (
-    LivePageState,
-    ModalPageState,
-    PromptPageState,
-    ResolvedBox,
-    ResolvedPageLayout,
-    RootBoxResolver,
-)
-from we0_agent.new_ui.key_router import (
-    DefaultShortcutProfile,
-    KeyContext,
-    KeyHandlingResult,
-    KeyRouter,
-    KeyScope,
-    PlanShortcutProfile,
-)
-from we0_agent.new_ui.interaction_stack import (
-    InputState,
-    InlineWidgetKind,
-    InlineWidgetState,
-    InteractionLayer,
-    InteractionStackController,
-    InteractionStackSnapshot,
-    ModalTicket,
-    PanelSurfaceKind,
-    PanelTicket,
-)
-from we0_agent.new_ui.interaction_event import (
-    ClearInlineWidgetEvent,
-    ClearInputEvent,
-    CloseModalEvent,
-    ClosePanelEvent,
-    DismissActiveOverlayEvent,
-    EnqueueOverlayEvent,
-    InteractionEvent,
-    InteractionEventKind,
-    InteractionEventType,
-    OpenModalEvent,
-    OpenPanelEvent,
-    SetInlineWidgetEvent,
-    SetInputEvent,
-)
-from we0_agent.new_ui.pipeline import PageLayoutResolver, RenderPipeline, RenderScene
-from we0_agent.new_ui.driver import (
-    DriverResult,
-    DriverSnapshot,
-    MemoryRenderTarget,
-    RenderDriver,
-    RenderTarget,
-    StaticViewportProvider,
-    ViewportProvider,
-)
 from we0_agent.new_ui.canvas_renderer import (
     CanvasRenderResult,
     CanvasRenderer,
@@ -73,7 +20,51 @@ from we0_agent.new_ui.composer import (
     RuntimeTaskPreviewContribution,
     StaticWidgetContribution,
 )
+from we0_agent.new_ui.contracts import LiveSurface, PromptSessionSurface
+from we0_agent.new_ui.driver import (
+    DriverResult,
+    DriverSnapshot,
+    MemoryRenderTarget,
+    RenderDriver,
+    RenderTarget,
+    StaticViewportProvider,
+    ViewportProvider,
+)
 from we0_agent.new_ui.geometry import Rect, Size
+from we0_agent.new_ui.interaction_event import (
+    ClearInlineWidgetEvent,
+    ClearInputEvent,
+    CloseModalEvent,
+    ClosePanelEvent,
+    DismissActiveOverlayEvent,
+    EnqueueOverlayEvent,
+    InteractionEvent,
+    InteractionEventKind,
+    InteractionEventType,
+    OpenModalEvent,
+    OpenPanelEvent,
+    SetInlineWidgetEvent,
+    SetInputEvent,
+)
+from we0_agent.new_ui.interaction_stack import (
+    InputState,
+    InlineWidgetKind,
+    InlineWidgetState,
+    InteractionLayer,
+    InteractionStackController,
+    InteractionStackSnapshot,
+    ModalTicket,
+    PanelSurfaceKind,
+    PanelTicket,
+)
+from we0_agent.new_ui.key_router import (
+    DefaultShortcutProfile,
+    KeyContext,
+    KeyHandlingResult,
+    KeyRouter,
+    KeyScope,
+    PlanShortcutProfile,
+)
 from we0_agent.new_ui.layout_engine import (
     BoxLayoutEngine,
     DefaultMeasurementPolicy,
@@ -83,6 +74,16 @@ from we0_agent.new_ui.layout_engine import (
     MeasurementPolicy,
     SurfaceFrame,
 )
+from we0_agent.new_ui.overlay import OverlayLane, OverlayLaneState, OverlayTicket
+from we0_agent.new_ui.page import (
+    LivePageState,
+    ModalPageState,
+    PromptPageState,
+    ResolvedBox,
+    ResolvedPageLayout,
+    RootBoxResolver,
+)
+from we0_agent.new_ui.pipeline import PageLayoutResolver, RenderPipeline, RenderScene
 from we0_agent.new_ui.runtime_state import (
     ActivityState,
     BackgroundJobKind,
@@ -98,6 +99,11 @@ from we0_agent.new_ui.runtime_state import (
     SessionRuntimeSnapshot,
     SourceKind,
     SurfaceKind,
+)
+from we0_agent.new_ui.scene_presenter import SceneWidgetSet, SurfaceScenePresenter
+from we0_agent.new_ui.scene_runtime import (
+    SessionSceneRenderRequest,
+    SessionSceneRuntime,
 )
 from we0_agent.new_ui.spec import (
     BodyAnchorMode,
@@ -123,6 +129,11 @@ from we0_agent.new_ui.surface import (
     SurfaceNode,
     WidgetBundle,
 )
+from we0_agent.new_ui.surface_config import LiveSurfaceConfig, PromptSurfaceConfig
+from we0_agent.new_ui.surface_factory import ShellSurfaceFactory
+from we0_agent.new_ui.surface_profile import ShellSurfaceProfileBuilder
+from we0_agent.new_ui.surface_status import LiveSurfaceStatus, PromptSurfaceStatus
+from we0_agent.new_ui.theme import ChromeTheme, ThemeLibrary
 from we0_agent.new_ui.widget import (
     ChoiceItem,
     ChoiceWidget,
@@ -139,13 +150,6 @@ from we0_agent.new_ui.widget import (
     WidgetFactory,
     WidgetKind,
 )
-from we0_agent.new_ui.theme import ChromeTheme, ThemeLibrary
-from we0_agent.new_ui.surface_status import LiveSurfaceStatus, PromptSurfaceStatus
-from we0_agent.new_ui.surface_config import LiveSurfaceConfig, PromptSurfaceConfig
-from we0_agent.new_ui.surface_factory import ShellSurfaceFactory
-from we0_agent.new_ui.surface_profile import ShellSurfaceProfileBuilder
-from we0_agent.new_ui.contracts import LiveSurface, PromptSessionSurface
-from we0_agent.new_ui.scene_presenter import SceneWidgetSet, SurfaceScenePresenter
 from we0_agent.new_ui.window import (
     InteractionOrigin,
     InteractionRequestContext,
@@ -160,26 +164,22 @@ from we0_agent.new_ui.window import (
     WindowReuseCoordinator,
     WindowRole,
 )
-from we0_agent.new_ui.window_runtime import WindowRuntimeBinder, WindowViewState
-from we0_agent.new_ui.window_render import (
-    DefaultWindowContributionFactory,
-    WindowRenderCoordinator,
-    WindowRenderResult,
-)
-from we0_agent.new_ui.window_session import (
-    SessionViewportState,
-    SessionViewportStore,
-    SessionWindowController,
-)
-from we0_agent.new_ui.scene_runtime import (
-    SessionSceneRenderRequest,
-    SessionSceneRuntime,
-)
 from we0_agent.new_ui.window_hub import (
     SessionWindowHub,
     WindowBinding,
     WindowBindingRegistry,
     WindowHubUpdate,
+)
+from we0_agent.new_ui.window_render import (
+    DefaultWindowContributionFactory,
+    WindowRenderCoordinator,
+    WindowRenderResult,
+)
+from we0_agent.new_ui.window_runtime import WindowRuntimeBinder, WindowViewState
+from we0_agent.new_ui.window_session import (
+    SessionViewportState,
+    SessionViewportStore,
+    SessionWindowController,
 )
 
 __all__ = [

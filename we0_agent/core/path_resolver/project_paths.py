@@ -248,8 +248,8 @@ class ProjectPathResolver:
             project_config_dir_name: str,
     ) -> Path:
         return (
-            ProjectPathResolver.resolve_project_root(cwd, project_config_dir_name)
-            / project_config_dir_name
+                ProjectPathResolver.resolve_project_root(cwd, project_config_dir_name)
+                / project_config_dir_name
         )
 
     @staticmethod

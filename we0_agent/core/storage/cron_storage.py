@@ -29,8 +29,8 @@ from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.cron import CronTask
-from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.path_resolver.path_resolver import PathResolver
+from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.session.cron import CronSession
 from we0_agent.core.utils.lock import Lock
 

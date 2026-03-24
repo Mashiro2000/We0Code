@@ -59,10 +59,10 @@ class WindowRolePolicy(ABC):
 
     @staticmethod
     def _resolve_presenter(
-        *,
-        owner_session_id: str,
-        foreground_session_id: str | None,
-        presenter_candidates: tuple[str, ...],
+            *,
+            owner_session_id: str,
+            foreground_session_id: str | None,
+            presenter_candidates: tuple[str, ...],
     ) -> str:
         if foreground_session_id and foreground_session_id in presenter_candidates:
             return foreground_session_id
@@ -119,7 +119,7 @@ class LeadWindowPolicy(WindowRolePolicy):
             owner_session_id=owner,
             foreground_session_id=context.foreground_session_id,
             presenter_candidates=context.presenter_candidates
-            or tuple(filter(None, (context.window_session_id, owner))),
+                                 or tuple(filter(None, (context.window_session_id, owner))),
         )
         return InteractionRoute(
             owner_session_id=owner,
@@ -152,7 +152,7 @@ class TeammateWindowPolicy(WindowRolePolicy):
             owner_session_id=owner,
             foreground_session_id=context.foreground_session_id,
             presenter_candidates=context.presenter_candidates
-            or tuple(filter(None, (context.window_session_id, context.lead_session_id, owner))),
+                                 or tuple(filter(None, (context.window_session_id, context.lead_session_id, owner))),
         )
         return InteractionRoute(
             owner_session_id=owner,
@@ -192,11 +192,11 @@ class SessionWindowFactory:
     registry: WindowPolicyRegistry = field(default_factory=WindowPolicyRegistry)
 
     def create(
-        self,
-        *,
-        window_id: str,
-        bound_session_id: str,
-        role: WindowRole,
+            self,
+            *,
+            window_id: str,
+            bound_session_id: str,
+            role: WindowRole,
     ) -> SessionWindow:
         policy = self.registry.get(role)
         return SessionWindow(
@@ -207,11 +207,11 @@ class SessionWindowFactory:
         )
 
     def rebind(
-        self,
-        window: SessionWindow,
-        *,
-        bound_session_id: str,
-        role: WindowRole | None = None,
+            self,
+            window: SessionWindow,
+            *,
+            bound_session_id: str,
+            role: WindowRole | None = None,
     ) -> SessionWindow:
         resolved_role = role or window.role
         policy = self.registry.get(resolved_role)
@@ -230,11 +230,11 @@ class WindowReuseCoordinator:
     _windows: dict[str, SessionWindow] = field(default_factory=dict)
 
     def bind(
-        self,
-        *,
-        window_id: str,
-        session_id: str,
-        role: WindowRole,
+            self,
+            *,
+            window_id: str,
+            session_id: str,
+            role: WindowRole,
     ) -> SessionWindow:
         existing = self._windows.get(window_id)
         if existing is None:

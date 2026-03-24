@@ -44,11 +44,11 @@ class PageContribution(ABC):
 
 class StaticWidgetContribution(PageContribution):
     def __init__(
-        self,
-        *,
-        slot: BoxSlot,
-        widgets: tuple[Widget, ...],
-        priority: int = 0,
+            self,
+            *,
+            slot: BoxSlot,
+            widgets: tuple[Widget, ...],
+            priority: int = 0,
     ) -> None:
         self._slot = slot
         self._widgets = widgets
@@ -207,12 +207,12 @@ class PromptInputContribution(PageContribution):
     priority = 30
 
     def __init__(
-        self,
-        *,
-        draft: str = "",
-        prompt: str = "❯",
-        placeholder: str = "",
-        draft_id: str = "",
+            self,
+            *,
+            draft: str = "",
+            prompt: str = "❯",
+            placeholder: str = "",
+            draft_id: str = "",
     ) -> None:
         self._draft = draft
         self._prompt = prompt
@@ -243,12 +243,12 @@ class LiveInputContribution(PageContribution):
     priority = 30
 
     def __init__(
-        self,
-        *,
-        draft: str = "",
-        prompt: str = "❯",
-        placeholder: str = "",
-        draft_id: str = "",
+            self,
+            *,
+            draft: str = "",
+            prompt: str = "❯",
+            placeholder: str = "",
+            draft_id: str = "",
     ) -> None:
         self._draft = draft
         self._prompt = prompt

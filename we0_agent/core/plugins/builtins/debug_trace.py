@@ -74,9 +74,9 @@ class DebugTracePlugin(
         )
 
     async def tool_execute_before(
-        self,
-        input: ToolExecuteBeforeHookInput,
-        output: ToolExecuteBeforeHookOutput,
+            self,
+            input: ToolExecuteBeforeHookInput,
+            output: ToolExecuteBeforeHookOutput,
     ) -> None:
         logger.debug(
             "{} tool.execute.before session={} message={} call={} tool={} args={}",
@@ -89,9 +89,9 @@ class DebugTracePlugin(
         )
 
     async def tool_execute_after(
-        self,
-        input: ToolExecuteAfterHookInput,
-        output: ToolExecuteAfterHookOutput,
+            self,
+            input: ToolExecuteAfterHookInput,
+            output: ToolExecuteAfterHookOutput,
     ) -> None:
         logger.debug(
             "{} tool.execute.after session={} message={} call={} tool={} title={} output={} metadata_keys={} attachments={}",

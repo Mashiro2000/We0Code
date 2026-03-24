@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
 import shutil
+from collections.abc import Iterable
 from typing import Any, cast
 
 from prompt_toolkit.enums import EditingMode
@@ -20,7 +20,6 @@ from we0_agent.new_ui.surface_config import LiveSurfaceConfig, PromptSurfaceConf
 from we0_agent.new_ui.surface_status import LiveSurfaceStatus, PromptSurfaceStatus
 from we0_agent.ui.prompt import CustomPromptSession as LegacyCustomPromptSession
 from we0_agent.ui.visualize import LiveView as LegacyLiveView
-
 
 PromptSessionSnapshot = PromptSurfaceSnapshot
 LiveViewSnapshot = LiveSurfaceSnapshot

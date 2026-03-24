@@ -1,0 +1,357 @@
+{
+  "chat": {
+    "default": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-6"
+    },
+    "tiers": {
+      "fast": { "provider": "anthropic", "model": "claude-haiku-4-5" },
+      "pro": { "provider": "anthropic", "model": "claude-sonnet-4-6" },
+      "max": { "provider": "anthropic", "model": "claude-sonnet-4-6" }
+    },
+    "reasoning": {
+      "enabled": false,
+      "budget_tokens": 2048,
+      "reasoning_effort": null,
+      "verbosity": null
+    },
+    "on_missing": "error"
+  },
+  "providers": {
+    "anthropic": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": [
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5"
+      ],
+      "enabled": true,
+      "apiFormat": null,
+      "modelOptions": {
+        "claude-sonnet-4-6": {
+          "features": ["defer_loading"]
+        }
+      }
+    },
+    "openai": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["gpt-5.4"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "gemini": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "deepseek": {
+      "apiKey": "",
+      "apiBase": null,
+      "models": ["deepseek-chat", "deepseek-reasoner"],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    },
+    "openrouter": {
+      "apiKey": "",
+      "apiBase": "https://openrouter.ai/api/v1",
+      "models": [],
+      "enabled": false,
+      "apiFormat": null,
+      "modelOptions": {}
+    }
+  },
+  "embedding": {
+    "provider_id": "openai",
+    "model_id": "text-embedding-3-small",
+    "dimensions": 1536
+  },
+  "memory": {
+    "enabled": false,
+    "auto_summarize": true,
+    "auto_retrieve": true,
+    "max_retrieved_memories": 5,
+    "similarity_threshold": 0.1,
+    "query_rewriting": true
+  },
+  "permission": {
+    "*": "allow",
+    "Read": "ask",
+    "Glob": "ask",
+    "Grep": "ask",
+    "Bash": "ask",
+    "Write": "ask",
+    "Edit": "ask"
+  },
+  "paths": {
+    "workdir": null
+  },
+  "lsp": {
+    "disable_download": false,
+    "experimental_ty": false
+  },
+  "agent": {
+    "default_agent": "build"
+  },
+  "runtime": {
+    "snapshot": true,
+    "prompt_suggestions": true,
+    "experimental": {
+      "continue_loop_on_deny": true
+    },
+    "compaction": {
+      "auto": true,
+      "prune": true,
+      "reserved": null
+    },
+    "acp": {
+      "permission_mode": "ask",
+      "reasoning_visibility": "show",
+      "usage_updates": "on"
+    }
+  },
+  "services": {
+    "jina": {
+      "apiKey": ""
+    }
+  },
+  "heartbeat": {
+    "enabled": false,
+    "interval_minutes": 30,
+    "active_hours_start": 8,
+    "active_hours_end": 23,
+    "timezone": null,
+    "base_emotion_refresh_hours": 3,
+    "model": null,
+    "prompt": null,
+    "target_chat_id": null,
+    "task_review_enabled": false,
+    "group_patrol": {
+      "enabled": true,
+      "cooldown_minutes": 30,
+      "quiet_minutes": 5,
+      "max_groups_per_tick": 3
+    }
+  },
+  "mcpServers": {
+    "builtin-read": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.read:mcp"
+    },
+    "builtin-write": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.write:mcp"
+    },
+    "builtin-edit": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.edit:mcp"
+    },
+    "builtin-todo": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.todos:mcp",
+      "tool_access": {
+        "TodoWrite": { "sources": ["acp"] },
+        "TodoRead": { "sources": ["acp"] }
+      }
+    },
+    "builtin-glob": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.glob:mcp"
+    },
+    "builtin-grep": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.grep:mcp"
+    },
+    "builtin-bash": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.bash:mcp"
+    },
+    "builtin-tasks": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.tasks:mcp",
+      "tool_access": {
+        "TaskCreate": { "sources": ["tui"] },
+        "TaskGet": { "sources": ["tui"] },
+        "TaskUpdate": { "sources": ["tui"] },
+        "TaskList": { "sources": ["tui"] }
+      }
+    },
+    "builtin-task-stop": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.task_stop:mcp",
+      "tool_access": {
+        "TaskStop": { "sources": ["tui"] }
+      }
+    },
+    "builtin-task-output": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.task_output:mcp",
+      "tool_access": {
+        "TaskOutput": { "sources": ["tui"] }
+      }
+    },
+    "builtin-lsp": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.lsp:mcp",
+      "tool_filters": {
+        "rejected": ["LSP_DIAGNOSTICS", "LSP_HOVER"]
+      }
+    },
+    "builtin-skills": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.skills:mcp"
+    },
+    "builtin-question": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.question:mcp",
+      "tool_access": {
+        "AskUserQuestion": { "sources": ["tui", "im"] }
+      }
+    },
+    "builtin-web-fetch": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.url_fetcher:mcp"
+    },
+    "builtin-web-search": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.websearch:mcp"
+    },
+    "builtin-plan": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.plan:mcp"
+    },
+    "builtin-agent": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.agent:mcp"
+    },
+    "builtin-worktree": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.worktree:mcp"
+    },
+    "builtin-send-message": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.send_message:mcp"
+    },
+    "builtin-team": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.team:mcp"
+    },
+    "builtin-cron": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.cron:mcp"
+    },
+    "builtin-tool-search": {
+      "type": "builtin",
+      "enabled": true,
+      "module": "we0_agent.core.mcp.builtins.tool_search:mcp"
+    },
+    "builtin-memory": {
+      "type": "builtin",
+      "enabled": true,
+      "lazy": true,
+      "module": "we0_agent.core.mcp.builtins.memory:mcp",
+      "tool_access": {
+        "Recall": { "sources": ["im"] },
+        "OperateMemory": { "sources": ["im"] }
+      }
+    },
+    "context7": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"],
+      "enabled": false,
+      "lazy": true
+    }
+  },
+  "lspServers": {
+    "pyright": { "enabled": false },
+    "ty": { "enabled": false },
+    "bash": { "enabled": false },
+    "dockerfile": { "enabled": false },
+    "typescript": { "enabled": false },
+    "vue": { "enabled": false },
+    "oxlint": { "enabled": false },
+    "eslint": { "enabled": false },
+    "gopls": { "enabled": false },
+    "jdtls": { "enabled": false }
+  },
+  "channels": {
+    "routing": {
+      "auto_create_session": true,
+      "title_mode": "sender_preview",
+      "fallback_title": "IM conversation",
+      "restrict_group_interactions_to_requester": true,
+      "pending_timeout_seconds": 300.0
+    },
+    "telegram": {
+      "platform": "telegram",
+      "enabled": false,
+      "bot_token": "",
+      "api_base": "https://api.telegram.org",
+      "trust_env": true,
+      "proxy_url": "",
+      "allowed_chat_ids": [],
+      "allowed_user_ids": [],
+      "require_mention_in_groups": true,
+      "allow_group_replies": true,
+      "register_commands": true,
+      "drop_pending_updates": true,
+      "download_attachments": true,
+      "media_dir": "",
+      "polling": {
+        "timeout_seconds": 25,
+        "reconnect_delay_seconds": 2.0
+      },
+      "project_dir": "",
+      "session_title": "",
+      "bindings": []
+    }
+  }
+}

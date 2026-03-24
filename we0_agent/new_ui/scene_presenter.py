@@ -30,20 +30,20 @@ class SurfaceScenePresenter:
     }
 
     def render(
-        self,
-        *,
-        context: CompositionContext,
-        widgets: SceneWidgetSet,
-        viewport: Size,
+            self,
+            *,
+            context: CompositionContext,
+            widgets: SceneWidgetSet,
+            viewport: Size,
     ) -> RenderScene:
         composer = PageComposer()
         for slot, widget in (
-            (BoxSlot.BODY, widgets.body),
-            (BoxSlot.PANEL, widgets.panel),
-            (BoxSlot.OVERLAY, widgets.overlay),
-            (BoxSlot.INPUT, widgets.input),
-            (BoxSlot.FOOTER, widgets.footer),
-            (BoxSlot.MODAL, widgets.modal),
+                (BoxSlot.BODY, widgets.body),
+                (BoxSlot.PANEL, widgets.panel),
+                (BoxSlot.OVERLAY, widgets.overlay),
+                (BoxSlot.INPUT, widgets.input),
+                (BoxSlot.FOOTER, widgets.footer),
+                (BoxSlot.MODAL, widgets.modal),
         ):
             composer.registry.register(
                 StaticWidgetContribution(

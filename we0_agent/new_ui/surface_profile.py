@@ -24,17 +24,17 @@ class ShellSurfaceProfileBuilder:
 
     @staticmethod
     def prompt_session(
-        *,
-        agent_mode_slash_commands: Sequence[SlashCommandLike],
-        shell_mode_slash_commands: Sequence[SlashCommandLike],
-        editing_mode: EditingMode,
-        session_id_provider: Callable[[], str | None],
-        draft_provider: Callable[[], str],
-        draft_setter: Callable[[str], None],
-        app_name: str,
-        task_panel_controller: TaskPanelControllerLike | None = None,
-        mcp_panel_controller: McpPanelControllerLike | None = None,
-        task_summary_store: TaskSummaryStoreLike | None = None,
+            *,
+            agent_mode_slash_commands: Sequence[SlashCommandLike],
+            shell_mode_slash_commands: Sequence[SlashCommandLike],
+            editing_mode: EditingMode,
+            session_id_provider: Callable[[], str | None],
+            draft_provider: Callable[[], str],
+            draft_setter: Callable[[str], None],
+            app_name: str,
+            task_panel_controller: TaskPanelControllerLike | None = None,
+            mcp_panel_controller: McpPanelControllerLike | None = None,
+            task_summary_store: TaskSummaryStoreLike | None = None,
     ) -> PromptSurfaceConfig:
         return PromptSurfaceConfig(
             agent_mode_slash_commands=agent_mode_slash_commands,
@@ -51,23 +51,23 @@ class ShellSurfaceProfileBuilder:
 
     @staticmethod
     def interactive_live(
-        *,
-        session_id: str,
-        cancel_event: asyncio.Event,
-        processing_status: ActivityStatus,
-        streaming_updates: bool,
-        session_queue_user_message_cb: Callable[[str, str], Awaitable[None]] | None,
-        session_command_handler: Callable[[str, str], Awaitable[str | None]] | None,
-        session_btw_handler: Callable[[str, str, BtwPanelLike], Awaitable[None]] | None,
-        draft_provider: Callable[[], str],
-        draft_setter: Callable[[str], None],
-        session_draft_provider: Callable[[str], str] | None,
-        session_draft_setter: Callable[[str, str], None] | None,
-        session_switch_cb: Callable[[str], Awaitable[None]] | None,
-        slash_completions: Sequence[CompletionItemLike],
-        file_root: Path | None,
-        task_summary_store: TaskSummaryStoreLike | None = None,
-        intro_renderable: RenderableType | None = None,
+            *,
+            session_id: str,
+            cancel_event: asyncio.Event,
+            processing_status: ActivityStatus,
+            streaming_updates: bool,
+            session_queue_user_message_cb: Callable[[str, str], Awaitable[None]] | None,
+            session_command_handler: Callable[[str, str], Awaitable[str | None]] | None,
+            session_btw_handler: Callable[[str, str, BtwPanelLike], Awaitable[None]] | None,
+            draft_provider: Callable[[], str],
+            draft_setter: Callable[[str], None],
+            session_draft_provider: Callable[[str], str] | None,
+            session_draft_setter: Callable[[str, str], None] | None,
+            session_switch_cb: Callable[[str], Awaitable[None]] | None,
+            slash_completions: Sequence[CompletionItemLike],
+            file_root: Path | None,
+            task_summary_store: TaskSummaryStoreLike | None = None,
+            intro_renderable: RenderableType | None = None,
     ) -> LiveSurfaceConfig:
         return LiveSurfaceConfig(
             session_id=session_id,
@@ -93,14 +93,14 @@ class ShellSurfaceProfileBuilder:
 
     @staticmethod
     def background_live(
-        *,
-        session_id: str,
-        cancel_event: asyncio.Event,
-        processing_status: ActivityStatus,
-        draft_provider: Callable[[], str],
-        draft_setter: Callable[[str], None],
-        task_summary_store: TaskSummaryStoreLike | None = None,
-        welcome_renderable_provider: Callable[[], RenderableType | None] | None = None,
+            *,
+            session_id: str,
+            cancel_event: asyncio.Event,
+            processing_status: ActivityStatus,
+            draft_provider: Callable[[], str],
+            draft_setter: Callable[[str], None],
+            task_summary_store: TaskSummaryStoreLike | None = None,
+            welcome_renderable_provider: Callable[[], RenderableType | None] | None = None,
     ) -> LiveSurfaceConfig:
         return LiveSurfaceConfig(
             session_id=session_id,
