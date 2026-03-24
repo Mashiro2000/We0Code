@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import asyncio
@@ -25,12 +26,17 @@ from we0_agent.core.commands import (
     CommandTemplateRenderer,
     ModelReferenceParser,
 )
+import aiofiles
+
 from we0_agent.core.permission.permission import get_permission_state, PermissionNext
 from we0_agent.core.project.bootstrap import (
     instance_bootstrap_background,
     instance_bootstrap_foreground,
 )
 from we0_agent.core.project.instance import Instance
+from we0_agent.common.domain.entities.skill_card import SkillCard
+from we0_agent.core.skills.skills_scanner import skill_scanner
+from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.btw import ask_btw
 from we0_agent.core.session.foreground_session import foreground_session_store
@@ -53,6 +59,7 @@ from we0_agent.ui.prompt import (
     CustomPromptSession,
     PromptMode,
     PromptStatus,
+    get_current_prompt_indicator,
     set_current_prompt_hint,
     UserInput,
     set_current_prompt_indicator,
@@ -133,6 +140,7 @@ class Shell:
         self._shell_command_map: dict[str, CommandSpec] = {}
         self._available_slash_commands: dict[str, SlashCommand] = {}
         self._available_shell_slash_commands: dict[str, SlashCommand] = {}
+        self._available_skill_commands: dict[str, SkillCard] = {}
         self._pending_shell_context: PendingShellContext | None = None
         self._editor_mode: EditingMode = EditingMode.EMACS
         self._prompt_session: CustomPromptSession | None = None
@@ -293,6 +301,16 @@ class Shell:
             command.name: self._placeholder_slash_command(command, "shell")
             for command in shell_commands
         }
+        self._available_skill_commands = {
+            s.name: s for s in skill_scanner.skills
+        }
+        for s in skill_scanner.skills:
+            if s.name not in self._available_slash_commands:
+                self._available_slash_commands[s.name] = SlashCommand(
+                    name=s.name,
+                    description=s.description,
+                    func=lambda *_a, **_kw: None,
+                )
 
     @property
     def editor_mode(self) -> EditingMode:
@@ -735,6 +753,7 @@ class Shell:
         if command is not None:
             return await self.run_command(command)
 
+        await self._await_runtime_initialization()
         self._refresh_slash_commands()
         if self._session_id is not None:
             await self._switch_foreground_session(self._session_id, repaint=True)
@@ -918,14 +937,15 @@ class Shell:
         self._refresh_slash_commands()
         command_spec = self._agent_command_map.get(name)
         if command_spec is None:
+            if name in self._available_skill_commands:
+                await self._run_skill_command(name, args)
+                return
             console.print(
                 f'[red]Unknown slash command "/{name}", type "/" for all available commands[/red]'
             )
             return
 
         if command_spec.kind == "markdown":
-            from we0_agent.ui.prompt import PromptMode, get_current_prompt_indicator
-
             rendered = await CommandTemplateRenderer.render(
                 command_spec,
                 args,
@@ -963,6 +983,42 @@ class Shell:
             console.print("[red]Interrupted by user[/red]")
         except Exception as e:
             console.print(f"[red]Unknown error: {e}[/red]")
+
+    async def _run_skill_command(self, name: str, arguments: str) -> None:
+        skill_card = await skill_scanner.resolve_skill(name)
+        if skill_card is None:
+            available = [s.name for s in await skill_scanner.list_skills()]
+            console.print(
+                f'[red]Unknown skill "${name}". '
+                f'Available: {", ".join(available) if available else "(none)"}[/red]'
+            )
+            return
+
+        async with aiofiles.open(skill_card.location, mode="r") as f:
+            content = await f.read()
+        body = MarkdownFrontmatterParser.parse(content, require_frontmatter=True).body
+
+        rendered = await CommandTemplateRenderer.render(
+            CommandSpec(
+                name=skill_card.name,
+                kind="markdown",
+                surfaces=frozenset({"tui"}),
+                description=skill_card.description,
+                template=body,
+            ),
+            arguments,
+            cwd=self._command_root(),
+        )
+
+        _mode, status = get_current_prompt_indicator()
+        await self.run_command(
+            UserInput(
+                mode=PromptMode.AGENT,
+                command=rendered,
+                status=status,
+            ),
+            interactive_keyboard=True,
+        )
 
     def _attach_notification_watcher(self) -> None:
         """Only the foreground session can drive terminal rendering."""

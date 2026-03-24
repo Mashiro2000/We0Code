@@ -17,6 +17,7 @@ from we0_agent.core.commands import (
 )
 from we0_agent.core.session.message import CompactionPart
 from we0_agent.core.session.prompt_registry import prompts
+from we0_agent.core.skills.skills_scanner import skill_scanner
 from .models import PromptBlock
 
 _INIT_PROJECT_PROMPT = (
@@ -31,7 +32,9 @@ def _acp_commands(cwd: str | None) -> list[CommandSpec]:
 
 def build_available_commands(cwd: str | None = None) -> list[AvailableCommand]:
     commands: list[AvailableCommand] = []
+    seen: set[str] = set()
     for command in _acp_commands(cwd):
+        seen.add(command.name)
         command_input = None
         if hint := command.hint_for("acp"):
             command_input = AvailableCommandInput.model_validate({"hint": hint})
@@ -42,6 +45,14 @@ def build_available_commands(cwd: str | None = None) -> list[AvailableCommand]:
                 input=command_input,
             )
         )
+    for skill in skill_scanner.skills:
+        if skill.name not in seen:
+            commands.append(
+                AvailableCommand(
+                    name=skill.name,
+                    description=skill.description,
+                )
+            )
     return commands
 
 
@@ -60,6 +71,8 @@ def parse_command_prompt(
     known_names: list[str] = []
     for command in _acp_commands(cwd):
         known_names.extend(command.names())
+    for skill in skill_scanner.skills:
+        known_names.append(skill.name)
 
     parsed = SlashCommandParser.parse(block.text.strip(), known_command_names=known_names)
     if parsed is None:
@@ -78,15 +91,48 @@ def parse_command_prompt(
     return command, parsed.arguments
 
 
+def parse_skill_prompt(
+        prompt: list[PromptBlock],
+) -> tuple[str, str] | None:
+    """Parse a /skill-name invocation. Returns (skill_name, arguments) or None."""
+    if len(prompt) != 1:
+        return None
+
+    block = prompt[0]
+    if not isinstance(block, TextContentBlock):
+        return None
+
+    stripped = block.text.strip()
+    if not stripped.startswith("/"):
+        return None
+
+    rest = stripped[1:]
+    parts = rest.split(None, 1)
+    if not parts:
+        return None
+
+    name = parts[0]
+    skill_card = next((s for s in skill_scanner.skills if s.name == name), None)
+    if skill_card is None:
+        return None
+
+    return name, parts[1] if len(parts) > 1 else ""
+
+
 def command_help_text(cwd: str | None = None) -> str:
     lines = ["Available ACP commands:"]
+    seen: set[str] = set()
     for command in _acp_commands(cwd):
+        seen.add(command.name)
         line = f"- /{command.name}: {command.description_for('acp')}"
         if hint := command.hint_for("acp"):
             line += f" Input: {hint}."
         if command.aliases:
             line += f" Alias: {', '.join(f'/{alias}' for alias in command.aliases)}."
         lines.append(line)
+    for skill in skill_scanner.skills:
+        if skill.name not in seen:
+            lines.append(f"- /{skill.name}: {skill.description}")
     return "\n".join(lines)
 
 

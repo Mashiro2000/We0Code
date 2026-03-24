@@ -68,6 +68,7 @@ from .commands import (
     build_thinking_summary,
     command_help_text,
     parse_command_prompt,
+    parse_skill_prompt,
 )
 from .config_options import ACPConfigState, apply_config_option, build_config_option_update, build_config_options
 from .config_options import PermissionMode
@@ -440,6 +441,9 @@ class ACPServer(acp.Agent):
             if command_call := parse_command_prompt(prompt, cwd=session.cwd):
                 command, args = command_call
                 return await self._run_command(session, command, args)
+            if skill_call := parse_skill_prompt(prompt):
+                skill_name, skill_args = skill_call
+                return await self._run_skill(session, skill_name, skill_args)
             return await self._run_prompt_turn(session, prompt)
         finally:
             session.active_prompt = None
@@ -805,6 +809,49 @@ class ACPServer(acp.Agent):
             return PromptResponse(stop_reason="end_turn")
 
         raise RequestError.invalid_params({"sessionId": session.session_id, "command": command_name})
+
+    async def _run_skill(
+            self,
+            session: DemoSession,
+            skill_name: str,
+            args: str,
+    ) -> PromptResponse:
+        import aiofiles
+        from we0_agent.core.skills.skills_scanner import skill_scanner
+        from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
+
+        skill_card = await skill_scanner.resolve_skill(skill_name)
+        if skill_card is None:
+            await self._send_session_update(
+                session.session_id,
+                acp.update_agent_message_text(f'Unknown skill "/{skill_name}".'),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
+        async with aiofiles.open(skill_card.location, mode="r") as f:
+            content = await f.read()
+        body = MarkdownFrontmatterParser.parse(content, require_frontmatter=True).body
+
+        rendered = await CommandTemplateRenderer.render(
+            CommandSpec(
+                name=skill_card.name,
+                kind="markdown",
+                surfaces=frozenset({"tui", "acp"}),
+                description=skill_card.description,
+                template=body,
+            ),
+            args,
+            cwd=session.cwd,
+        )
+
+        runtime_result = await self._run_in_project(
+            session.cwd,
+            lambda rendered_prompt=rendered: self._run_runtime_prompt_turn(
+                session,
+                [acp.text_block(rendered_prompt)],
+            ),
+        )
+        return await self._prompt_response_from_runtime_result(session, runtime_result)
 
     async def _send_session_update(self, session_id: str, update: ClientSessionUpdate) -> None:
         if self._client is None:

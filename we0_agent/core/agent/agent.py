@@ -474,5 +474,5 @@ class Agent:
         return [
             agent
             for agent in await Agent.list()
-            if agent.mode != "subagent" and agent.hidden is not True
+            if agent.mode != "subagent" and agent.hidden is not True and agent.native is True
         ]

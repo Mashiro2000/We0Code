@@ -179,6 +179,21 @@ class SlashCommandCompleter(Completer):
 
         typed = token[1:]
         if typed and typed in self._command_lookup:
+            # Exact match — show it directly without fuzzy search
+            seen: set[str] = set()
+            for cmd in self._command_lookup[typed]:
+                if cmd.name in seen:
+                    continue
+                seen.add(cmd.name)
+                yield Completion(
+                    text=f"/{cmd.name} ",
+                    start_position=-len(token),
+                    display=FormattedText([
+                        ("fg:#555555", "+ "),
+                        ("", f"/{cmd.name}"),
+                    ]),
+                    display_meta=cmd.description,
+                )
             return
         mention_doc = Document(text=typed, cursor_position=len(typed))
         candidates = list(self._fuzzy.get_completions(mention_doc, complete_event))
