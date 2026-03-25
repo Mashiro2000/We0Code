@@ -19,16 +19,12 @@ def create_telegram_service() -> IMService:
     settings = SettingsStore.current()
     config = settings.channels.telegram
     bot_token = config.bot_token.get_secret_value().strip()
-    project_dir = _normalize_project_dir(config.project_dir)
+    project_dir = _normalize_project_dir(config.project_dir) or os.path.abspath(".")
 
     if not config.enabled:
         raise RuntimeError("Telegram IM is disabled in settings.channels.telegram.enabled")
     if not bot_token:
         raise RuntimeError("Telegram bot token is empty in settings.channels.telegram.bot_token")
-    if not project_dir and not config.bindings:
-        raise RuntimeError(
-            "Telegram routing is empty. Set settings.channels.telegram.project_dir or add bindings."
-        )
 
     runtime = DefaultRouteIMRuntime(
         We0AgentIMRuntime(routing=settings.channels.routing),

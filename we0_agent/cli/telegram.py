@@ -185,11 +185,11 @@ async def _load_group_transcript(chat_id: str) -> tuple[object, list[object]]:
 # ── im group ──────────────────────────────────────────────
 
 @click.group()
-def im() -> None:
-    """Run IM integrations."""
+def channel() -> None:
+    """Run IM channel integrations."""
 
 
-@im.command("telegram")
+@channel.command("telegram")
 def im_telegram() -> None:
     """Run Telegram IM adapter with static config."""
     from we0_agent.core.im.runner import run_telegram_service

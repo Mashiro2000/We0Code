@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
 from we0_agent.common.domain.entities.bus_message import AgentRuntimeClosedPayload
 from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
+from we0_agent.core.mcp.mcp_manager import MCPServerManager
 from we0_agent.core.session.helper.loop_helper import PromptInput, PromptPartInput
 from we0_agent.core.session.message import MessageModel, TextPart
 from we0_agent.core.team.mailbox import TeamMailbox
@@ -219,6 +220,7 @@ class TeammateLoopRunner:
                 config.agent_name,
             )
         finally:
+            MCPServerManager.clear_session_overlay(config.session_id)
             await TeammateLoopRunner.publish_closed_event(
                 config,
                 close_reason=close_reason,

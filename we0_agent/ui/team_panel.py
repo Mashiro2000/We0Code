@@ -1,28 +1,16 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import md5
-from typing import Callable, cast
+from typing import Callable
 
 from prompt_toolkit.formatted_text import FormattedText
 
-from we0_agent.common.constants.constants import Constants
 from we0_agent.core.permission.permission import PermissionNext
-from we0_agent.core.session.message import (
-    AssistantMessage,
-    ToolPart,
-    ToolStateCompleted,
-    ToolStateRunning,
-)
-from we0_agent.core.session.session import Session, SessionHistoryStats
 from we0_agent.core.session.status import SessionStatus
-from we0_agent.core.team.team_config import TeamConfigStore
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.ui.layout import InputFrameRenderer
-from we0_agent.ui.tool_labels import fallback_tool_label
-from we0_agent.ui.transcript import visible_messages, visible_token_total
 
 _TEAM_LEAD_COLOR = "#22d3ee"
 _TEAMMATE_COLOR_PALETTE = (
@@ -66,32 +54,10 @@ class TeamPanelSnapshot:
         return tuple(member.agent_name for member in self.members)
 
 
-@dataclass(frozen=True, slots=True)
-class _TeamPanelMetrics:
-    token_count: int = 0
-    tool_use_count: int = 0
-    latest_tool: str = ""
-    permission_mode: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class _TeamPanelMetricsCacheKey:
-    session_updated_at: int = 0
-    revert_raw: str = ""
-    history: SessionHistoryStats = field(default_factory=SessionHistoryStats)
-
-
-@dataclass(frozen=True, slots=True)
-class _TeamPanelMetricsCacheEntry:
-    key: _TeamPanelMetricsCacheKey
-    value: _TeamPanelMetrics
-
-
 class TeamPanelStore:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._status_since: dict[str, tuple[str, float]] = {}
-        self._metrics_cache: dict[str, _TeamPanelMetricsCacheEntry] = {}
 
     async def refresh(self, session_id: str | None) -> TeamPanelSnapshot:
         if not session_id:
@@ -101,8 +67,8 @@ class TeamPanelStore:
         if current is None:
             return TeamPanelSnapshot()
 
-        config = await TeamConfigStore.read(current.team_name)
-        if config is None:
+        lead = teammate_manager.get_lead(current.team_name)
+        if lead is None:
             return TeamPanelSnapshot()
 
         pending_permissions = self._pending_permissions_by_agent(
@@ -110,29 +76,37 @@ class TeamPanelStore:
             team_name=current.team_name,
             current_agent_name=current.agent_name,
         )
+
         members: list[TeamPanelMember] = []
-        for configured in config.members:
-            runtime_info = teammate_manager.get_by_name(current.team_name, configured.name)
-            member_session_id = runtime_info.session_id if runtime_info is not None else None
-            status_kind, status_text = self._status_text(member_session_id)
-            metrics = await self._load_metrics(member_session_id) if member_session_id else _TeamPanelMetrics()
-            permission_count, permission_preview = pending_permissions.get(configured.name, (0, ""))
-            members.append(
-                TeamPanelMember(
-                    agent_name=configured.name,
-                    session_id=member_session_id,
-                    color=(runtime_info.color if runtime_info is not None else None) or configured.color,
-                    is_lead=configured.name == "team-lead",
-                    status_kind=status_kind,
-                    status_text=status_text,
-                    token_count=metrics.token_count,
-                    tool_use_count=metrics.tool_use_count,
-                    latest_tool=metrics.latest_tool,
-                    pending_permission_count=permission_count,
-                    pending_permission_preview=permission_preview,
-                    permission_mode=metrics.permission_mode,
-                )
-            )
+
+        # Lead
+        lead_status_kind, lead_status_text = self._status_text(lead.session_id)
+        lead_perm_count, lead_perm_preview = pending_permissions.get(lead.agent_name, (0, ""))
+        members.append(TeamPanelMember(
+            agent_name=lead.agent_name,
+            session_id=lead.session_id,
+            color=lead.color,
+            is_lead=True,
+            status_kind=lead_status_kind,
+            status_text=lead_status_text,
+            pending_permission_count=lead_perm_count,
+            pending_permission_preview=lead_perm_preview,
+        ))
+
+        # Teammates
+        for info in teammate_manager.list_team(current.team_name):
+            status_kind, status_text = self._status_text(info.session_id)
+            perm_count, perm_preview = pending_permissions.get(info.agent_name, (0, ""))
+            members.append(TeamPanelMember(
+                agent_name=info.agent_name,
+                session_id=info.session_id,
+                color=info.color,
+                is_lead=False,
+                status_kind=status_kind,
+                status_text=status_text,
+                pending_permission_count=perm_count,
+                pending_permission_preview=perm_preview,
+            ))
 
         return TeamPanelSnapshot(team_name=current.team_name, members=tuple(members))
 
@@ -199,113 +173,6 @@ class TeamPanelStore:
                 return f"{permission} · {first}"
         permission = getattr(request, "permission", "")
         return str(permission or "permission request")
-
-    async def _load_metrics(self, session_id: str) -> _TeamPanelMetrics:
-        row = await Session.get(session_id)
-        if row is None:
-            return _TeamPanelMetrics()
-
-        info = Session.from_row(row)
-        cache_key = _TeamPanelMetricsCacheKey(
-            session_updated_at=int(row.time_updated or 0),
-            revert_raw=str(row.revert or ""),
-            history=await Session.history_stats(session_id),
-        )
-        cached = self._metrics_cache.get(session_id)
-        if cached is not None and cached.key == cache_key:
-            return cached.value
-
-        messages = await Session.stream_messages(session_id)
-        visible = visible_messages(messages, revert=info.revert)
-
-        tool_ids: set[str] = set()
-        latest_tool = ""
-        for item in visible:
-            if not isinstance(item.info, AssistantMessage):
-                continue
-            for part in item.parts:
-                if isinstance(part, ToolPart):
-                    tool_ids.add(part.call_id or part.id)
-
-        for item in reversed(visible):
-            if not isinstance(item.info, AssistantMessage):
-                continue
-            for part in reversed(item.parts):
-                if not isinstance(part, ToolPart):
-                    continue
-                latest_tool = TeamPanelStore._tool_title(part)
-                if latest_tool:
-                    break
-            if latest_tool:
-                break
-
-        metrics = _TeamPanelMetrics(
-            token_count=visible_token_total(messages, revert=info.revert),
-            tool_use_count=len(tool_ids),
-            latest_tool=latest_tool,
-            permission_mode=TeamPanelStore._permission_mode_label(info.permission),
-        )
-        self._metrics_cache[session_id] = _TeamPanelMetricsCacheEntry(
-            key=cache_key,
-            value=metrics,
-        )
-        return metrics
-
-    @staticmethod
-    def _permission_mode_label(raw_rules: object) -> str:
-        if not isinstance(raw_rules, list) or not raw_rules:
-            return ""
-
-        normalized: set[tuple[str, str, str]] = set()
-        for item in raw_rules:
-            if not isinstance(item, Mapping):
-                continue
-            typed_item = cast(dict[str, object], dict(item))
-            permission = str(typed_item.get("permission") or "").strip()
-            action = str(typed_item.get("action") or "").strip()
-            pattern = str(typed_item.get("pattern") or "").strip()
-            if permission and action and pattern:
-                normalized.add((permission, action, pattern))
-
-        if not normalized:
-            return ""
-
-        allow_all = ("*", "allow", "*") in normalized
-        denied = {
-            permission
-            for permission, action, pattern in normalized
-            if action == "deny" and pattern == "*"
-        }
-        build_denied = {
-            Constants.PermissionNames.EXTERNAL_DIRECTORY,
-            Constants.PermissionNames.DOOM_LOOP,
-        }
-        plan_denied = {
-            Constants.PermissionNames.EXTERNAL_DIRECTORY,
-            Constants.PermissionNames.DOOM_LOOP,
-            Constants.PermissionNames.WRITE,
-            Constants.PermissionNames.EDIT,
-            Constants.PermissionNames.BASH,
-            Constants.PermissionNames.WORKTREE,
-        }
-
-        if normalized == {("*", "allow", "*")}:
-            return "bypass"
-        if allow_all and denied == build_denied and len(normalized) == 1 + len(build_denied):
-            return "build"
-        if allow_all and denied == plan_denied and len(normalized) == 1 + len(plan_denied):
-            return "plan"
-        return "custom"
-
-    @staticmethod
-    def _tool_title(part: ToolPart) -> str:
-        state = part.state
-        if isinstance(state, (ToolStateRunning, ToolStateCompleted)) and state.title:
-            return state.title.strip()
-        label = fallback_tool_label(part.tool, getattr(state, "input", {}))
-        if label:
-            return f"{part.tool} · {label}"
-        return part.tool
 
     @staticmethod
     def _format_elapsed(seconds: float) -> str:

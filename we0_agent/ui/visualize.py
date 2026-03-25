@@ -98,6 +98,9 @@ def _extract_response_tokens(tokens: Tokens | None) -> int:
     return TokenUsageReader.response_total(tokens)
 
 
+_MIN_ABOVE_FOOTER_LINES = 2
+
+
 def _render_with_sticky_footer(
         body: RenderableType,
         footer: RenderableType,
@@ -111,12 +114,16 @@ def _render_with_sticky_footer(
     body_lines = render_console.render_lines(body, options=options, pad=False, new_lines=False)
 
     available_body_height = max(height - len(footer_lines), 0)
-    if available_body_height > 0:
-        body_lines = body_lines[-available_body_height:]
-    else:
-        body_lines = []
+    max_body_lines = max(available_body_height - _MIN_ABOVE_FOOTER_LINES, 0)
 
-    merged_lines = [*body_lines, *footer_lines]
+    if len(body_lines) > max_body_lines and max_body_lines >= 0:
+        # 长文本触发滚动时才介入：截断 body 并在 footer 上方保留固定间距，防止边框被覆盖
+        body_lines = body_lines[-max_body_lines:] if max_body_lines > 0 else []
+        empty_line: list[Segment] = [Segment(" " * width)]
+        merged_lines = [*body_lines, *([empty_line] * _MIN_ABOVE_FOOTER_LINES), *footer_lines]
+    else:
+        # 内容较少时原样渲染，空白自然落在 footer 下方
+        merged_lines = [*body_lines, *footer_lines]
     if not merged_lines:
         return Text("")
 
@@ -1019,6 +1026,9 @@ class LiveView:
             Bus.subscribe(BusEvents.PermissionAsked, self._on_permission_asked)
         )
         self._un_subs.append(
+            Bus.subscribe(BusEvents.PermissionReplied, self._on_permission_replied)
+        )
+        self._un_subs.append(
             Bus.subscribe(BusEvents.QuestionAsked, self._on_question_asked)
         )
         self._un_subs.append(
@@ -1375,6 +1385,19 @@ class LiveView:
         )
         self._permission_queue.append(panel)
         if self._permission_panel is None:
+            self._show_next_permission()
+        self._sync_processing_pause_state()
+
+    def _on_permission_replied(self, msg: Any) -> None:
+        # payload: PermissionRepliedPayload — cascade 或外部 reply 已解决的请求
+        request_id = msg.payload.request_id
+        # 从队列中移除
+        self._permission_queue = deque(
+            panel for panel in self._permission_queue
+            if panel.call_id != request_id
+        )
+        # 如果当前正在显示的 panel 就是被 resolve 的那个，切到下一个
+        if self._permission_panel is not None and self._permission_panel.call_id == request_id:
             self._show_next_permission()
         self._sync_processing_pause_state()
 

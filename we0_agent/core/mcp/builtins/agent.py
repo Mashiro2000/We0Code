@@ -22,6 +22,8 @@ from we0_agent.core.background.notification import notification_manager, TaskNot
 from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.mcp.builtins.utils.result_format import build_agent_result
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.mcp.mcp_manager import MCPServerManager
+from we0_agent.core.mcp.models import SessionToolOverlay
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
@@ -36,6 +38,13 @@ from we0_agent.core.team.teammate_manager import teammate_manager
 mcp = FastMCP()
 
 _TEAMMATE_STARTUP_GRACE_SECONDS = 0.2
+
+# 子 agent 和 teammate 禁止使用的工具集合
+_CHILD_RESTRICTED_TOOL_NAMES: frozenset[str] = frozenset({
+    Constants.ToolNames.TEAM_CREATE,
+    Constants.ToolNames.TEAM_DELETE,
+    Constants.ToolNames.AGENT,
+})
 
 _DESCRIPTION_TEMPLATE = """\
 Launch a new agent to handle complex, multistep tasks autonomously.
@@ -298,11 +307,20 @@ async def agent_tool(
             if effective_plan_mode_required
             else TeamMailbox.build_bypass_permission_rules()
         )
+        # Teammate 禁止 Agent / Team* 工具
+        initial_permission_rules.extend([
+            PermissionRule(permission=Constants.PermissionNames.AGENT, pattern="*", action="deny"),
+            PermissionRule(permission=Constants.PermissionNames.TEAM, pattern="*", action="deny"),
+        ])
 
         session = await Session.create(
             parent_id=ctx.tool_session_id,
             title=f"{description} ({teammate_name}@{normalized_team_name} teammate)",
         )
+        # Schema 级隐藏：teammate 看不到 Agent / Team* 工具
+        MCPServerManager.set_session_overlay(session.id, SessionToolOverlay(
+            shadowed_tool_names=set(_CHILD_RESTRICTED_TOOL_NAMES),
+        ))
         await Session.set_runtime_permission(
             session.id,
             initial_permission_rules,
@@ -436,44 +454,27 @@ async def agent_tool(
     if not agent_info:
         raise ValueError(f"Unknown agent type: {subagent_type} is not a valid agent type")
 
-    has_agent_permission = bool(
-        agent_info.permission
-        and any(
-            r.permission == Constants.PermissionNames.AGENT
-            for r in agent_info.permission
-        )
-    )
-
     session = None
     if task_id:
         session = await Session.get(task_id)
 
     if session is None:
+        # 子 agent 禁止 Todo / Agent / Team* 工具
         permission_rules = [
-            PermissionRule(
-                permission=Constants.PermissionNames.TODO_WRITE,
-                pattern="*",
-                action="deny",
-            ),
-            PermissionRule(
-                permission=Constants.PermissionNames.TODO_READ,
-                pattern="*",
-                action="deny",
-            ),
+            PermissionRule(permission=Constants.PermissionNames.TODO_WRITE, pattern="*", action="deny"),
+            PermissionRule(permission=Constants.PermissionNames.TODO_READ, pattern="*", action="deny"),
+            PermissionRule(permission=Constants.PermissionNames.AGENT, pattern="*", action="deny"),
+            PermissionRule(permission=Constants.PermissionNames.TEAM, pattern="*", action="deny"),
         ]
-        if not has_agent_permission:
-            permission_rules.append(
-                PermissionRule(
-                    permission=Constants.PermissionNames.AGENT,
-                    pattern="*",
-                    action="deny",
-                ),
-            )
 
         session = await Session.create(
             parent_id=ctx.tool_session_id,
             title=f"{description} (@{agent_info.name} subagent)",
         )
+        # Schema 级隐藏：子 agent 看不到 Agent / Team* 工具
+        MCPServerManager.set_session_overlay(session.id, SessionToolOverlay(
+            shadowed_tool_names=set(_CHILD_RESTRICTED_TOOL_NAMES),
+        ))
         await Session.set_runtime_permission(session.id, permission_rules)
 
     selected_model = await _select_model(
@@ -503,13 +504,6 @@ async def agent_tool(
         )
     )
 
-    tools_map = {
-        Constants.PermissionNames.TODO_WRITE: False,
-        Constants.PermissionNames.TODO_READ: False,
-    }
-    if not has_agent_permission:
-        tools_map[Constants.PermissionNames.AGENT] = False
-
     prompt_input = PromptInput(
         session_id=session.id,
         model=MessageModel(
@@ -517,7 +511,6 @@ async def agent_tool(
             provider_id=selected_model["provider_id"],
         ),
         agent=agent_info.name,
-        tools=tools_map,
         parts=await resolve_prompt_parts(prompt),
         mode=ctx.tool_mode,
         source=ctx.tool_source,
@@ -529,6 +522,7 @@ async def agent_tool(
 
         async def _on_agent_complete(bg_agent: BackgroundAgent) -> None:
             """后台 agent 完成后 → 路由通知（busy→队列, idle→注入 UserMessage）"""
+            MCPServerManager.clear_session_overlay(bg_agent.session_id)
             duration_ms = int(bg_agent.get_duration() * 1000)
             await notification_manager.push_or_resume(
                 session_id=bg_agent.parent_session_id,
@@ -660,6 +654,7 @@ async def agent_tool(
         fg_abort_task.cancel()
         fg_writer.stop()
         await fg_writer.flush()
+        MCPServerManager.clear_session_overlay(session.id)
 
     text = ""
     if result and result.parts:

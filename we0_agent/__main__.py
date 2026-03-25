@@ -64,7 +64,7 @@ _LAZY_SUBCOMMANDS: dict[str, str] = {
     # thread
     "thread": "we0_agent.cli.thread:thread",
     # telegram (im / dm / msg / group)
-    "im": "we0_agent.cli.telegram:im",
+    "channel": "we0_agent.cli.telegram:channel",
     "dm": "we0_agent.cli.telegram:dm_send",
     "msg": "we0_agent.cli.telegram:msg",
     "group": "we0_agent.cli.telegram:group",

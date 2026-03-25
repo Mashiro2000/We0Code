@@ -454,6 +454,7 @@ class IMService:
         if msg.type not in {
             BusEvents.QuestionAsked.type,
             BusEvents.PermissionAsked.type,
+            BusEvents.PermissionReplied.type,
             BusEvents.MessageUpdated.type,
         }:
             return
@@ -486,6 +487,9 @@ class IMService:
             return
         if msg.type == BusEvents.MessageUpdated.type:
             await self._on_message_updated(channel, target, msg.payload)
+            return
+        if msg.type == BusEvents.PermissionReplied.type:
+            await self._on_permission_replied(channel, target, msg.payload)
             return
         await self._on_permission_asked(channel, target, msg.payload)
 
@@ -546,6 +550,20 @@ class IMService:
             metadata={"session_id": target.session_id, "request_id": payload.id},
         ))
         self._remember_pending_prompt_delivery(pending, result, replace=True)
+
+    async def _on_permission_replied(
+            self,
+            channel: BaseIMChannel,
+            target: _IMSessionTarget,
+            payload: Any,
+    ) -> None:
+        request_id = payload.request_id
+        # 查找并移除匹配的 pending permission
+        for conv_key, pending in list(self._pending.items()):
+            if isinstance(pending, IMPendingPermission) and pending.request_id == request_id:
+                removed = self._resolve_pending(conv_key)
+                await self._delete_pending_prompt(channel, target.conversation, removed)
+                break
 
     async def _on_message_updated(
             self,
