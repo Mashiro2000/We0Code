@@ -428,6 +428,11 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         description="Ask a quick side question using current conversation context.",
     ),
     CommandRegistry.builtin(
+        name="config",
+        surfaces=("tui",),
+        description="Open config panel.",
+    ),
+    CommandRegistry.builtin(
         name="vim",
         surfaces=("tui", "shell"),
         description="Toggle vim input mode.",

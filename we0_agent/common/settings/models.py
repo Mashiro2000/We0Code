@@ -11,6 +11,8 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
 from we0_agent.core.im.config import IMRoutingConfig, TelegramIMAppConfig
 
+class Settings(BaseModel):
+    language: str = Field(default="English")
 
 class ModelRef(BaseModel):
     provider: str
@@ -274,6 +276,7 @@ def resolve_project_path(raw: str | None, *, project_root: Path, fallback: str) 
 class ProjectSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    setting: Settings = Field(default_factory=Settings)
     chat: ChatSettings = Field(default_factory=ChatSettings)
     embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)

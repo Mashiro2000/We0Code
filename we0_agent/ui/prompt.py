@@ -95,6 +95,7 @@ from we0_agent.ui.clipboard import (
 )
 from we0_agent.ui.console import console, is_rejection_text
 from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
 from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
@@ -848,6 +849,7 @@ _EXIT_PROMPT = object()
 _OPEN_REWIND_PICKER = object()
 _CLOSE_TASK_PANEL = object()
 _CLOSE_MCP_PANEL = object()
+_CLOSE_CONFIG_PANEL = object()
 _SWITCH_TEAM_SESSION = object()
 _OPEN_BACKGROUND_LIVE_VIEW = object()
 _current_prompt_mode: PromptMode = PromptMode.AGENT
@@ -1458,19 +1460,9 @@ def set_processing_state(
 def _processing_banner(
         *,
         has_task_summary: bool = False,
-        has_incomplete_tasks: bool = False,
 ) -> tuple[str, str, str]:
     snapshot = get_processing_snapshot()
     if not snapshot.active:
-        if has_task_summary and has_incomplete_tasks:
-            return (
-                "fg:#9ca3af",
-                format_activity_status_head(
-                    "Processing…",
-                    frame=activity_status_frame(),
-                ),
-                " (tasks pending)",
-            )
         return "", "", ""
     label = activity_status_label(
         task_aware_activity_status(snapshot.status, has_task_summary=has_task_summary)
@@ -1544,6 +1536,7 @@ class CustomPromptSession:
             draft_setter: Callable[[str], None] = lambda _text: None,
             task_panel_controller: TaskPanelController | None = None,
             mcp_panel_controller: McpPanelController | None = None,
+            config_panel_controller: ConfigPanelController | None = None,
             task_summary_store: SessionTaskSummaryStore | None = None,
             input_enabled: Callable[[], bool] = lambda: True,
             input_block_message: Callable[[], tuple[str, str] | None] | None = None,
@@ -1585,6 +1578,12 @@ class CustomPromptSession:
         self._mcp_panel = McpPanel(
             self._mcp_panel_controller,
             notify=lambda message: toast(message, topic="mcp-panel", immediate=True),
+            input_frame=self._input_frame,
+        )
+        self._config_panel_controller = config_panel_controller or ConfigPanelController()
+        self._config_panel = ConfigPanel(
+            self._config_panel_controller,
+            notify=lambda message: toast(message, topic="config-panel", immediate=True),
             input_frame=self._input_frame,
         )
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
@@ -1706,8 +1705,28 @@ class CustomPromptSession:
             return self._mcp_panel.is_open and self._mcp_panel.in_detail
 
         @Condition
+        def config_panel_open() -> bool:
+            return self._config_panel.is_open
+
+        @Condition
+        def config_panel_list_open() -> bool:
+            return self._config_panel.is_open and not self._config_panel.in_detail
+
+        @Condition
+        def config_panel_detail_open() -> bool:
+            return self._config_panel.is_open and self._config_panel.in_detail
+
+        @Condition
+        def config_panel_language_open() -> bool:
+            return self._config_panel.is_open and self._config_panel.view == "language"
+
+        @Condition
+        def config_panel_model_open() -> bool:
+            return self._config_panel.is_open and self._config_panel.view == "model"
+
+        @Condition
         def prompt_input_active() -> bool:
-            return not self._task_panel.is_open and not self._mcp_panel.is_open
+            return not self._task_panel.is_open and not self._mcp_panel.is_open and not self._config_panel.is_open
 
         @Condition
         def team_panel_available() -> bool:
@@ -1716,6 +1735,7 @@ class CustomPromptSession:
                     and self._mode == PromptMode.AGENT
                     and not self._task_panel.is_open
                     and not self._mcp_panel.is_open
+                    and not self._config_panel.is_open
             )
 
         @Condition
@@ -1749,6 +1769,7 @@ class CustomPromptSession:
             return (
                     not self._task_panel.is_open
                     and not self._mcp_panel.is_open
+                    and not self._config_panel.is_open
                     and self._prompt_permission_panel is None
                     and not external_input_blocked()
             )
@@ -1866,6 +1887,76 @@ class CustomPromptSession:
             self._mcp_panel.close()
             self._focus_input_buffer()
             event.app.exit(result=_CLOSE_MCP_PANEL)
+
+        # ---- Config panel key bindings ----
+        _config_panel_kb = KeyBindings()
+
+        @_config_panel_kb.add("space", filter=config_panel_list_open, eager=True)
+        @_config_panel_kb.add("enter", filter=config_panel_list_open, eager=True)
+        @_config_panel_kb.add("tab", filter=config_panel_list_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.activate()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("c-s", filter=config_panel_list_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            msg = self._config_panel.save()
+            self._notify_config(msg)
+            self._focus_input_buffer()
+            event.app.exit(result=_CLOSE_CONFIG_PANEL)
+
+        @_config_panel_kb.add("enter", filter=config_panel_model_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.model_confirm()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("enter", filter=config_panel_language_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.language_confirm()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("up", filter=config_panel_open, eager=True)
+        @_config_panel_kb.add("k", filter=config_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.move(-1)
+            event.app.invalidate()
+
+        @_config_panel_kb.add("down", filter=config_panel_open, eager=True)
+        @_config_panel_kb.add("j", filter=config_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.move(1)
+            event.app.invalidate()
+
+        @_config_panel_kb.add("backspace", filter=config_panel_language_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.language_backspace()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("<any>", filter=config_panel_language_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._config_panel.language_input(data)
+                event.app.invalidate()
+
+        @_config_panel_kb.add("escape", filter=config_panel_open, eager=True)
+        @_config_panel_kb.add("q", filter=config_panel_list_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._config_panel.in_detail:
+                self._config_panel.go_back()
+                event.app.invalidate()
+                return
+            self._config_panel.close()
+            self._focus_input_buffer()
+            event.app.exit(result=_CLOSE_CONFIG_PANEL)
 
         @_kb.add("enter", filter=prompt_input_active & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
@@ -2350,11 +2441,29 @@ class CustomPromptSession:
             self._mcp_panel_window,
             filter=mcp_panel_open,
         )
-        self._session.default_buffer.read_only = tasks_panel_open | mcp_panel_open | permission_prompt_active | external_input_blocked
+        self._config_panel_control = FormattedTextControl(
+            text=self._render_config_panel,
+            focusable=config_panel_open,
+            key_bindings=_config_panel_kb,
+            show_cursor=False,
+            modal=True,
+        )
+        self._config_panel_window = Window(
+            content=self._config_panel_control,
+            dont_extend_height=True,
+            wrap_lines=False,
+            always_hide_cursor=True,
+        )
+        self._config_panel_container = ConditionalContainer(
+            self._config_panel_window,
+            filter=config_panel_open,
+        )
+        self._session.default_buffer.read_only = tasks_panel_open | mcp_panel_open | config_panel_open | permission_prompt_active | external_input_blocked
         self._session.app.timeoutlen = _ESCAPE_TIMEOUT
         self._session.app.ttimeoutlen = _TERMINAL_ESCAPE_TIMEOUT
         self._install_task_panel_container()
         self._install_mcp_panel_container()
+        self._install_config_panel_container()
         self._capture_input_windows()
 
         @self._session.default_buffer.on_text_insert.add_handler
@@ -2570,7 +2679,7 @@ class CustomPromptSession:
             renderer.erase(leave_alternate_screen=False)
 
     def _render_message(self) -> FormattedText:
-        if self._task_panel.is_open or self._mcp_panel.is_open:
+        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
             return FormattedText([])
         frame_width = self._get_frame_width()
         fragments: list[tuple[str, str]] = []
@@ -2630,12 +2739,8 @@ class CustomPromptSession:
         external_hint = self._external_input_block_message()
         hint_style, hint_text = external_hint or get_current_prompt_hint()
         show_task_summary = self._should_render_task_summary()
-        has_incomplete_tasks = (
-                self._task_summary_snapshot.total_count > self._task_summary_snapshot.completed_count
-        )
         status_style, status_head, status_suffix = _processing_banner(
             has_task_summary=show_task_summary,
-            has_incomplete_tasks=has_incomplete_tasks,
         )
         if self._prompt_permission_panel is not None:
             status_style, status_head, status_suffix = "", "", ""
@@ -2957,9 +3062,6 @@ class CustomPromptSession:
         )
 
     async def _refresh_task_summary(self) -> None:
-        if self._is_team_session():
-            self._task_summary_snapshot = SessionTaskSummarySnapshot()
-            return
         if self._mode != PromptMode.AGENT:
             self._task_summary_snapshot = SessionTaskSummarySnapshot()
             return
@@ -3037,13 +3139,15 @@ class CustomPromptSession:
             app.invalidate()
 
     def _should_render_task_summary(self) -> bool:
-        return (
-                self._mode == PromptMode.AGENT
-                and not self._is_team_session()
-                and not self._task_panel.is_open
-                and not self._mcp_panel.is_open
-                and self._task_summary_snapshot.total_count > 0
-        )
+        if self._mode != PromptMode.AGENT:
+            return False
+        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
+            return False
+        if self._task_summary_snapshot.total_count <= 0:
+            return False
+        if self._is_team_session():
+            return get_processing_snapshot().active
+        return True
 
     async def _refresh_team_panel(self) -> None:
         if self._mode != PromptMode.AGENT:
@@ -3106,6 +3210,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
                 and not self._mcp_panel.is_open
+                and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and self._team_panel_selection_active
@@ -3132,6 +3237,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
                 and not self._mcp_panel.is_open
+                and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and not self._team_panel_selection_active
@@ -4131,6 +4237,25 @@ class CustomPromptSession:
         except Exception:
             pass
 
+    def _install_config_panel_container(self) -> None:
+        root = self._session.app.layout.container
+        children = getattr(root, "children", None)
+        if not isinstance(children, list):
+            return
+        if self._config_panel_container in children:
+            return
+        insert_at = max(len(children) - 1, 0)
+        children.insert(insert_at, self._config_panel_container)
+
+    def _focus_config_panel(self) -> None:
+        try:
+            self._session.app.layout.focus(self._config_panel_window)
+        except Exception:
+            pass
+
+    def _notify_config(self, message: str) -> None:
+        toast(message, topic="config-panel", immediate=True)
+
     def _focus_input_buffer(self) -> None:
         try:
             self._session.app.layout.focus(self._session.default_buffer)
@@ -4146,7 +4271,7 @@ class CustomPromptSession:
             if isinstance(content, BufferControl) and content.buffer is default_buffer:
                 window.height = lambda: (
                     Dimension(min=0, max=0)
-                    if self._task_panel.is_open or self._mcp_panel.is_open or self._prompt_permission_panel is not None
+                    if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open or self._prompt_permission_panel is not None
                     else Dimension(min=1, max=_MAX_INPUT_ROWS)
                 )
                 # Keep the input collapsed to its content height instead of
@@ -4322,7 +4447,10 @@ class CustomPromptSession:
             return pending_switch
 
         while True:
-            if self._mcp_panel_controller.is_open:
+            if self._config_panel_controller.is_open:
+                self._config_panel.open()
+                self._focus_config_panel()
+            elif self._mcp_panel_controller.is_open:
                 self._mcp_panel.open()
                 await self._mcp_panel.refresh()
                 self._focus_mcp_panel()
@@ -4346,6 +4474,10 @@ class CustomPromptSession:
                 default_text = self._session.default_buffer.text or default_text
                 continue
             if result is _CLOSE_MCP_PANEL:
+                self._focus_input_buffer()
+                default_text = self._session.default_buffer.text or default_text
+                continue
+            if result is _CLOSE_CONFIG_PANEL:
                 self._focus_input_buffer()
                 default_text = self._session.default_buffer.text or default_text
                 continue
@@ -4649,7 +4781,7 @@ class CustomPromptSession:
         self._publish_prompt_indicator()
 
     def _render_bottom_toolbar(self) -> FormattedText:
-        if self._task_panel.is_open or self._mcp_panel.is_open:
+        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
             return FormattedText([])
         toast_text = self._consume_left_toast()
         width = self._get_frame_width()
@@ -4716,6 +4848,13 @@ class CustomPromptSession:
 
     def _render_mcp_panel(self) -> FormattedText:
         return self._mcp_panel.render(
+            width=self._get_frame_width(),
+            height=self._get_terminal_height(),
+            toast_text=self._consume_left_toast(),
+        )
+
+    def _render_config_panel(self) -> FormattedText:
+        return self._config_panel.render(
             width=self._get_frame_width(),
             height=self._get_terminal_height(),
             toast_text=self._consume_left_toast(),

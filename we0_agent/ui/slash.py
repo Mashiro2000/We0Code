@@ -1146,6 +1146,12 @@ async def mcp(app: "Shell", args: str) -> None:
 
 
 @registry.command
+def config(app: "Shell", args: str) -> None:
+    """Open config panel"""
+    app.open_config_panel()
+
+
+@registry.command
 @shell_mode_registry.command
 def vim(app: "Shell", args: str) -> None:
     """Toggle vim input mode"""

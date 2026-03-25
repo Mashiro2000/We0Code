@@ -220,3 +220,8 @@ resources/plugin.local.json
 
 # macOS
 .DS_Store
+
+# Local only (not pushed)
+scripts/
+tests/
+plugins/
