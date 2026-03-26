@@ -97,6 +97,7 @@ from we0_agent.ui.console import console, is_rejection_text
 from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
 from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
+from we0_agent.ui.provider_panel import ProviderPanel, ProviderPanelController
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
 from we0_agent.ui.tasks.session_summary_render import render_session_task_summary_formatted
@@ -849,6 +850,7 @@ _EXIT_PROMPT = object()
 _OPEN_REWIND_PICKER = object()
 _CLOSE_TASK_PANEL = object()
 _CLOSE_MCP_PANEL = object()
+_CLOSE_PROVIDER_PANEL = object()
 _CLOSE_CONFIG_PANEL = object()
 _SWITCH_TEAM_SESSION = object()
 _OPEN_BACKGROUND_LIVE_VIEW = object()
@@ -1536,6 +1538,7 @@ class CustomPromptSession:
             draft_setter: Callable[[str], None] = lambda _text: None,
             task_panel_controller: TaskPanelController | None = None,
             mcp_panel_controller: McpPanelController | None = None,
+            provider_panel_controller: ProviderPanelController | None = None,
             config_panel_controller: ConfigPanelController | None = None,
             task_summary_store: SessionTaskSummaryStore | None = None,
             input_enabled: Callable[[], bool] = lambda: True,
@@ -1579,6 +1582,13 @@ class CustomPromptSession:
             self._mcp_panel_controller,
             notify=lambda message: toast(message, topic="mcp-panel", immediate=True),
             input_frame=self._input_frame,
+        )
+        self._provider_panel_controller = provider_panel_controller or ProviderPanelController()
+        self._provider_panel = ProviderPanel(
+            self._provider_panel_controller,
+            notify=lambda message: toast(message, topic="provider-panel", immediate=True),
+            input_frame=self._input_frame,
+            request_refresh=self._invalidate_provider_panel,
         )
         self._config_panel_controller = config_panel_controller or ConfigPanelController()
         self._config_panel = ConfigPanel(
@@ -1705,6 +1715,51 @@ class CustomPromptSession:
             return self._mcp_panel.is_open and self._mcp_panel.in_detail
 
         @Condition
+        def mcp_panel_searchable_open() -> bool:
+            return self._mcp_panel.is_open and self._mcp_panel.is_searchable
+
+        @Condition
+        def mcp_panel_search_active() -> bool:
+            return self._mcp_panel.is_open and self._mcp_panel.is_search_active
+
+        @Condition
+        def provider_panel_open() -> bool:
+            return self._provider_panel.is_open
+
+        @Condition
+        def provider_panel_list_open() -> bool:
+            return self._provider_panel.is_open and not self._provider_panel.in_detail
+
+        @Condition
+        def provider_panel_detail_open() -> bool:
+            return (
+                self._provider_panel.is_open
+                and self._provider_panel.in_detail
+                and not self._provider_panel.is_custom_provider_open
+                and not self._provider_panel.is_provider_edit_open
+            )
+
+        @Condition
+        def provider_panel_custom_open() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.is_custom_provider_open
+
+        @Condition
+        def provider_panel_provider_edit_open() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.is_provider_edit_open
+
+        @Condition
+        def provider_panel_model_features_open() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.is_model_features_open
+
+        @Condition
+        def provider_panel_searchable_open() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.is_searchable
+
+        @Condition
+        def provider_panel_search_active() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.is_search_active
+
+        @Condition
         def config_panel_open() -> bool:
             return self._config_panel.is_open
 
@@ -1725,8 +1780,21 @@ class CustomPromptSession:
             return self._config_panel.is_open and self._config_panel.view == "model"
 
         @Condition
+        def config_panel_searchable_open() -> bool:
+            return self._config_panel.is_open and self._config_panel.is_searchable
+
+        @Condition
+        def config_panel_search_active() -> bool:
+            return self._config_panel.is_open and self._config_panel.is_search_active
+
+        @Condition
         def prompt_input_active() -> bool:
-            return not self._task_panel.is_open and not self._mcp_panel.is_open and not self._config_panel.is_open
+            return (
+                    not self._task_panel.is_open
+                    and not self._mcp_panel.is_open
+                    and not self._provider_panel.is_open
+                    and not self._config_panel.is_open
+            )
 
         @Condition
         def team_panel_available() -> bool:
@@ -1735,6 +1803,7 @@ class CustomPromptSession:
                     and self._mode == PromptMode.AGENT
                     and not self._task_panel.is_open
                     and not self._mcp_panel.is_open
+                    and not self._provider_panel.is_open
                     and not self._config_panel.is_open
             )
 
@@ -1769,6 +1838,7 @@ class CustomPromptSession:
             return (
                     not self._task_panel.is_open
                     and not self._mcp_panel.is_open
+                    and not self._provider_panel.is_open
                     and not self._config_panel.is_open
                     and self._prompt_permission_panel is None
                     and not external_input_blocked()
@@ -1843,7 +1913,39 @@ class CustomPromptSession:
         # ---- MCP panel key bindings ----
         _mcp_panel_kb = KeyBindings()
 
-        @_mcp_panel_kb.add("enter", filter=mcp_panel_list_open, eager=True)
+        @_mcp_panel_kb.add("/", filter=mcp_panel_searchable_open & (~mcp_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.start_search()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("<any>", filter=mcp_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._mcp_panel.search_input(data)
+                event.app.invalidate()
+
+        @_mcp_panel_kb.add("backspace", filter=mcp_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.search_backspace()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("enter", filter=mcp_panel_search_active, eager=True)
+        @_mcp_panel_kb.add("down", filter=mcp_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.accept_search_selection()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("escape", filter=mcp_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._mcp_panel.clear_search()
+            event.app.invalidate()
+
+        @_mcp_panel_kb.add("enter", filter=mcp_panel_list_open & (~mcp_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._mcp_panel.open_detail()
@@ -1855,31 +1957,34 @@ class CustomPromptSession:
             event.app.create_background_task(self._mcp_panel.activate_selected())
             event.app.invalidate()
 
-        @_mcp_panel_kb.add("left", filter=mcp_panel_detail_open, eager=True)
-        @_mcp_panel_kb.add("backspace", filter=mcp_panel_detail_open, eager=True)
+        @_mcp_panel_kb.add("left", filter=mcp_panel_detail_open & (~mcp_panel_search_active), eager=True)
+        @_mcp_panel_kb.add("backspace", filter=mcp_panel_detail_open & (~mcp_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._mcp_panel.go_back()
             event.app.invalidate()
 
-        @_mcp_panel_kb.add("up", filter=mcp_panel_open, eager=True)
-        @_mcp_panel_kb.add("k", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("up", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
+        @_mcp_panel_kb.add("k", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._mcp_panel.move(-1)
             event.app.invalidate()
 
-        @_mcp_panel_kb.add("down", filter=mcp_panel_open, eager=True)
-        @_mcp_panel_kb.add("j", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("down", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
+        @_mcp_panel_kb.add("j", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._mcp_panel.move(1)
             event.app.invalidate()
 
-        @_mcp_panel_kb.add("q", filter=mcp_panel_open, eager=True)
-        @_mcp_panel_kb.add("escape", filter=mcp_panel_open, eager=True)
+        @_mcp_panel_kb.add("q", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
+        @_mcp_panel_kb.add("escape", filter=mcp_panel_open & (~mcp_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._mcp_panel.clear_search():
+                event.app.invalidate()
+                return
             if self._mcp_panel.in_detail:
                 self._mcp_panel.go_back()
                 event.app.invalidate()
@@ -1888,12 +1993,225 @@ class CustomPromptSession:
             self._focus_input_buffer()
             event.app.exit(result=_CLOSE_MCP_PANEL)
 
+        # ---- Provider panel key bindings ----
+        _provider_panel_kb = KeyBindings()
+
+        @_provider_panel_kb.add("/", filter=provider_panel_searchable_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.start_search()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("<any>", filter=provider_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._provider_panel.search_input(data)
+                event.app.invalidate()
+
+        @_provider_panel_kb.add("backspace", filter=provider_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.search_backspace()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("enter", filter=provider_panel_search_active, eager=True)
+        @_provider_panel_kb.add("down", filter=provider_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.accept_search_selection()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("escape", filter=provider_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.clear_search()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("enter", filter=provider_panel_list_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_kb.add("enter", filter=provider_panel_detail_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_kb.add("enter", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_kb.add("enter", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_kb.add("left", filter=provider_panel_detail_open & (~provider_panel_search_active), eager=True)
+        @_provider_panel_kb.add("backspace", filter=provider_panel_detail_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.go_back()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("backspace", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.provider_edit_backspace()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("backspace", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.custom_provider_backspace()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("space", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.provider_edit_space()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("space", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.custom_provider_space()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("space", filter=provider_panel_model_features_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_kb.add("c-y", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.reveal_custom_provider_api_key()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("c-y", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.reveal_custom_provider_api_key()
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("<any>", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._provider_panel.custom_provider_input(data)
+                event.app.invalidate()
+
+        @_provider_panel_kb.add("<any>", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._provider_panel.provider_edit_input(data)
+                event.app.invalidate()
+
+        @_provider_panel_kb.add("up", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        @_provider_panel_kb.add("k", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.move(-1)
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("down", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        @_provider_panel_kb.add("j", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.move(1)
+            event.app.invalidate()
+
+        @_provider_panel_kb.add("q", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        @_provider_panel_kb.add("escape", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._provider_panel.clear_search():
+                event.app.invalidate()
+                return
+            if self._provider_panel.in_detail:
+                self._provider_panel.go_back()
+                event.app.invalidate()
+                return
+            self._provider_panel.close()
+            self._focus_input_buffer()
+            event.app.exit(result=_CLOSE_PROVIDER_PANEL)
+
+        @_provider_panel_kb.add("c-s", filter=provider_panel_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _save_in_place() -> None:
+                await self._provider_panel.save()
+                event.app.invalidate()
+
+            event.app.create_background_task(_save_in_place())
+
         # ---- Config panel key bindings ----
         _config_panel_kb = KeyBindings()
 
-        @_config_panel_kb.add("space", filter=config_panel_list_open, eager=True)
-        @_config_panel_kb.add("enter", filter=config_panel_list_open, eager=True)
-        @_config_panel_kb.add("tab", filter=config_panel_list_open, eager=True)
+        @_config_panel_kb.add("/", filter=config_panel_searchable_open & (~config_panel_search_active), eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.start_search()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("<any>", filter=config_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            data = event.data
+            if data and len(data) == 1 and data.isprintable():
+                self._config_panel.search_input(data)
+                event.app.invalidate()
+
+        @_config_panel_kb.add("backspace", filter=config_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.search_backspace()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("enter", filter=config_panel_search_active, eager=True)
+        @_config_panel_kb.add("down", filter=config_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.accept_search_selection()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("escape", filter=config_panel_search_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._config_panel.clear_search()
+            event.app.invalidate()
+
+        @_config_panel_kb.add("space", filter=config_panel_list_open & (~config_panel_search_active), eager=True)
+        @_config_panel_kb.add("enter", filter=config_panel_list_open & (~config_panel_search_active), eager=True)
+        @_config_panel_kb.add("tab", filter=config_panel_list_open & (~config_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._config_panel.activate()
@@ -1907,7 +2225,7 @@ class CustomPromptSession:
             self._focus_input_buffer()
             event.app.exit(result=_CLOSE_CONFIG_PANEL)
 
-        @_config_panel_kb.add("enter", filter=config_panel_model_open, eager=True)
+        @_config_panel_kb.add("enter", filter=config_panel_model_open & (~config_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._config_panel.model_confirm()
@@ -1919,15 +2237,15 @@ class CustomPromptSession:
             self._config_panel.language_confirm()
             event.app.invalidate()
 
-        @_config_panel_kb.add("up", filter=config_panel_open, eager=True)
-        @_config_panel_kb.add("k", filter=config_panel_open, eager=True)
+        @_config_panel_kb.add("up", filter=config_panel_open & (~config_panel_search_active), eager=True)
+        @_config_panel_kb.add("k", filter=config_panel_open & (~config_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._config_panel.move(-1)
             event.app.invalidate()
 
-        @_config_panel_kb.add("down", filter=config_panel_open, eager=True)
-        @_config_panel_kb.add("j", filter=config_panel_open, eager=True)
+        @_config_panel_kb.add("down", filter=config_panel_open & (~config_panel_search_active), eager=True)
+        @_config_panel_kb.add("j", filter=config_panel_open & (~config_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._config_panel.move(1)
@@ -1946,10 +2264,13 @@ class CustomPromptSession:
                 self._config_panel.language_input(data)
                 event.app.invalidate()
 
-        @_config_panel_kb.add("escape", filter=config_panel_open, eager=True)
-        @_config_panel_kb.add("q", filter=config_panel_list_open, eager=True)
+        @_config_panel_kb.add("escape", filter=config_panel_open & (~config_panel_search_active), eager=True)
+        @_config_panel_kb.add("q", filter=config_panel_list_open & (~config_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._config_panel.clear_search():
+                event.app.invalidate()
+                return
             if self._config_panel.in_detail:
                 self._config_panel.go_back()
                 event.app.invalidate()
@@ -2441,6 +2762,23 @@ class CustomPromptSession:
             self._mcp_panel_window,
             filter=mcp_panel_open,
         )
+        self._provider_panel_control = FormattedTextControl(
+            text=self._render_provider_panel,
+            focusable=provider_panel_open,
+            key_bindings=_provider_panel_kb,
+            show_cursor=False,
+            modal=True,
+        )
+        self._provider_panel_window = Window(
+            content=self._provider_panel_control,
+            dont_extend_height=True,
+            wrap_lines=False,
+            always_hide_cursor=True,
+        )
+        self._provider_panel_container = ConditionalContainer(
+            self._provider_panel_window,
+            filter=provider_panel_open,
+        )
         self._config_panel_control = FormattedTextControl(
             text=self._render_config_panel,
             focusable=config_panel_open,
@@ -2458,11 +2796,19 @@ class CustomPromptSession:
             self._config_panel_window,
             filter=config_panel_open,
         )
-        self._session.default_buffer.read_only = tasks_panel_open | mcp_panel_open | config_panel_open | permission_prompt_active | external_input_blocked
+        self._session.default_buffer.read_only = (
+                tasks_panel_open
+                | mcp_panel_open
+                | provider_panel_open
+                | config_panel_open
+                | permission_prompt_active
+                | external_input_blocked
+        )
         self._session.app.timeoutlen = _ESCAPE_TIMEOUT
         self._session.app.ttimeoutlen = _TERMINAL_ESCAPE_TIMEOUT
         self._install_task_panel_container()
         self._install_mcp_panel_container()
+        self._install_provider_panel_container()
         self._install_config_panel_container()
         self._capture_input_windows()
 
@@ -2679,7 +3025,12 @@ class CustomPromptSession:
             renderer.erase(leave_alternate_screen=False)
 
     def _render_message(self) -> FormattedText:
-        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
+        if (
+                self._task_panel.is_open
+                or self._mcp_panel.is_open
+                or self._provider_panel.is_open
+                or self._config_panel.is_open
+        ):
             return FormattedText([])
         frame_width = self._get_frame_width()
         fragments: list[tuple[str, str]] = []
@@ -3051,6 +3402,7 @@ class CustomPromptSession:
                 self._mode != PromptMode.AGENT
                 or self._task_panel.is_open
                 or self._mcp_panel.is_open
+                or self._provider_panel.is_open
                 or self._prompt_permission_panel is not None
                 or not self._team_panel_snapshot.available
                 or self._team_panel_selection_active
@@ -3141,7 +3493,12 @@ class CustomPromptSession:
     def _should_render_task_summary(self) -> bool:
         if self._mode != PromptMode.AGENT:
             return False
-        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
+        if (
+                self._task_panel.is_open
+                or self._mcp_panel.is_open
+                or self._provider_panel.is_open
+                or self._config_panel.is_open
+        ):
             return False
         if self._task_summary_snapshot.total_count <= 0:
             return False
@@ -3210,6 +3567,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
                 and not self._mcp_panel.is_open
+                and not self._provider_panel.is_open
                 and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
@@ -3237,6 +3595,7 @@ class CustomPromptSession:
                 self._mode == PromptMode.AGENT
                 and not self._task_panel.is_open
                 and not self._mcp_panel.is_open
+                and not self._provider_panel.is_open
                 and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
@@ -4237,6 +4596,22 @@ class CustomPromptSession:
         except Exception:
             pass
 
+    def _install_provider_panel_container(self) -> None:
+        root = self._session.app.layout.container
+        children = getattr(root, "children", None)
+        if not isinstance(children, list):
+            return
+        if self._provider_panel_container in children:
+            return
+        insert_at = max(len(children) - 1, 0)
+        children.insert(insert_at, self._provider_panel_container)
+
+    def _focus_provider_panel(self) -> None:
+        try:
+            self._session.app.layout.focus(self._provider_panel_window)
+        except Exception:
+            pass
+
     def _install_config_panel_container(self) -> None:
         root = self._session.app.layout.container
         children = getattr(root, "children", None)
@@ -4256,6 +4631,15 @@ class CustomPromptSession:
     def _notify_config(self, message: str) -> None:
         toast(message, topic="config-panel", immediate=True)
 
+    def _notify_provider(self, message: str) -> None:
+        toast(message, topic="provider-panel", immediate=True)
+
+    @staticmethod
+    def _invalidate_provider_panel() -> None:
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
     def _focus_input_buffer(self) -> None:
         try:
             self._session.app.layout.focus(self._session.default_buffer)
@@ -4271,7 +4655,13 @@ class CustomPromptSession:
             if isinstance(content, BufferControl) and content.buffer is default_buffer:
                 window.height = lambda: (
                     Dimension(min=0, max=0)
-                    if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open or self._prompt_permission_panel is not None
+                    if (
+                            self._task_panel.is_open
+                            or self._mcp_panel.is_open
+                            or self._provider_panel.is_open
+                            or self._config_panel.is_open
+                            or self._prompt_permission_panel is not None
+                    )
                     else Dimension(min=1, max=_MAX_INPUT_ROWS)
                 )
                 # Keep the input collapsed to its content height instead of
@@ -4450,6 +4840,10 @@ class CustomPromptSession:
             if self._config_panel_controller.is_open:
                 self._config_panel.open()
                 self._focus_config_panel()
+            elif self._provider_panel_controller.is_open:
+                self._provider_panel.open()
+                await self._provider_panel.refresh()
+                self._focus_provider_panel()
             elif self._mcp_panel_controller.is_open:
                 self._mcp_panel.open()
                 await self._mcp_panel.refresh()
@@ -4474,6 +4868,10 @@ class CustomPromptSession:
                 default_text = self._session.default_buffer.text or default_text
                 continue
             if result is _CLOSE_MCP_PANEL:
+                self._focus_input_buffer()
+                default_text = self._session.default_buffer.text or default_text
+                continue
+            if result is _CLOSE_PROVIDER_PANEL:
                 self._focus_input_buffer()
                 default_text = self._session.default_buffer.text or default_text
                 continue
@@ -4781,7 +5179,12 @@ class CustomPromptSession:
         self._publish_prompt_indicator()
 
     def _render_bottom_toolbar(self) -> FormattedText:
-        if self._task_panel.is_open or self._mcp_panel.is_open or self._config_panel.is_open:
+        if (
+                self._task_panel.is_open
+                or self._mcp_panel.is_open
+                or self._provider_panel.is_open
+                or self._config_panel.is_open
+        ):
             return FormattedText([])
         toast_text = self._consume_left_toast()
         width = self._get_frame_width()
@@ -4848,6 +5251,13 @@ class CustomPromptSession:
 
     def _render_mcp_panel(self) -> FormattedText:
         return self._mcp_panel.render(
+            width=self._get_frame_width(),
+            height=self._get_terminal_height(),
+            toast_text=self._consume_left_toast(),
+        )
+
+    def _render_provider_panel(self) -> FormattedText:
+        return self._provider_panel.render(
             width=self._get_frame_width(),
             height=self._get_terminal_height(),
             toast_text=self._consume_left_toast(),

@@ -55,6 +55,7 @@ from we0_agent.ui.console import console
 from we0_agent.ui.inline_completer import CompletionItem
 from we0_agent.ui.config_panel import ConfigPanelController
 from we0_agent.ui.mcp_panel import McpPanelController
+from we0_agent.ui.provider_panel import ProviderPanelController
 from we0_agent.ui.prompt import (
     build_waiting_prompt_hint,
     CustomPromptSession,
@@ -135,6 +136,7 @@ class Shell:
         self._input_drafts: dict[str, str] = {}
         self._task_panel_controller = TaskPanelController()
         self._mcp_panel_controller = McpPanelController()
+        self._provider_panel_controller = ProviderPanelController()
         self._config_panel_controller = ConfigPanelController()
         self._agent_command_specs: dict[str, CommandSpec] = {}
         self._agent_command_map: dict[str, CommandSpec] = {}
@@ -259,6 +261,9 @@ class Shell:
 
     def open_mcp_panel(self) -> None:
         self._mcp_panel_controller.open()
+
+    def open_provider_panel(self) -> None:
+        self._provider_panel_controller.open()
 
     def open_config_panel(self) -> None:
         self._config_panel_controller.open()
@@ -784,6 +789,7 @@ class Shell:
                 draft_setter=lambda text: self._set_session_draft(text),
                 task_panel_controller=self._task_panel_controller,
                 mcp_panel_controller=self._mcp_panel_controller,
+                provider_panel_controller=self._provider_panel_controller,
                 config_panel_controller=self._config_panel_controller,
         ) as prompt_session:
             self._prompt_session = prompt_session

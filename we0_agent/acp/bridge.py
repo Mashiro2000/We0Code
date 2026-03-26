@@ -153,7 +153,7 @@ class ACPStreamBridge:
             model_card = model_card_manager.find_model(info.model_id, info.provider_id, kind="chat")
         except KeyError:
             return 0
-        return max(int(model_card.context_window or 0), 0)
+        return max(int(model_card.get_context_window() or 0), 0)
 
     async def _on_part_delta(self, msg: Any) -> None:
         payload: MessagePartDeltaPayload = msg.payload

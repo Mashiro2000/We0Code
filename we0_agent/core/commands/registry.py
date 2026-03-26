@@ -406,6 +406,12 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         hint="[enable|disable [server-name]]",
     ),
     CommandRegistry.builtin(
+        name="provider",
+        surfaces=("tui",),
+        description="Manage providers.",
+        hint="[fetch|add|remove|clear|enable|disable|create|delete|set ...]",
+    ),
+    CommandRegistry.builtin(
         name="thinking",
         surfaces=("acp",),
         description="Show or switch thinking mode.",

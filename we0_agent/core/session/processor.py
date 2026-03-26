@@ -453,6 +453,7 @@ class SessionProcessor:
                     continue
 
                 self._assistant_message.error = error
+                self._assistant_message.finish = "error"
 
                 await Bus.publish(BusEvents.SessionError, SessionErrorPayload(
                     session_id=self._session_id,

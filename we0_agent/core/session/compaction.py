@@ -101,6 +101,17 @@ def _estimate_payload_tokens(payload: Any) -> int:
 # ---------------------------------------------------------------------------
 
 class SessionCompaction:
+    @staticmethod
+    def _model_context_window(model_card: Any) -> int | None:
+        if hasattr(model_card, "get_context_window"):
+            return model_card.get_context_window()
+        return getattr(model_card, "context_window", None)
+
+    @staticmethod
+    def _model_max_tokens(model_card: Any) -> int | None:
+        if hasattr(model_card, "get_max_tokens"):
+            return model_card.get_max_tokens()
+        return getattr(model_card, "max_tokens", None)
 
     @staticmethod
     def _usable_context(provider_id: str, model_id: str) -> Optional[int]:
@@ -109,11 +120,11 @@ class SessionCompaction:
         except KeyError:
             return None
 
-        context = model_card.context_window or 0
+        context = SessionCompaction._model_context_window(model_card) or 0
         if context == 0:
             return None
 
-        max_output = model_card.max_tokens or COMPACTION_BUFFER
+        max_output = SessionCompaction._model_max_tokens(model_card) or COMPACTION_BUFFER
         compaction = _compaction_settings()
         if compaction.reserved is not None:
             return int(context * (1.0 - compaction.reserved))

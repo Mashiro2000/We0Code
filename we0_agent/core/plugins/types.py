@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Literal, Optional, Protocol, TypeAlias, get_
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from we0_agent.common.domain.entities.model_card import ModelCard
 from we0_agent.core.project.project import ProjectInfo
 
 RuntimeHookName = Literal[
@@ -171,12 +172,12 @@ class RuntimeModelRef(BaseModel):
             *,
             provider_id: str,
             model_id: str,
-            model_card: Any | None = None,
+            model_card: ModelCard | None = None,
             provider_family: str | None = None,
     ) -> "RuntimeModelRef":
-        api_id = getattr(model_card, "id", None) or model_id
-        output_limit = getattr(model_card, "max_tokens", None)
-        context_limit = getattr(model_card, "context_window", None)
+        api_id = model_card.id if model_card is not None else model_id
+        output_limit = model_card.get_max_tokens() if model_card is not None else None
+        context_limit = model_card.get_context_window() if model_card is not None else None
         return cls(
             providerID=provider_id,
             modelID=model_id,

@@ -15,6 +15,11 @@ from we0_agent.core.mcp.mcp_config_loader import (
 from we0_agent.core.mcp.mcp_manager import MCPServerManager
 from we0_agent.core.mcp.project_config_store import MCPProjectConfigStore
 from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.panel_search import (
+    SEARCH_BOX_LINE_COUNT,
+    PanelSearchRenderer,
+    PanelSearchState,
+)
 
 McpView = Literal["list", "detail", "tools"]
 McpTransportKind = Literal["builtin", "stdio", "sse", "http"]
@@ -107,6 +112,7 @@ class McpPanel:
         self._notify = notify
         self._input_frame = input_frame or InputFrameRenderer()
         self._snapshot = McpPanelSnapshot()
+        self._list_search = PanelSearchState()
         self._selected_key: str | None = None
         self._view: McpView = "list"
         self._selected_action_index = 0
@@ -124,12 +130,22 @@ class McpPanel:
     def in_detail(self) -> bool:
         return self._view in {"detail", "tools"}
 
+    @property
+    def is_searchable(self) -> bool:
+        return self._view == "list"
+
+    @property
+    def is_search_active(self) -> bool:
+        return self._list_search.active if self.is_searchable else False
+
     def open(self) -> None:
         self._controller.open()
+        self._list_search.reset()
         self._ensure_selection()
 
     def close(self) -> None:
         self._controller.close()
+        self._list_search.reset()
         self._view = "list"
         self._selected_action_index = 0
         self._selected_tool_index = 0
@@ -142,7 +158,7 @@ class McpPanel:
 
     def move(self, delta: int) -> None:
         if self._view == "list":
-            items = self._snapshot.items
+            items = self._visible_items()
             if not items:
                 return
             current_index = self._selected_index(items)
@@ -167,6 +183,7 @@ class McpPanel:
             self._notify("No MCP servers configured")
             return
         self._view = "detail"
+        self._list_search.deactivate()
         self._selected_action_index = 0
 
     async def activate_selected(self) -> None:
@@ -211,7 +228,49 @@ class McpPanel:
             return
         self.close()
 
+    def start_search(self) -> None:
+        if not self.is_searchable:
+            return
+        self._list_search.activate()
+        self._ensure_selection()
+
+    def accept_search_selection(self) -> None:
+        if not self.is_searchable:
+            return
+        self._list_search.deactivate()
+        self._ensure_selection()
+
+    def clear_search(self) -> bool:
+        if not self.is_searchable:
+            return False
+        if self._list_search.has_query:
+            self._list_search.clear()
+            self._ensure_selection()
+            return True
+        if self._list_search.active:
+            self._list_search.deactivate()
+            return True
+        return False
+
+    def search_input(self, char: str) -> None:
+        if not self.is_searchable:
+            return
+        self._list_search.activate()
+        self._list_search.input(char)
+        self._ensure_selection()
+
+    def search_backspace(self) -> None:
+        if not self.is_searchable:
+            return
+        if self._list_search.query:
+            self._list_search.backspace()
+            self._ensure_selection()
+            return
+        self._list_search.deactivate()
+
     def current_item(self) -> McpServerItem | None:
+        if self._selected_key is None and self._view == "list":
+            return None
         for item in self._snapshot.items:
             if item.key == self._selected_key:
                 return item
@@ -234,8 +293,15 @@ class McpPanel:
             self._selected_action_index = 0
             self._selected_tool_index = 0
             return
-        keys = {item.key for item in items}
-        if self._selected_key not in keys:
+        visible_items = self._visible_items()
+        visible_keys = {item.key for item in visible_items}
+        all_keys = {item.key for item in items}
+        if self._view == "list":
+            if not visible_items:
+                self._selected_key = None
+            elif self._selected_key not in visible_keys:
+                self._selected_key = visible_items[0].key
+        elif self._selected_key not in all_keys:
             self._selected_key = items[0].key
         if self._view == "tools":
             item = self.current_item()
@@ -246,6 +312,8 @@ class McpPanel:
                 self._selected_tool_index = min(self._selected_tool_index, len(tools) - 1)
 
     def _selected_index(self, items: tuple[McpServerItem, ...]) -> int:
+        if not items:
+            return 0
         for idx, item in enumerate(items):
             if item.key == self._selected_key:
                 return idx
@@ -267,9 +335,17 @@ class McpPanel:
         if toast_text:
             lines.append(("fg:#9ca3af", toast_text))
             lines.append(("", ""))
+        PanelSearchRenderer.append_search_box(
+            lines,
+            width=width,
+            state=self._list_search,
+            placeholder="servers",
+        )
         lines.append(("bold fg:#ffffff", "  Manage MCP servers"))
         lines.append(
             ("fg:#d1d5db", f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
+        visible_items = self._visible_items()
+        visible_keys = {item.key for item in visible_items}
         remote_sections = [section for section in self._snapshot.sections if section.title in {"stdio", "sse", "http"}]
         builtin_sections = [section for section in self._snapshot.sections if section.title == "builtin"]
 
@@ -277,11 +353,12 @@ class McpPanel:
             lines.append(("", ""))
             lines.append(("bold fg:#d1d5db", "  mcp"))
             for section in remote_sections:
-                if not section.items:
+                section_items = tuple(item for item in section.items if item.key in visible_keys)
+                if not section_items:
                     continue
                 lines.append(("", ""))
                 lines.append(("fg:#9ca3af", f"    {section.title}"))
-                for item in section.items:
+                for item in section_items:
                     prefix = "❯ " if item.key == self._selected_key else "  "
                     style = "bold fg:#4fc3f7" if item.key == self._selected_key else item.status_style
                     lines.append((style, f"  {prefix}{item.name} · {item.status_text}"))
@@ -289,11 +366,12 @@ class McpPanel:
                         focus_line = len(lines) - 1
 
         for section in builtin_sections:
-            if not section.items:
+            section_items = tuple(item for item in section.items if item.key in visible_keys)
+            if not section_items:
                 continue
             lines.append(("", ""))
             lines.append(("bold fg:#d1d5db", "  builtin"))
-            for item in section.items:
+            for item in section_items:
                 prefix = "❯ " if item.key == self._selected_key else "  "
                 style = "bold fg:#4fc3f7" if item.key == self._selected_key else item.status_style
                 lines.append((style, f"  {prefix}{item.name} · {item.status_text}"))
@@ -302,13 +380,31 @@ class McpPanel:
         if not self._snapshot.items:
             lines.append(("", ""))
             lines.append(("fg:#9ca3af", "  No MCP servers configured"))
+        elif not visible_items:
+            lines.append(("", ""))
+            lines.append(("fg:#9ca3af", "  No matching MCP servers"))
         return _compose_panel(
             width=width,
             height=height,
             input_frame=self._input_frame,
             lines=lines,
-            hint="↑↓ to navigate · Enter to confirm · Esc to cancel",
+            hint="↑↓ to navigate · Enter to inspect · / to search · Esc to cancel",
             focus_line=focus_line,
+            pinned_top_line_count=SEARCH_BOX_LINE_COUNT,
+        )
+
+    def _visible_items(self) -> tuple[McpServerItem, ...]:
+        return tuple(
+            item
+            for item in self._snapshot.items
+            if self._list_search.matches(
+                item.name,
+                item.transport_kind,
+                item.status,
+                item.status_text,
+                item.command,
+                item.url,
+            )
         )
 
     def _render_detail(self, *, width: int, height: int, toast_text: str) -> FormattedText:
@@ -541,11 +637,13 @@ def _compose_panel(
         lines: list[tuple[str, str]],
         hint: str,
         focus_line: int | None = None,
+        pinned_top_line_count: int = 0,
 ) -> FormattedText:
     visible_lines = _scroll_lines(
         lines=lines,
         max_lines=_panel_body_window_size(height),
         focus_line=focus_line,
+        pinned_top_line_count=pinned_top_line_count,
     )
     parts: list[tuple[str, str]] = []
     parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
@@ -569,9 +667,27 @@ def _scroll_lines(
         lines: list[tuple[str, str]],
         max_lines: int,
         focus_line: int | None,
+        pinned_top_line_count: int = 0,
 ) -> list[tuple[str, str]]:
     if len(lines) <= max_lines:
         return lines
+
+    if 0 < pinned_top_line_count < max_lines:
+        pinned = lines[:pinned_top_line_count]
+        body_lines = lines[pinned_top_line_count:]
+        if not body_lines:
+            return pinned[:max_lines]
+        body_window = max_lines - pinned_top_line_count
+        body_focus = None
+        if focus_line is not None and focus_line >= pinned_top_line_count:
+            body_focus = focus_line - pinned_top_line_count
+        body_visible = _scroll_lines(
+            lines=body_lines,
+            max_lines=body_window,
+            focus_line=body_focus,
+            pinned_top_line_count=0,
+        )
+        return list(pinned) + body_visible
 
     target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
     start = max(0, min(target - max_lines // 2, len(lines) - max_lines))

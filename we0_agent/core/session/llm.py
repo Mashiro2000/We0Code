@@ -101,13 +101,22 @@ class LLMParams(BaseModel):
 
 def resolve_llm_params(model_card: ModelCard) -> LLMParams:
     """ModelCard → litellm 调用参数。"""
-    provider_card = model_card_manager.get_active_provider(model_card.provider_id)
-    litellm_model = f"{provider_card.family}/{model_card.id}"
+    provider_family = model_card.provider_family
+    api_key = model_card.provider_api_key
+    base_url = model_card.provider_base_url
+
+    if provider_family is None:
+        provider_card = model_card_manager.get_active_provider(model_card.provider_id)
+        provider_family = provider_card.family
+        api_key = provider_card.api_key or None
+        base_url = provider_card.base_url or None
+
+    litellm_model = f"{provider_family}/{model_card.id}"
     return LLMParams(
         model=litellm_model,
-        api_key=provider_card.api_key or None,
-        base_url=provider_card.base_url or None,
-        max_tokens=model_card.max_tokens,
+        api_key=api_key or None,
+        base_url=base_url or None,
+        max_tokens=model_card.get_max_tokens(),
     )
 
 
@@ -454,11 +463,11 @@ async def _prepare_call(
     model_card = model_card_manager.find_model(llm_input.model_id, llm_input.provider_id)
     llm_params = resolve_llm_params(model_card)
 
-    session_id = getattr(llm_input, "session_id", "completion")
-    agent = getattr(llm_input, "agent", None)
+    session_id = llm_input.session_id
+    agent = llm_input.agent
     provider_family: Optional[str] = None
     provider = None
-    extra_headers: Dict[str, str] = dict(getattr(llm_input, "extra_headers", None) or {})
+    extra_headers = model_card.resolve_extra_headers(llm_input.extra_headers)
     try:
         provider = model_card_manager.get_active_provider(llm_input.provider_id)
         provider_family = provider.family
@@ -483,7 +492,7 @@ async def _prepare_call(
         provider_family=provider_family,
     )
     runtime_message = RuntimeUserMessage.from_user_message(
-        getattr(llm_input, "user_message", None),
+        llm_input.user_message,
         session_id=session_id,
         agent=agent,
         provider_id=llm_input.provider_id,
@@ -509,7 +518,7 @@ async def _prepare_call(
         all_messages,
         llm_input.provider_id,
         llm_input.model_id,
-        getattr(llm_input, "cache_strategy", "default"),
+        llm_input.cache_strategy,
     )
     if not model_card.supports("defer_loading"):
         all_messages = _downgrade_tool_reference_blocks(all_messages)
@@ -527,7 +536,7 @@ async def _prepare_call(
             temperature=llm_input.temperature,
             topP=llm_input.top_p,
             topK=None,
-            options=copy.deepcopy(getattr(llm_input, "extra_body", None) or {}),
+            options=copy.deepcopy(llm_input.extra_body or {}),
         ),
     )
 
@@ -543,6 +552,9 @@ async def _prepare_call(
         ChatHeadersHookOutput(headers=dict(extra_headers)),
     )
 
+    tools = llm_input.tools if isinstance(llm_input, StreamInput) else None
+    tool_choice = llm_input.tool_choice if isinstance(llm_input, StreamInput) else None
+
     return PreparedLLMCall(
         model=llm_params.model,
         api_key=llm_params.api_key,
@@ -551,11 +563,11 @@ async def _prepare_call(
         temperature=chat_params.temperature,
         top_p=chat_params.topP,
         max_tokens=llm_input.max_tokens,
-        tools=copy.deepcopy(getattr(llm_input, "tools", None)),
-        tool_choice=getattr(llm_input, "tool_choice", None),
-        reasoning_effort=getattr(llm_input, "reasoning_effort", None),
-        verbosity=getattr(llm_input, "verbosity", None),
-        thinking=copy.deepcopy(getattr(llm_input, "thinking", None)),
+        tools=copy.deepcopy(tools),
+        tool_choice=tool_choice,
+        reasoning_effort=model_card.resolve_reasoning_effort(llm_input.reasoning_effort),
+        verbosity=model_card.resolve_verbosity(llm_input.verbosity),
+        thinking=copy.deepcopy(model_card.resolve_thinking(llm_input.thinking)),
         extra_headers=chat_headers.headers,
         extra_body=copy.deepcopy(chat_params.options),
     )

@@ -14,6 +14,7 @@ from we0_agent.common.domain.entities.model_card import ModelCard, ModelKind, Pr
 from we0_agent.common.settings.settings import SettingsStore
 
 logger = logging.getLogger(__name__)
+_CHAT_COMPATIBLE_KINDS: frozenset[ModelKind] = frozenset({"chat", "responses", "completion"})
 
 
 class ModelTier(BaseModel):
@@ -250,24 +251,20 @@ class ModelCardManager(BaseModel):
 
         Returns True if shared config was loaded, False if fallback is needed.
         """
-        from we0_agent.core.provider.shared_config import load_shared_config
+        from we0_agent.core.provider.shared_config import (
+            ProviderConfigStore,
+            ProviderRuntimeStore,
+        )
 
-        shared = load_shared_config()
+        ProviderConfigStore.clear_cache()
+        ProviderRuntimeStore.clear_cache()
+        shared = ProviderRuntimeStore.load()
         if shared is None:
             return False
         self.providers = shared
         self.provider_source = "layered"
         logger.info("reloaded %d providers from shared config", len(shared))
         return True
-
-    async def fetch_and_reload(self) -> bool:
-        """Ensure models.dev cache is fresh, then reload shared config."""
-        from we0_agent.core.provider.model_fetcher import ensure_capabilities_cache
-        from we0_agent.core.provider.shared_config import invalidate_capabilities_cache
-
-        await ensure_capabilities_cache()
-        invalidate_capabilities_cache()
-        return self.reload_from_shared_config()
 
     @property
     def default_provider(self) -> str:
@@ -367,9 +364,9 @@ class ModelCardManager(BaseModel):
     ) -> Dict[str, ProviderCard]:
         if self.provider_source != "layered":
             return self.providers
-        from we0_agent.core.provider.shared_config import load_shared_config
+        from we0_agent.core.provider.shared_config import ProviderRuntimeStore
 
-        loaded = load_shared_config(project_root)
+        loaded = ProviderRuntimeStore.load(project_root)
         if loaded is None:
             return {}
         self.providers = loaded
@@ -386,15 +383,21 @@ class ModelCardManager(BaseModel):
             return False
         if model_id is not None and model.id != model_id:
             return False
-        if kind is not None and model.kind != kind:
-            return False
+        if kind is not None:
+            resolved_kind = model.get_mode()
+            if resolved_kind is None:
+                return kind == "chat"
+            if kind == "chat":
+                return resolved_kind in _CHAT_COMPATIBLE_KINDS
+            if resolved_kind != kind:
+                return False
         return True
 
 
 def _init_model_card_manager() -> ModelCardManager:
-    from we0_agent.core.provider.shared_config import load_shared_config
+    from we0_agent.core.provider.shared_config import ProviderRuntimeStore
 
-    shared = load_shared_config()
+    shared = ProviderRuntimeStore.load()
     if shared is not None:
         logger.info("loaded %d providers from shared config", len(shared))
         return ModelCardManager(providers=shared, provider_source="layered")

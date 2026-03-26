@@ -1,4 +1,5 @@
 import asyncio
+import shlex
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -8,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from prompt_toolkit.enums import EditingMode
 from pydantic import BaseModel, ConfigDict, Field
+from rich import box
 from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.panel import Panel
@@ -17,12 +19,14 @@ from sqlmodel import col
 from we0_agent.common.domain.entities.bus_message import SessionInfo
 from we0_agent.core.commands import SlashCommandParser
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.provider.provider_config_service import ProviderConfigService
 from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
 from we0_agent.core.session.message import FileDiff, MessageModel, TextPart, UserMessage
 from we0_agent.core.session.revert import SessionRevert, compute_diff
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.ui.console import console
 from we0_agent.ui.keyboard import KeyboardListener, KeyEvent
+from we0_agent.ui.panel_search import PanelSearchRenderer, PanelSearchState
 from we0_agent.ui.transcript import repaint_session_transcript, reset_terminal_view
 from we0_agent.ui.welcome import print_welcome_card
 
@@ -167,6 +171,31 @@ def _reload_model_card_manager() -> ModelCardManager:
     return model_card_manager
 
 
+def _parse_provider_args(raw: str) -> list[str]:
+    tokens = shlex.split(raw)
+    flags = [token for token in tokens if token.startswith("--")]
+    if flags:
+        raise ValueError("/provider is user-scoped; scope flags are not supported")
+    return tokens
+
+
+def _provider_usage() -> str:
+    return (
+        "Usage: /provider\n"
+        "  /provider\n"
+        "  /provider list\n"
+        "  /provider fetch <provider>\n"
+        "  /provider add <provider> <model>\n"
+        "  /provider remove <provider> <model>\n"
+        "  /provider clear <provider>\n"
+        "  /provider enable <provider>\n"
+        "  /provider disable <provider>\n"
+        "  /provider create <provider> [api_format] [api_base]\n"
+        "  /provider delete <provider>\n"
+        "  /provider set <provider> <field> <value>"
+    )
+
+
 def _collect_enabled_model_choices(mgr: ModelCardManager) -> list[_ModelChoice]:
     return [
         _ModelChoice(
@@ -189,39 +218,93 @@ class _ModelSelector:
         self._choices = choices
         self._current_provider = current_provider
         self._current_model = current_model
+        self._search = PanelSearchState()
         self._focus = 0
         self._window_size = 14
-        for idx, item in enumerate(self._choices):
-            if item.provider_id == current_provider and item.model_id == current_model:
-                self._focus = idx
-                break
+        self._focus_current_model()
+
+    @property
+    def is_search_active(self) -> bool:
+        return self._search.active
+
+    def start_search(self) -> None:
+        self._search.activate()
+
+    def clear_search(self) -> bool:
+        if self._search.has_query:
+            self._search.clear()
+            self._focus_current_model()
+            return True
+        if self._search.active:
+            self._search.deactivate()
+            return True
+        return False
+
+    def search_input(self, char: str) -> None:
+        focused = self.current()
+        self._search.activate()
+        self._search.input(char)
+        self._restore_focus(focused)
+
+    def search_backspace(self) -> None:
+        focused = self.current()
+        if self._search.query:
+            self._search.backspace()
+            self._restore_focus(focused)
+            return
+        self._search.deactivate()
 
     def move(self, delta: int) -> None:
-        if not self._choices:
+        visible = self._visible_choices()
+        if not visible:
             self._focus = 0
             return
-        self._focus = max(0, min(len(self._choices) - 1, self._focus + delta))
+        self._focus = max(0, min(len(visible) - 1, self._focus + delta))
 
-    def current(self) -> _ModelChoice:
-        return self._choices[self._focus]
+    def current(self) -> _ModelChoice | None:
+        visible = self._visible_choices()
+        if not visible:
+            return None
+        return visible[self._focus]
 
     def render(self) -> RenderableType:
         total = len(self._choices)
         if total == 0:
             return Panel(Text("No enabled models found", style="yellow"))
 
-        window = min(self._window_size, total)
-        start = max(0, min(self._focus - window // 2, total - window))
-        end = min(total, start + window)
+        visible = self._visible_choices()
+        visible_total = len(visible)
+        window = min(self._window_size, max(visible_total, 1))
+        start = max(0, min(self._focus - window // 2, max(visible_total - window, 0)))
+        end = min(visible_total, start + window)
+
+        search_content, is_placeholder = PanelSearchRenderer.search_content(
+            self._search,
+            placeholder="models",
+        )
+        search_text = Text()
+        search_text.append("⌕ ", style="grey50")
+        search_text.append(search_content, style="grey62" if is_placeholder else "white")
 
         lines: list[RenderableType] = [
+            Panel(
+                search_text,
+                border_style="grey35",
+                padding=(0, 1),
+                box=box.ROUNDED,
+            ),
+            Text(PanelSearchRenderer.instruction_text(self._search), style="grey50"),
+            Text(""),
             Text("Choose model", style="bold white"),
-            Text("↑/↓ move · Enter confirm · Esc cancel", style="grey50"),
+            Text(
+                f"{visible_total} shown · {total} enabled chat models",
+                style="grey60",
+            ),
             Text(""),
         ]
 
         for idx in range(start, end):
-            item = self._choices[idx]
+            item = visible[idx]
             focused = idx == self._focus
             is_current = (
                     item.provider_id == self._current_provider
@@ -235,12 +318,14 @@ class _ModelSelector:
             line.append(item.label, style=line_style)
             lines.append(line)
 
-        if total > window:
+        if visible_total == 0:
+            lines.append(Text("No matching models", style="yellow"))
+        elif visible_total > window:
             lines.append(Text(""))
-            lines.append(Text(f"Showing {start + 1}-{end} / {total}", style="grey50"))
+            lines.append(Text(f"Showing {start + 1}-{end} / {visible_total}", style="grey50"))
 
-        focused_item = self._choices[self._focus]
-        if focused_item.description:
+        focused_item = self.current()
+        if focused_item and focused_item.description:
             lines.append(Text(""))
             lines.append(Text("Description:", style="grey60"))
             lines.append(Text(focused_item.description, style="grey70"))
@@ -252,6 +337,33 @@ class _ModelSelector:
             border_style="cyan",
             padding=(0, 1),
         )
+
+    def _visible_choices(self) -> list[_ModelChoice]:
+        return [
+            item
+            for item in self._choices
+            if self._search.matches(item.provider_id, item.model_id, item.description)
+        ]
+
+    def _focus_current_model(self) -> None:
+        visible = self._visible_choices()
+        for idx, item in enumerate(visible):
+            if item.provider_id == self._current_provider and item.model_id == self._current_model:
+                self._focus = idx
+                return
+        self._focus = 0
+
+    def _restore_focus(self, focused: _ModelChoice | None) -> None:
+        visible = self._visible_choices()
+        if not visible:
+            self._focus = 0
+            return
+        if focused is not None:
+            for idx, item in enumerate(visible):
+                if item.provider_id == focused.provider_id and item.model_id == focused.model_id:
+                    self._focus = idx
+                    return
+        self._focus = 0
 
 
 @asynccontextmanager
@@ -373,12 +485,25 @@ async def _pick_model(
                 elif event in (KeyEvent.DOWN, KeyEvent.TAB):
                     selector.move(1)
                 elif event == KeyEvent.ENTER:
-                    return selector.current()
+                    current = selector.current()
+                    if current is not None:
+                        return current
                 elif event == KeyEvent.ESCAPE:
+                    if selector.clear_search():
+                        live.update(selector.render(), refresh=True)
+                        continue
                     return None
+                elif event == KeyEvent.BACKSPACE:
+                    selector.search_backspace()
+                elif event == KeyEvent.SPACE and selector.is_search_active:
+                    selector.search_input(" ")
                 elif isinstance(event, str):
+                    if event == "/" and not selector.is_search_active:
+                        selector.start_search()
+                    elif selector.is_search_active:
+                        selector.search_input(event)
                     # j/k support for vim-like navigation.
-                    if event.lower() == "j":
+                    elif event.lower() == "j":
                         selector.move(1)
                     elif event.lower() == "k":
                         selector.move(-1)
@@ -1143,6 +1268,131 @@ async def mcp(app: "Shell", args: str) -> None:
         console.print("[grey50]Usage: /mcp [enable|disable <server-name>][/grey50]")
         return
     app.open_mcp_panel()
+
+
+@registry.command
+async def provider(app: "Shell", args: str) -> None:
+    """Manage providers"""
+    raw = args.strip()
+    if not raw:
+        app.open_provider_panel()
+        return
+
+    try:
+        tokens = _parse_provider_args(raw)
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        return
+
+    if not tokens:
+        console.print(f"[grey50]{_provider_usage()}[/grey50]")
+        return
+
+    verb = tokens[0].lower()
+
+    try:
+        if verb == "list" and len(tokens) == 1:
+            console.print(ProviderConfigService.format_summary(scope="user"))
+            return
+
+        if verb == "fetch" and len(tokens) == 2:
+            result = ProviderConfigService.fetch_models(
+                tokens[1],
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "add" and len(tokens) == 3:
+            result = ProviderConfigService.add_model(
+                tokens[1],
+                tokens[2],
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb in {"remove", "rm"} and len(tokens) == 3:
+            result = ProviderConfigService.remove_model(
+                tokens[1],
+                tokens[2],
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "clear" and len(tokens) == 2:
+            result = ProviderConfigService.clear_models(
+                tokens[1],
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "enable" and len(tokens) == 2:
+            result = ProviderConfigService.set_enabled(
+                tokens[1],
+                True,
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "disable" and len(tokens) == 2:
+            result = ProviderConfigService.set_enabled(
+                tokens[1],
+                False,
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "create" and 2 <= len(tokens) <= 4:
+            api_format = tokens[2] if len(tokens) >= 3 else None
+            api_base = tokens[3] if len(tokens) >= 4 else None
+            result = ProviderConfigService.create_provider(
+                tokens[1],
+                api_format=api_format,
+                api_base=api_base,
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "delete" and len(tokens) == 2:
+            result = ProviderConfigService.delete_provider(
+                tokens[1],
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+
+        if verb == "set" and len(tokens) >= 4:
+            value = " ".join(tokens[3:])
+            if value.lower() in {"none", "null", "unset"}:
+                value = ""
+            result = ProviderConfigService.set_provider_field(
+                tokens[1],
+                tokens[2],
+                value,
+                scope="user",
+            )
+            _reload_model_card_manager()
+            console.print(f"[green]{result.message}[/green]")
+            return
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]")
+        return
+
+    console.print(f"[grey50]{_provider_usage()}[/grey50]")
 
 
 @registry.command

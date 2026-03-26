@@ -18,7 +18,6 @@ from rich.console import Group, RenderableType
 from rich.live import Live
 from rich.padding import Padding
 from rich.panel import Panel
-from rich.segment import Segment, Segments
 from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
@@ -98,41 +97,7 @@ def _extract_response_tokens(tokens: Tokens | None) -> int:
     return TokenUsageReader.response_total(tokens)
 
 
-_MIN_ABOVE_FOOTER_LINES = 2
 
-
-def _render_with_sticky_footer(
-        body: RenderableType,
-        footer: RenderableType,
-        *,
-        width: int,
-        height: int,
-        render_console: Any,
-) -> RenderableType:
-    options = render_console.options.update(width=max(width, 1), height=None)
-    footer_lines = render_console.render_lines(footer, options=options, pad=False, new_lines=False)
-    body_lines = render_console.render_lines(body, options=options, pad=False, new_lines=False)
-
-    available_body_height = max(height - len(footer_lines), 0)
-    max_body_lines = max(available_body_height - _MIN_ABOVE_FOOTER_LINES, 0)
-
-    if len(body_lines) > max_body_lines and max_body_lines >= 0:
-        # 长文本触发滚动时才介入：截断 body 并在 footer 上方保留固定间距，防止边框被覆盖
-        body_lines = body_lines[-max_body_lines:] if max_body_lines > 0 else []
-        empty_line: list[Segment] = [Segment(" " * width)]
-        merged_lines = [*body_lines, *([empty_line] * _MIN_ABOVE_FOOTER_LINES), *footer_lines]
-    else:
-        # 内容较少时原样渲染，空白自然落在 footer 下方
-        merged_lines = [*body_lines, *footer_lines]
-    if not merged_lines:
-        return Text("")
-
-    segments: list[Segment] = []
-    for idx, line in enumerate(merged_lines):
-        segments.extend(line)
-        if idx != len(merged_lines) - 1:
-            segments.append(Segment.line())
-    return Segments(segments)
 
 
 class _ContentBlock:
@@ -543,7 +508,10 @@ class _PermissionPanel:
             return
         if not self.is_editing_selected_input():
             self.begin_selected_input_edit()
-        self._inputs[self.selected] = self._inputs.get(self.selected, "") + text
+        clean = "".join(ch for ch in text if ch.isprintable())
+        if not clean:
+            return
+        self._inputs[self.selected] = self._inputs.get(self.selected, "") + clean
 
     def pop_selected_input_char(self) -> None:
         if not self.supports_selected_input():
@@ -1034,6 +1002,9 @@ class LiveView:
         self._un_subs.append(
             Bus.subscribe(BusEvents.SessionStatus, self._on_session_status)
         )
+        self._un_subs.append(
+            Bus.subscribe(BusEvents.SessionError, self._on_session_error)
+        )
 
     def unsubscribe(self) -> None:
         for unsub in self._un_subs:
@@ -1401,6 +1372,17 @@ class LiveView:
             self._show_next_permission()
         self._sync_processing_pause_state()
 
+    def _on_session_error(self, msg: Any) -> None:
+        p = msg.payload
+        if p.session_id and p.session_id != self._session_id:
+            return
+        error = p.error if isinstance(p.error, dict) else {}
+        message = error.get("message", "")
+        if not isinstance(message, str) or not message.strip():
+            message = str(error)
+        self._append_error_message(message.strip())
+        self._need_recompose = True
+
     def _on_question_asked(self, msg: Any) -> None:
         # payload: QuestionAskedPayload
         p = msg.payload
@@ -1637,7 +1619,8 @@ class LiveView:
         return "bold #ffffff"
 
     def _is_team_session(self) -> bool:
-        return self._current_team_session_badge() is not None
+        # 用 teammate_manager 内存查询，不依赖异步刷新的 _team_panel_snapshot，避免竞态
+        return teammate_manager.get_by_session(self._session_id) is not None
 
     def _input_frame_renderer(self) -> InputFrameRenderer:
         badge = self._current_team_session_badge()
@@ -1796,7 +1779,6 @@ class LiveView:
         snapshot = get_processing_snapshot()
         has_task_summary = (
                 self._interactive_keyboard
-                and not self._is_team_session()
                 and self._task_summary_snapshot.total_count > 0
         )
         if not snapshot.active:
@@ -1828,7 +1810,6 @@ class LiveView:
     def _compose_task_summary(self) -> RenderableType:
         if (
                 not self._interactive_keyboard
-                or self._is_team_session()
                 or self._task_summary_snapshot.total_count <= 0
                 or self._permission_panel is not None
                 or self._question_panel is not None
@@ -1896,9 +1877,6 @@ class LiveView:
         return Group(*parts)
 
     async def _refresh_task_summary(self) -> None:
-        if self._is_team_session():
-            self._task_summary_snapshot = SessionTaskSummarySnapshot()
-            return
         if not self._interactive_keyboard:
             self._task_summary_snapshot = SessionTaskSummarySnapshot()
             return
@@ -2089,6 +2067,9 @@ class LiveView:
 
     @staticmethod
     def _compose_system_message(text: str) -> RenderableType:
+        if text.startswith("\x00error\x00"):
+            error_text = text[len("\x00error\x00"):]
+            return Text(f"Error: {error_text}", style="bold red")
         lines = text.splitlines() or [""]
         if len(lines) == 1:
             return Text(f"Note: {lines[0]}", style="grey60")
@@ -2104,6 +2085,15 @@ class LiveView:
             return
         block_id = f"system:{time.monotonic_ns()}"
         self._system_blocks[block_id] = value
+        self._render_order.append(("system", block_id))
+
+    def _append_error_message(self, text: str) -> None:
+        value = text.strip()
+        if not value:
+            return
+        # 复用 system_blocks 通道，但用特殊前缀标记为 error
+        block_id = f"system:error:{time.monotonic_ns()}"
+        self._system_blocks[block_id] = f"\x00error\x00{value}"
         self._render_order.append(("system", block_id))
 
     def _append_team_notice_message(self, text: str, *, notice_id: str | None = None) -> None:
@@ -2191,13 +2181,7 @@ class LiveView:
                 return Group(body, Text(""), self._thinking_footer())
             return Group(body)
 
-        return _render_with_sticky_footer(
-            body,
-            self._compose_footer(has_body_content=bool(blocks)),
-            width=max(console.width - 1, 1),
-            height=max(console.height, 1),
-            render_console=console,
-        )
+        return Group(body, self._compose_footer(has_body_content=bool(blocks)))
 
     def compose_final(self) -> RenderableType:
         """Live 退出前调用，用最终内容替换 spinner"""
@@ -2211,6 +2195,7 @@ class LiveView:
         if not self._interactive_keyboard and self._show_thinking_footer:
             blocks.append(Text(""))
             blocks.append(self._thinking_footer())
+
         return Group(*blocks)
 
     def _thinking_footer(self) -> RenderableType:
@@ -2312,6 +2297,7 @@ class LiveView:
                     panel.supports_selected_input()
                     and isinstance(event, str)
                     and not event.startswith("Ctrl")
+                    and event.isprintable()
             ):
                 panel.append_selected_input_text(event)
                 self._need_recompose = True
@@ -2356,6 +2342,13 @@ class LiveView:
                     if await self._maybe_switch_from_deleted_teammate(previous_team):
                         self._need_recompose = True
                         continue
+                    # team 刚上线时立即刷新 task summary（消除注册时序延迟）
+                    if (
+                            self._team_panel_snapshot.available
+                            and not previous_team.available
+                            and self._task_summary_snapshot.total_count <= 0
+                    ):
+                        await self._refresh_task_summary()
                     if (
                             self._team_panel_snapshot != previous_team
                             or self._team_panel_selected_name != previous_selected
@@ -2363,8 +2356,10 @@ class LiveView:
                     ):
                         self._need_recompose = True
             should_refresh = self._need_recompose
-            # Interactive mode keeps animated spinner smooth.
-            if self._interactive_keyboard and self._has_active_content_animation():
+            # Interactive mode keeps animated spinner smooth (content blocks + processing banner).
+            if self._interactive_keyboard and (
+                    self._has_active_content_animation() or get_processing_snapshot().active
+            ):
                 should_refresh = True
             if not self._interactive_keyboard and (
                     self._idle_status is not None
@@ -2461,7 +2456,7 @@ class LiveView:
                     transient=True,
                     # "visible" may accumulate old frames under frequent refreshes.
                     # Keep live region stable and avoid duplicated stacked renders.
-                    vertical_overflow="crop",
+                    vertical_overflow="visible",
             ) as live:
                 await self._load_initial_view_state()
                 if self._need_recompose:
