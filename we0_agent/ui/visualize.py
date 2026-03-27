@@ -5,6 +5,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Coroutine, cast
@@ -82,6 +83,30 @@ from we0_agent.ui.tool_result_preview import ToolResultPreviewFormatter
 from we0_agent.ui.transcript import render_teammate_messages
 
 _REASONING_LABEL = "Reasoning…"
+
+
+@dataclass(frozen=True, slots=True)
+class _ContentBlockSnapshot:
+    raw_text: str
+    done: bool
+    is_think: bool
+    is_summary: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ToolBlockSnapshot:
+    finished: bool
+    result: str | None
+    is_error: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _FinalOutputBaseline:
+    content: dict[str, _ContentBlockSnapshot]
+    tools: dict[str, _ToolBlockSnapshot]
+    queued: set[str]
+    system: set[str]
+    team_notices: set[str]
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +270,14 @@ class _ContentBlock:
 
         return content
 
+    def snapshot(self) -> _ContentBlockSnapshot:
+        return _ContentBlockSnapshot(
+            raw_text=self.raw_text,
+            done=self.done,
+            is_think=self.is_think,
+            is_summary=self.is_summary,
+        )
+
 
 # ---------------------------------------------------------------------------
 # _ToolCallBlock — 工具调用
@@ -313,6 +346,13 @@ class _ToolCallBlock:
         if preview.overflow_count > 0:
             rendered.append(Text(f"  ⎿ … +{preview.overflow_count} more lines", style="grey50"))
         return Group(*rendered)
+
+    def snapshot(self) -> _ToolBlockSnapshot:
+        return _ToolBlockSnapshot(
+            finished=self.finished,
+            result=self._result,
+            is_error=self._is_error,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -649,6 +689,7 @@ class LiveView:
             file_root: Path | None = None,
             initial_team_notices: list[tuple[str, str]] | None = None,
             auto_exit_on_idle: bool = False,
+            delta_final_output: bool = False,
     ) -> None:
         self._session_id = session_id
         self._cancel_event = cancel_event
@@ -722,6 +763,8 @@ class LiveView:
         self._last_tool_preview_refresh_at = 0.0
         self._last_task_summary_refresh_at = 0.0
         self._last_team_panel_refresh_at = 0.0
+        self._delta_final_output = delta_final_output
+        self._final_output_baseline: _FinalOutputBaseline | None = None
 
         for notice_id, text in initial_team_notices or []:
             self._append_team_notice_message(text, notice_id=notice_id)
@@ -1527,6 +1570,46 @@ class LiveView:
 
         return result
 
+    def _capture_final_output_baseline(self) -> None:
+        if not self._delta_final_output:
+            self._final_output_baseline = None
+            return
+        self._final_output_baseline = _FinalOutputBaseline(
+            content={key: block.snapshot() for key, block in self._content_blocks.items()},
+            tools={key: block.snapshot() for key, block in self._tool_blocks.items()},
+            queued=set(self._queued_blocks),
+            system=set(self._system_blocks),
+            team_notices=set(self._team_notice_blocks),
+        )
+
+    def _should_include_content_in_final(self, key: str, block: _ContentBlock) -> bool:
+        baseline = self._final_output_baseline
+        if baseline is None:
+            return True
+        previous = baseline.content.get(key)
+        if previous is None:
+            return True
+        return previous != block.snapshot()
+
+    def _should_include_tool_in_final(self, key: str, block: _ToolCallBlock) -> bool:
+        baseline = self._final_output_baseline
+        if baseline is None:
+            return True
+        previous = baseline.tools.get(key)
+        if previous is None:
+            return True
+        return previous != block.snapshot()
+
+    def _should_include_simple_block_in_final(self, key: str, *, kind: str) -> bool:
+        baseline = self._final_output_baseline
+        if baseline is None:
+            return True
+        if kind == "queued":
+            return key not in baseline.queued
+        if kind == "system":
+            return key not in baseline.system
+        return key not in baseline.team_notices
+
     def _iter_final_blocks(self) -> list[RenderableType]:
         """compose_final 用：渲染内容块 + 静态工具调用结果（非流式）。"""
         result: list[RenderableType] = []
@@ -1553,6 +1636,9 @@ class LiveView:
                 block = self._content_blocks[key]
                 if block.is_think and not self._thinking_enabled:
                     continue
+                if not self._should_include_content_in_final(key, block):
+                    seen_content.add(key)
+                    continue
                 seen_content.add(key)
                 final = self._content_blocks[key].compose_final()
                 if isinstance(final, Text) and not str(final):
@@ -1561,31 +1647,47 @@ class LiveView:
             elif kind == "tool" and key in self._tool_blocks and key not in seen_tools:
                 seen_tools.add(key)
                 block = self._tool_blocks[key]
-                if block.finished:
+                if block.finished and self._should_include_tool_in_final(key, block):
                     _append_block(block.compose(), kind="tool")
             elif kind == "queued" and key in self._queued_blocks and key not in seen_queued:
+                if not self._should_include_simple_block_in_final(key, kind="queued"):
+                    seen_queued.add(key)
+                    continue
                 seen_queued.add(key)
                 _append_block(self._compose_queued_message(self._queued_blocks[key]), kind="queued")
             elif kind == "system" and key in self._system_blocks and key not in seen_system:
+                if not self._should_include_simple_block_in_final(key, kind="system"):
+                    seen_system.add(key)
+                    continue
                 seen_system.add(key)
                 _append_block(self._compose_system_message(self._system_blocks[key]), kind="system")
             elif kind == "team_notice" and key in self._team_notice_blocks and key not in seen_team_notices:
+                if not self._should_include_simple_block_in_final(key, kind="team_notice"):
+                    seen_team_notices.add(key)
+                    continue
                 seen_team_notices.add(key)
                 _append_block(render_teammate_messages(self._team_notice_blocks[key]), kind="team_notice")
 
         for call_id, block in self._tool_blocks.items():
-            if call_id not in seen_tools and block.finished:
+            if (
+                    call_id not in seen_tools
+                    and block.finished
+                    and self._should_include_tool_in_final(call_id, block)
+            ):
                 _append_block(block.compose(), kind="tool")
 
         for queue_id, text in self._queued_blocks.items():
-            if queue_id not in seen_queued:
+            if queue_id not in seen_queued and self._should_include_simple_block_in_final(queue_id, kind="queued"):
                 _append_block(self._compose_queued_message(text), kind="queued")
 
         for system_id, text in self._system_blocks.items():
-            if system_id not in seen_system:
+            if system_id not in seen_system and self._should_include_simple_block_in_final(system_id, kind="system"):
                 _append_block(self._compose_system_message(text), kind="system")
         for notice_id, text in self._team_notice_blocks.items():
-            if notice_id not in seen_team_notices:
+            if (
+                    notice_id not in seen_team_notices
+                    and self._should_include_simple_block_in_final(notice_id, kind="team_notice")
+            ):
                 _append_block(render_teammate_messages(text), kind="team_notice")
 
         return result
@@ -1999,6 +2101,7 @@ class LiveView:
         self._question_input_buffer = ""
         self._pending_idle_exit = False
         self._idle_started_at = time.monotonic()
+        self._final_output_baseline = None
         self._sync_context_tokens()
         self._sync_processing_pause_state()
 
@@ -2027,6 +2130,7 @@ class LiveView:
             self._replay_finished_history = previous_replay_finished
         await self._refresh_task_summary()
         await self._refresh_team_panel()
+        self._capture_final_output_baseline()
         self._need_recompose = True
         return True
 
@@ -2437,6 +2541,7 @@ class LiveView:
         await self._hydrate_history()
         await self._refresh_task_summary()
         await self._refresh_team_panel()
+        self._capture_final_output_baseline()
 
     async def run(self) -> None:
         self.subscribe()
@@ -2455,9 +2560,11 @@ class LiveView:
                     console=console,
                     refresh_per_second=refresh_rate,
                     transient=True,
-                    # "visible" may accumulate old frames under frequent refreshes.
-                    # Keep live region stable and avoid duplicated stacked renders.
-                    vertical_overflow="visible",
+                    # "visible" leaks old frames once the renderable grows past the
+                    # terminal viewport, which shows up as duplicated tool/result
+                    # blocks after the run finishes. Crop during live updates and
+                    # rely on the explicit final print below for the full transcript.
+                    vertical_overflow="crop",
             ) as live:
                 await self._load_initial_view_state()
                 if self._need_recompose:

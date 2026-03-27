@@ -13,7 +13,6 @@ from we0_agent.common.domain.entities.tasks import (
 )
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.session.task import TaskSession
-from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
 
@@ -215,8 +214,7 @@ def format_task_list_output(tasks: List[TaskV2]) -> str:
 
 
 def resolve_task_list_id(ctx: ToolContext) -> str:
-    team_name = teammate_manager.team_name_for_session(ctx.tool_session_id)
-    return team_name or ctx.tool_session_id
+    return TaskSession.list_id_for_session(ctx.tool_session_id)
 
 
 def _require_ctx(ctx: ToolContext | None) -> ToolContext:

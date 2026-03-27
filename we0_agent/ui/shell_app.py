@@ -634,6 +634,7 @@ class Shell:
             cancel_event=cancel_event,
             interactive_keyboard=interactive_keyboard,
             streaming_updates=streaming_updates,
+            delta_final_output=True,
             session_queue_user_message_cb=_queue_live_user_message if interactive_keyboard else None,
             session_command_handler=(
                 lambda target_session_id, text: self._handle_live_command(text, session_id=target_session_id)

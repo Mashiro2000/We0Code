@@ -35,6 +35,24 @@ class TaskStorageState:
         return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
 
     @classmethod
+    async def _resolve_list_dir(cls, list_id: str, *, create: bool) -> Path:
+        """Resolve the directory for a specific task list."""
+        team_list_dir = TeamConfigStore.team_tasks_dir(list_id)
+        if TeamConfigStore.team_config_path(list_id).exists() or team_list_dir.exists():
+            if create:
+                team_list_dir.mkdir(parents=True, exist_ok=True)
+            return team_list_dir
+
+        list_dir = PathResolver.scoped_path(
+            await cls.get_base_dir(),
+            list_id,
+            item_id="tasks",
+        )
+        if create:
+            list_dir.mkdir(parents=True, exist_ok=True)
+        return list_dir
+
+    @classmethod
     async def get_base_dir(cls) -> Path:
         """Get the task storage base directory (lazy initialization)"""
         resolved = PathResolver.resolve_contextual_base_dir(
@@ -49,18 +67,12 @@ class TaskStorageState:
     @classmethod
     async def get_list_dir(cls, list_id: str) -> Path:
         """Get the directory for a specific task list"""
-        team_list_dir = TeamConfigStore.team_tasks_dir(list_id)
-        if TeamConfigStore.team_config_path(list_id).exists() or team_list_dir.exists():
-            team_list_dir.mkdir(parents=True, exist_ok=True)
-            return team_list_dir
+        return await cls._resolve_list_dir(list_id, create=True)
 
-        list_dir = PathResolver.scoped_path(
-            await cls.get_base_dir(),
-            list_id,
-            item_id="tasks",
-        )
-        list_dir.mkdir(parents=True, exist_ok=True)
-        return list_dir
+    @classmethod
+    async def get_existing_list_dir(cls, list_id: str) -> Path:
+        """Resolve the directory for a specific task list without creating it."""
+        return await cls._resolve_list_dir(list_id, create=False)
 
     @classmethod
     async def get_task_file(cls, list_id: str, task_id: str) -> Path:
@@ -195,21 +207,6 @@ class TaskStorageState:
                 async with aiofiles.open(task_file, 'w', encoding='utf-8') as f:
                     await f.write(json.dumps(updated_task.model_dump(), indent=2, ensure_ascii=False))
 
-        # Auto-cleanup: if status changed to completed or deleted, check if all remaining tasks are done
-        # Note: deleted tasks are already physically removed, so we only check if remaining tasks are completed
-        if updates.get("status") in ["completed", "deleted"]:
-            list_dir = await cls.get_list_dir(list_id)
-            json_files = list(list_dir.glob("*.json"))
-
-            # Check threshold +1 because we're checking after writing the current task
-            if len(json_files) <= CLEANUP_THRESHOLD + 1:
-                all_tasks = await cls.get_all_tasks(list_id)
-                # Ensure list is not empty before checking
-                # Only check if remaining tasks are completed (deleted tasks are already gone)
-                if all_tasks and all(t.status == "completed" for t in all_tasks):
-                    await cls.delete_list(list_id)
-                    logger.info(f"All remaining tasks completed, cleaned up list: {list_id}")
-
         return updated_task
 
     @classmethod
@@ -337,7 +334,7 @@ class TaskStorageState:
             list_id: List identifier
         """
 
-        list_dir = await cls.get_list_dir(list_id)
+        list_dir = await cls.get_existing_list_dir(list_id)
 
         if list_dir.exists():
             try:
@@ -351,3 +348,26 @@ class TaskStorageState:
             except Exception as e:
                 logger.error(f"Failed to delete task list directory {list_dir}: {e}")
                 raise e
+
+    @classmethod
+    async def cleanup_if_all_tasks_completed(cls, list_id: str) -> bool:
+        """Delete a small task list once every remaining task is completed."""
+        list_dir = await cls.get_existing_list_dir(list_id)
+        if not list_dir.exists():
+            return False
+
+        json_files = list(list_dir.glob("*.json"))
+        if not json_files:
+            return False
+
+        # Preserve the existing small-list-only auto-cleanup behavior.
+        if len(json_files) > CLEANUP_THRESHOLD + 1:
+            return False
+
+        all_tasks = await cls.get_all_tasks(list_id)
+        if not all_tasks or any(task.status != "completed" for task in all_tasks):
+            return False
+
+        await cls.delete_list(list_id)
+        logger.info(f"All remaining tasks completed, cleaned up list: {list_id}")
+        return True

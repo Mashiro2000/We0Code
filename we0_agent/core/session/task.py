@@ -11,10 +11,26 @@ from we0_agent.common.domain.entities.tasks import (
     TaskUpdateOutput
 )
 from we0_agent.core.storage.task_storage import TaskStorageState
+from we0_agent.core.team.teammate_manager import teammate_manager
 
 
 class TaskSession:
     """Task session layer for business logic"""
+
+    @staticmethod
+    def list_id_for_session(session_id: str) -> str:
+        """Resolve the task list ID shared by the current session."""
+        return teammate_manager.team_name_for_session(session_id) or session_id
+
+    @staticmethod
+    def cleanup_list_id_for_idle_session(session_id: str) -> Optional[str]:
+        """Resolve which task list may be auto-cleaned when a session becomes idle."""
+        team_info = teammate_manager.get_by_session(session_id)
+        if team_info is None:
+            return session_id
+        if team_info.is_lead:
+            return team_info.team_name
+        return None
 
     @staticmethod
     async def create(input_data: TaskCreateInput) -> TaskCreateOutput:
@@ -207,3 +223,15 @@ class TaskSession:
         except Exception as e:
             logger.error(f"{type(e).__name__}: {e}")
             return []
+
+    @staticmethod
+    async def cleanup_completed_list_for_idle_session(session_id: str) -> bool:
+        """Delete a fully completed task list after the owning session goes idle."""
+        list_id = TaskSession.cleanup_list_id_for_idle_session(session_id)
+        if list_id is None:
+            return False
+        try:
+            return await TaskStorageState.cleanup_if_all_tasks_completed(list_id)
+        except Exception as e:
+            logger.error(f"{type(e).__name__}: {e}")
+            return False

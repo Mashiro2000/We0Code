@@ -71,6 +71,7 @@ from we0_agent.core.session.prompt_suggestion import (
 from we0_agent.core.session.revert import SessionRevert
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle
+from we0_agent.core.session.task import TaskSession
 from we0_agent.core.session.tool_activation import ToolActivationManager
 from we0_agent.core.session.tool_resolver import ToolResolver
 from we0_agent.core.snapshot.snapshot import Snapshot
@@ -466,6 +467,7 @@ class SessionPrompt:
         entry.abort.set()
         s.tool_activation.clear(session_id)
         SessionStatus.set(session_id, StatusIdle())
+        asyncio.ensure_future(TaskSession.cleanup_completed_list_for_idle_session(session_id))
         # session 变 idle 后，排干 pending 通知（处理 busy→idle 竞态）
         if notification_manager.has_pending(session_id):
             asyncio.ensure_future(

@@ -119,7 +119,7 @@ def _is_openai_retryable(e: APICallError) -> bool:
 def _error_message(provider_id: str, e: APICallError) -> str:
     """生成错误消息"""
     if "github-copilot" in provider_id and e.status_code == 403:
-        return "Please reauthenticate with the copilot provider to ensure your credentials work properly with OpenCode."
+        return "Please reauthenticate with the copilot provider to ensure your credentials work properly with We0."
     return e.message
 
 
