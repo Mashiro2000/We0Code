@@ -781,7 +781,7 @@ class IMService:
             if current is not pending:
                 return
             self._pending.pop(conversation_key, None)
-            self._pending_timeouts.pop(conversation_key, None)
+            self._pending_timeouts.pop(conversation_key)
 
             if isinstance(pending, IMPendingQuestion):
                 await self._runtime.reject_question(pending.request_id, pending.project_dir)

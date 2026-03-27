@@ -1299,17 +1299,6 @@ async def main(session_id: str | None = None) -> None:
 
     async def _run() -> None:
         await storage_db.init()
-        get_permission_state()["approved"].extend(
-            PermissionNext.from_config({
-                Constants.PermissionNames.ALL: "allow",
-                Constants.PermissionNames.READ: "ask",
-                Constants.PermissionNames.BASH: "ask",
-                Constants.PermissionNames.GLOB: "ask",
-                Constants.PermissionNames.GREP: "ask",
-                Constants.PermissionNames.WRITE: "ask",
-                Constants.PermissionNames.EDIT: "ask",
-            })
-        )
         await instance_bootstrap_foreground()
         runtime_init_task = asyncio.create_task(instance_bootstrap_background())
         shell.attach_runtime_initialization(runtime_init_task)

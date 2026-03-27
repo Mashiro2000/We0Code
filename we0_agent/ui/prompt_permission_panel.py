@@ -7,14 +7,15 @@ from prompt_toolkit.formatted_text import FormattedText
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import PermissionRequest, Reply
 from we0_agent.ui.layout import InputFrameRenderer
-from we0_agent.ui.question_ui import blinking_terminal_cursor_text
+
+_Fragment = tuple[str, str]
 
 
 class PromptPermissionPanel:
     OPTIONS: tuple[tuple[str, Reply], ...] = (
-        ("Yes", "once"),
-        ("Yes for session", "always"),
-        ("No", "reject"),
+        ("Allow once", "once"),
+        ("Always allow in this project", "always"),
+        ("Reject", "reject"),
     )
     _CURSOR = "█"
 
@@ -68,51 +69,48 @@ class PromptPermissionPanel:
     def append_selected_input_text(self, text: str) -> None:
         if not self.supports_selected_input():
             return
-        if not self.is_editing_selected_input():
-            self.begin_selected_input_edit()
-        self._inputs[self.selected] = self._inputs.get(self.selected, "") + text
+        clean = "".join(ch for ch in text if ch.isprintable())
+        if not clean:
+            return
+        self._inputs[self.selected] = self._inputs.get(self.selected, "") + clean
 
     def pop_selected_input_char(self) -> None:
         if not self.supports_selected_input():
             return
-        if not self.is_editing_selected_input():
-            self.begin_selected_input_edit()
         current = self._inputs.get(self.selected, "")
         self._inputs[self.selected] = current[:-1]
 
     def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
-        lines: list[tuple[str, str]] = []
+        lines: list[list[_Fragment]] = []
         requester_line = self._requester_line()
         if requester_line:
-            lines.append(("bold fg:#c084fc", requester_line))
-            lines.append(("", ""))
+            lines.append([("bold fg:#c084fc", requester_line)])
+            lines.append([])
 
         if self.request.message:
-            lines.append(("bold fg:#38bdf8", self.request.message))
-            lines.append(("", ""))
+            lines.append([("bold fg:#38bdf8", self.request.message)])
+            lines.append([])
 
         detail_lines = self._detail_lines()
         for style, line in detail_lines:
-            lines.append((style, line))
+            lines.append([(style, line)])
         if detail_lines:
-            lines.append(("", ""))
+            lines.append([])
 
-        lines.append(("fg:#e5e7eb", self._question_line()))
-        lines.append(("", ""))
+        lines.append([("fg:#e5e7eb", self._question_line())])
+        lines.append([])
 
         for index, label in enumerate(self._option_labels()):
             focused = index == self.selected
             pointer = "❯" if focused else " "
             style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
-            option_line = f"  {pointer} {label}"
+            option_line: list[_Fragment] = [(style, f"  {pointer} {label}")]
             if index in self._inputs:
-                rendered_inline = self._render_inline_input(index, focused=focused)
-                if rendered_inline:
-                    option_line = f"{option_line} {rendered_inline}"
-            lines.append((style, option_line))
+                option_line.extend(self._render_inline_input(index, focused=focused, style=style))
+            lines.append(option_line)
 
-        lines.append(("", ""))
-        lines.append(("fg:#6b7280", "  ↑/↓ navigate · Enter confirm · Esc reject"))
+        lines.append([])
+        lines.append([("fg:#6b7280", f"  {self._hint_text()}")])
 
         return self._compose_panel(width=width, input_frame=input_frame, lines=lines)
 
@@ -126,30 +124,38 @@ class PromptPermissionPanel:
                 return Path(first).name
         return "this target"
 
-    def _scope_label(self) -> str:
+    def _first_pattern(self) -> str:
+        for pattern in self.request.patterns:
+            value = pattern.strip()
+            if value and value != "*":
+                return value
+        return ""
+
+    def _scope_path(self) -> str | None:
         filepath = self.request.metadata.get("filepath")
         if isinstance(filepath, str) and filepath.strip():
-            parent = Path(filepath).parent.name
-            if parent:
-                return f"{parent}/"
+            return Path(filepath.strip()).parent.as_posix()
 
-        if self.request.patterns:
-            first = self.request.patterns[0].strip().lstrip("./")
-            if first and first != "*" and "/" in first:
-                return f"{first.split('/', 1)[0]}/"
-        return "this workspace"
+        pattern = self._first_pattern()
+        if not pattern:
+            return None
 
-    def _permission_noun(self) -> str:
-        noun_map = {
-            Constants.PermissionNames.EDIT: "edits",
-            Constants.PermissionNames.WRITE: "edits",
-            Constants.PermissionNames.READ: "reads",
-            Constants.PermissionNames.BASH: "commands",
-            Constants.PermissionNames.GLOB: "glob lookups",
-            Constants.PermissionNames.GREP: "grep searches",
-            Constants.PermissionNames.LSP: "lsp requests",
-        }
-        return noun_map.get(self.request.permission, f"{self.request.permission} requests")
+        normalized = pattern.rstrip("/")
+        for suffix in ("/**", "/*"):
+            if normalized.endswith(suffix):
+                normalized = normalized[:-len(suffix)]
+                return normalized or None
+
+        if normalized.endswith("*") and "/" in normalized:
+            scope = normalized.rsplit("/", 1)[0]
+            return scope or None
+
+        path_obj = Path(normalized)
+        if path_obj.suffix:
+            return path_obj.parent.as_posix()
+        if "/" in normalized:
+            return normalized
+        return None
 
     def _question_line(self) -> str:
         permission = self.request.permission
@@ -159,16 +165,26 @@ class PromptPermissionPanel:
             return f"Do you want to allow reading {self._target_label()}?"
         if permission == Constants.PermissionNames.BASH:
             return "Do you want to run this command?"
+        if permission == Constants.PermissionNames.EXTERNAL_DIRECTORY:
+            scope = self._scope_path()
+            if scope:
+                return f"Do you want to access {scope}?"
+            return "Do you want to access this external directory?"
+        if permission == Constants.PermissionNames.AGENT:
+            agent_name = str(self.request.metadata.get("name") or "").strip()
+            team_name = str(self.request.metadata.get("team_name") or "").strip()
+            if agent_name and team_name:
+                return f'Do you want to start agent "{agent_name}" in team "{team_name}"?'
+            if agent_name:
+                return f'Do you want to start agent "{agent_name}"?'
         question_map = {
             Constants.PermissionNames.GLOB: "Do you want to run this glob lookup?",
             Constants.PermissionNames.GREP: "Do you want to run this grep search?",
             Constants.PermissionNames.LSP: "Do you want to send this LSP request?",
-            Constants.PermissionNames.AGENT: "Do you want to start this agent?",
             Constants.PermissionNames.TEAM: "Do you want to update this team resource?",
             Constants.PermissionNames.SEND_MESSAGE: "Do you want to send this teammate message?",
             Constants.PermissionNames.TASK_STOP: "Do you want to stop this task?",
             Constants.PermissionNames.WORKTREE: "Do you want to modify worktree state?",
-            Constants.PermissionNames.EXTERNAL_DIRECTORY: "Do you want to access this external directory?",
             Constants.PermissionNames.WEB_SEARCH: "Do you want to run this web search?",
             Constants.PermissionNames.WEB_FETCH: "Do you want to fetch this URL?",
         }
@@ -187,22 +203,22 @@ class PromptPermissionPanel:
         return f'Teammate "{requesting_agent_name.strip()}" is requesting permission.'
 
     def _option_labels(self) -> list[str]:
-        scope = self._scope_label()
-        noun = self._permission_noun()
-        allow_all = f"Yes, allow all {noun} in {scope} during this session"
-        return [
-            self.OPTIONS[0][0],
-            allow_all,
-            self.OPTIONS[2][0],
-        ]
+        return [label for label, _ in self.OPTIONS]
 
-    def _render_inline_input(self, idx: int, *, focused: bool) -> str:
+    def _render_inline_input(self, idx: int, *, focused: bool, style: str) -> list[_Fragment]:
         typed = self._inputs.get(idx, "")
-        if focused and idx in self._inputs:
-            return blinking_terminal_cursor_text(typed)
+        if focused and self._editing_input_idx == idx:
+            return [(style, ", "), (style, typed), ("[SetCursorPosition]", "")]
         if typed:
-            return typed
-        return ""
+            return [(style, f", {typed}")]
+        return []
+
+    def _hint_text(self) -> str:
+        if self.is_editing_selected_input():
+            return "Type note · Enter finish editing · Esc back"
+        if self.supports_selected_input():
+            return "↑/↓ navigate · Tab edit note · Enter confirm · Esc reject"
+        return "↑/↓ navigate · Enter confirm · Esc reject"
 
     def _detail_lines(self) -> list[tuple[str, str]]:
         lines: list[tuple[str, str]] = []
@@ -212,6 +228,21 @@ class PromptPermissionPanel:
             command = self._command_preview()
             if command:
                 lines.append(("fg:#d1d5db", f"  Command: {command}"))
+            return lines
+
+        if self.request.permission == Constants.PermissionNames.EXTERNAL_DIRECTORY:
+            scope = self._scope_path()
+            if scope:
+                lines.append(("fg:#d1d5db", f"  Scope: {scope}"))
+            return lines
+
+        if self.request.permission == Constants.PermissionNames.AGENT:
+            agent_name = str(self.request.metadata.get("name") or "").strip()
+            team_name = str(self.request.metadata.get("team_name") or "").strip()
+            if agent_name:
+                lines.append(("fg:#d1d5db", f"  Agent: {agent_name}"))
+            if team_name:
+                lines.append(("fg:#d1d5db", f"  Team: {team_name}"))
             return lines
 
         filepath = self.request.metadata.get("filepath")
@@ -243,23 +274,38 @@ class PromptPermissionPanel:
             *,
             width: int,
             input_frame: InputFrameRenderer,
-            lines: list[tuple[str, str]],
+            lines: list[list[_Fragment]],
     ) -> FormattedText:
-        parts: list[tuple[str, str]] = []
+        parts: list[_Fragment] = []
         parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
         if lines:
             parts.append(("", "\n"))
-            for index, (style, line) in enumerate(lines):
-                parts.append((style, PromptPermissionPanel._truncate(line, width)))
+            for index, line in enumerate(lines):
+                parts.extend(PromptPermissionPanel._truncate_fragments(line, width))
                 if index != len(lines) - 1:
                     parts.append(("", "\n"))
         return FormattedText(parts)
 
     @staticmethod
-    def _truncate(text: str, width: int) -> str:
+    def _truncate_fragments(fragments: list[_Fragment], width: int) -> list[_Fragment]:
+        if not fragments:
+            return [("", "")]
         available = max(width, 1)
-        if len(text) <= available:
-            return text
-        if available <= 1:
-            return text[:available]
-        return text[: available - 1] + "…"
+        remaining = available
+        rendered: list[_Fragment] = []
+        for style, text in fragments:
+            if not text and "[SetCursorPosition]" in style:
+                rendered.append((style, text))
+                continue
+            if remaining <= 0:
+                break
+            if len(text) <= remaining:
+                rendered.append((style, text))
+                remaining -= len(text)
+                continue
+            if remaining == 1:
+                rendered.append((style, "…"))
+            else:
+                rendered.append((style, text[: remaining - 1] + "…"))
+            remaining = 0
+        return rendered

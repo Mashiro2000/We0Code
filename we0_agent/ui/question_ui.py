@@ -117,6 +117,7 @@ class SelectionUI(ABC):
         self._done: bool = False
         self._future: asyncio.Future[None] | None = None
         self._review_error: Optional[str] = None
+        self._editing_type_focus: tuple[int, int] | None = None
 
         # Review 页（最后一页）
         self._review_state = QuestionState(
@@ -176,6 +177,27 @@ class SelectionUI(ABC):
     def _is_next_option(opt: Option) -> bool:
         return isinstance(opt, NextOption)
 
+    def begin_focused_type_text_edit(self) -> bool:
+        if self._done or self._page >= len(self._states):
+            return False
+        state = self._states[self._page]
+        idx = state.focused
+        if not self._is_type_something_option(state.options[idx]):
+            self._editing_type_focus = None
+            return False
+        self._editing_type_focus = (self._page, idx)
+        return True
+
+    def end_focused_type_text_edit(self) -> None:
+        self._editing_type_focus = None
+
+    def is_editing_type_option(self) -> bool:
+        if self._done or self._page >= len(self._states):
+            return False
+        state = self._states[self._page]
+        idx = state.focused
+        return self._editing_type_focus == (self._page, idx) and self._is_type_something_option(state.options[idx])
+
     def _append_type_char(self, state: QuestionState, ch: str) -> None:
         idx = state.focused
         if not self._is_type_something_option(state.options[idx]):
@@ -212,11 +234,7 @@ class SelectionUI(ABC):
         idx = state.focused
         if not self._is_type_something_option(state.options[idx]):
             return False
-        if key == KeyEvent.CTRL_E:
-            return True
-        if key == KeyEvent.ENTER:
-            return not bool((state.custom_answer or "").strip())
-        return False
+        return key == KeyEvent.CTRL_E
 
     def update_focused_type_text(self, value: str) -> None:
         if self._page >= len(self._states):
@@ -246,6 +264,7 @@ class SelectionUI(ABC):
         idx = state.focused
         if not self._is_type_something_option(state.options[idx]):
             return
+        self.end_focused_type_text_edit()
         answer = (state.custom_answer or "").strip()
         if not answer:
             return
@@ -258,10 +277,12 @@ class SelectionUI(ABC):
 
     def apply_focused_type_text(self, value: str) -> None:
         self.update_focused_type_text(value)
+        self.end_focused_type_text_edit()
         self.commit_focused_type_text()
 
     def _go_next_page(self) -> None:
         if self._page < len(self._states):
+            self.end_focused_type_text_edit()
             self._page += 1
 
     def _first_unanswered_index(self) -> Optional[int]:
@@ -286,15 +307,10 @@ class SelectionUI(ABC):
         if not is_review and self._review_error:
             self._review_error = None
 
-        if (
-                not is_review
-                and self._is_type_something_option(focused_opt)
-                and isinstance(key, str)
-        ):
-            self._append_type_char(state, key)
-            return True
-
-        if not is_review and self._is_type_something_option(focused_opt):
+        if not is_review and self._is_type_something_option(focused_opt) and self.is_editing_type_option():
+            if isinstance(key, str):
+                self._append_type_char(state, key)
+                return True
             if key == KeyEvent.BACKSPACE:
                 self._pop_type_char(state)
                 return True
@@ -317,6 +333,10 @@ class SelectionUI(ABC):
                 }
                 self._append_type_char(state, num_chars[key])
                 return True
+            if key in (KeyEvent.ENTER, KeyEvent.ESCAPE, KeyEvent.TAB):
+                self.end_focused_type_text_edit()
+                return True
+            return True
 
         if key == KeyEvent.ESCAPE:
             self._done = True
@@ -326,18 +346,29 @@ class SelectionUI(ABC):
         elif key == KeyEvent.LEFT:
             # 切换到上一个 tab（问题页），不能往前超出第 0 页
             if self._page > 0:
+                self.end_focused_type_text_edit()
                 self._page -= 1
 
         elif key == KeyEvent.RIGHT:
             # 切换到下一个 tab（允许未作答时也继续浏览）
             if self._page < len(self._states):
+                self.end_focused_type_text_edit()
                 self._page += 1
 
         elif key == KeyEvent.UP:
+            self.end_focused_type_text_edit()
             state.focused = max(0, state.focused - 1)
 
-        elif key in (KeyEvent.DOWN, KeyEvent.TAB):
+        elif key == KeyEvent.DOWN:
+            self.end_focused_type_text_edit()
             state.focused = min(len(state.options) - 1, state.focused + 1)
+
+        elif key == KeyEvent.TAB:
+            if not is_review and self._is_type_something_option(focused_opt):
+                self.begin_focused_type_text_edit()
+            else:
+                self.end_focused_type_text_edit()
+                state.focused = min(len(state.options) - 1, state.focused + 1)
 
         elif key == KeyEvent.SPACE:
             if isinstance(focused_opt, TextOption):
@@ -368,7 +399,8 @@ class SelectionUI(ABC):
                 asyncio.ensure_future(self._do_cancel())
                 return False
             elif isinstance(opt, TypeSomethingOption):
-                self.commit_focused_type_text()
+                if (state.custom_answer or "").strip():
+                    self.commit_focused_type_text()
                 return True
             elif isinstance(opt, NextOption):
                 self._go_next_page()
@@ -487,10 +519,12 @@ class SelectionUI(ABC):
         lines.append(Text(""))
 
         # 帮助提示
-        if state.multi_select:
-            hint = "Enter to toggle · Type on 'Type something' · Next goes to next page · ←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+        if not is_review and self.is_editing_type_option():
+            hint = "Type answer · Enter finish editing · Esc back · Ctrl-E full editor"
+        elif state.multi_select:
+            hint = "Enter to toggle · Tab edit 'Type something' · Next goes to next page · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
         else:
-            hint = "Enter to select · Type on 'Type something' · ←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+            hint = "Enter to select · Tab edit 'Type something' · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
         lines.append(Text(hint, style="dim"))
 
         return Panel(
@@ -568,13 +602,15 @@ class SelectionUI(ABC):
             t = Text()
             display_label = opt.label
             label_style = "grey50"
-            if focused:
+            editing = focused and self.is_editing_type_option()
+            if editing:
                 if display_label == TYPE_SOMETHING_PLACEHOLDER:
                     display_label = blinking_terminal_cursor_text()
-                    label_style = "grey50"
                 else:
                     display_label = blinking_terminal_cursor_text(display_label)
-                    label_style = "bold white"
+                label_style = "bold white"
+            elif focused:
+                label_style = "bold white" if display_label != TYPE_SOMETHING_PLACEHOLDER else "grey50"
             elif display_label != TYPE_SOMETHING_PLACEHOLDER:
                 label_style = "bold white" if selected else ""
             if multi_select:

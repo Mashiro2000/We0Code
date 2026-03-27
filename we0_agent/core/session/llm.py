@@ -2,11 +2,14 @@ import asyncio
 import copy
 import json
 from collections.abc import AsyncIterator
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
 
 import litellm
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
+
+litellm.drop_params = True
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +114,58 @@ def resolve_llm_params(model_card: ModelCard) -> LLMParams:
         api_key = provider_card.api_key or None
         base_url = provider_card.base_url or None
 
-    litellm_model = f"{provider_family}/{model_card.id}"
+    litellm_model = _build_litellm_model(
+        provider_family=provider_family,
+        model_card=model_card,
+    )
+    logger.debug(f"litellm model: {litellm_model}")
     return LLMParams(
         model=litellm_model,
         api_key=api_key or None,
         base_url=base_url or None,
         max_tokens=model_card.get_max_tokens(),
     )
+
+
+@lru_cache(maxsize=256)
+def _supports_responses_api(provider_family: str, model_id: str) -> bool:
+    normalized_provider = provider_family.strip().lower()
+    if not normalized_provider:
+        return False
+
+    try:
+        provider_enum = litellm.LlmProviders(normalized_provider)
+    except Exception:
+        return False
+
+    try:
+        responses_api_provider_config = litellm.ProviderConfigManager.get_provider_responses_api_config(
+            provider=provider_enum,
+            model=model_id,
+        )
+    except Exception:
+        return False
+
+    return responses_api_provider_config is not None
+
+
+def _build_litellm_model(provider_family: str, model_card: ModelCard) -> str:
+    model_id = _normalize_model_id_for_provider(provider_family, model_card.id)
+    if model_id.startswith("responses/"):
+        return f"{provider_family}/{model_id}"
+
+    if model_card.get_mode() == "responses" and _supports_responses_api(provider_family, model_id):
+        return f"{provider_family}/responses/{model_id}"
+
+    return f"{provider_family}/{model_id}"
+
+
+def _normalize_model_id_for_provider(provider_family: str, model_id: str) -> str:
+    normalized = model_id.strip().lstrip("/")
+    provider_prefix = f"{provider_family.strip().lower()}/"
+    if normalized.lower().startswith(provider_prefix):
+        normalized = normalized[len(provider_prefix):]
+    return normalized
 
 
 class LLMInput(BaseModel):
@@ -349,7 +397,10 @@ async def stream(stream_input: StreamInput):
         request_kwargs["tools"] = prepared.tools
     if prepared.tool_choice is not None and prepared.tools:
         request_kwargs["tool_choice"] = prepared.tool_choice
+    if prepared.top_k is not None:
+        request_kwargs["top_k"] = prepared.top_k
 
+    await _apply_chat_request_hooks(prepared, request_kwargs)
     response = await litellm.acompletion(**request_kwargs)
 
     # Race with abort: abort_task created once (permanently ready after Event set),
@@ -415,11 +466,17 @@ def _extract_reasoning_signal(delta: Any) -> tuple[bool, str]:
 
 class PreparedLLMCall(BaseModel):
     model: str
+    session_id: str
+    messages: List[Dict[str, Any]]
+    runtime_model: RuntimeModelRef
+    runtime_provider: ProviderContext
+    runtime_message: RuntimeUserMessage
+    agent: Optional[str] = None
     api_key: Optional[str] = None
     base_url: Optional[str] = None
-    messages: List[Dict[str, Any]]
     temperature: Optional[float] = None
     top_p: Optional[float] = None
+    top_k: Optional[int] = None
     max_tokens: Optional[int] = None
     tools: Optional[List[Dict[str, Any]]] = None
     tool_choice: Optional[str] = None
@@ -430,6 +487,53 @@ class PreparedLLMCall(BaseModel):
     thinking: Optional[Dict[str, Any]] = None
     extra_headers: Dict[str, str] = Field(default_factory=dict)
     extra_body: Dict[str, Any] = Field(default_factory=dict)
+
+
+async def _apply_chat_request_hooks(
+        prepared: PreparedLLMCall,
+        request_kwargs: dict[str, Any],
+) -> None:
+    # Run transport-level hooks against the fully assembled outbound request,
+    # so plugins observe and mutate the closest-to-wire baseline.
+    chat_params = await PluginManager.trigger(
+        "chat.params",
+        ChatParamsHookInput(
+            sessionID=prepared.session_id,
+            agent=prepared.agent,
+            model=prepared.runtime_model,
+            provider=prepared.runtime_provider,
+            message=prepared.runtime_message,
+        ),
+        ChatParamsHookOutput(
+            temperature=cast(Optional[float], request_kwargs.get("temperature")),
+            topP=cast(Optional[float], request_kwargs.get("top_p")),
+            topK=cast(Optional[int], request_kwargs.get("top_k")),
+            options=copy.deepcopy(cast(dict[str, Any], request_kwargs.get("extra_body") or {})),
+        ),
+    )
+
+    chat_headers = await PluginManager.trigger(
+        "chat.headers",
+        ChatHeadersHookInput(
+            sessionID=prepared.session_id,
+            agent=prepared.agent,
+            model=prepared.runtime_model,
+            provider=prepared.runtime_provider,
+            message=prepared.runtime_message,
+        ),
+        ChatHeadersHookOutput(
+            headers=dict(cast(dict[str, str], request_kwargs.get("extra_headers") or {})),
+        ),
+    )
+
+    request_kwargs["temperature"] = chat_params.temperature
+    request_kwargs["top_p"] = chat_params.topP
+    request_kwargs["extra_headers"] = chat_headers.headers
+    request_kwargs["extra_body"] = copy.deepcopy(chat_params.options)
+    if chat_params.topK is None:
+        request_kwargs.pop("top_k", None)
+    else:
+        request_kwargs["top_k"] = chat_params.topK
 
 
 async def _prepare_call(
@@ -523,53 +627,33 @@ async def _prepare_call(
     if not model_card.supports("defer_loading"):
         all_messages = _downgrade_tool_reference_blocks(all_messages)
 
-    chat_params = await PluginManager.trigger(
-        "chat.params",
-        ChatParamsHookInput(
-            sessionID=session_id,
-            agent=agent,
-            model=runtime_model,
-            provider=runtime_provider,
-            message=runtime_message,
-        ),
-        ChatParamsHookOutput(
-            temperature=llm_input.temperature,
-            topP=llm_input.top_p,
-            topK=None,
-            options=copy.deepcopy(llm_input.extra_body or {}),
-        ),
-    )
-
-    chat_headers = await PluginManager.trigger(
-        "chat.headers",
-        ChatHeadersHookInput(
-            sessionID=session_id,
-            agent=agent,
-            model=runtime_model,
-            provider=runtime_provider,
-            message=runtime_message,
-        ),
-        ChatHeadersHookOutput(headers=dict(extra_headers)),
-    )
-
+    reasoning_effort = model_card.resolve_reasoning_effort(llm_input.reasoning_effort)
+    verbosity = model_card.resolve_verbosity(llm_input.verbosity)
+    thinking = copy.deepcopy(model_card.resolve_thinking(llm_input.thinking))
     tools = llm_input.tools if isinstance(llm_input, StreamInput) else None
     tool_choice = llm_input.tool_choice if isinstance(llm_input, StreamInput) else None
 
     return PreparedLLMCall(
         model=llm_params.model,
+        session_id=session_id,
+        messages=all_messages,
+        runtime_model=runtime_model,
+        runtime_provider=runtime_provider,
+        runtime_message=runtime_message,
+        agent=agent,
         api_key=llm_params.api_key,
         base_url=llm_params.base_url,
-        messages=all_messages,
-        temperature=chat_params.temperature,
-        top_p=chat_params.topP,
+        temperature=llm_input.temperature,
+        top_p=llm_input.top_p,
+        top_k=None,
         max_tokens=llm_input.max_tokens,
         tools=copy.deepcopy(tools),
         tool_choice=tool_choice,
-        reasoning_effort=model_card.resolve_reasoning_effort(llm_input.reasoning_effort),
-        verbosity=model_card.resolve_verbosity(llm_input.verbosity),
-        thinking=copy.deepcopy(model_card.resolve_thinking(llm_input.thinking)),
-        extra_headers=chat_headers.headers,
-        extra_body=copy.deepcopy(chat_params.options),
+        reasoning_effort=reasoning_effort,
+        verbosity=verbosity,
+        thinking=thinking,
+        extra_headers=dict(extra_headers),
+        extra_body=copy.deepcopy(llm_input.extra_body or {}),
     )
 
 
@@ -581,21 +665,26 @@ async def completion_full(completion_input: CompletionInput) -> CompletionOutput
     """Non-streaming completion with usage/metadata preserved."""
     prepared = await _prepare_call(completion_input)
 
-    response = await litellm.acompletion(
-        model=prepared.model,
-        api_key=prepared.api_key,
-        base_url=prepared.base_url,
-        messages=prepared.messages,
-        temperature=prepared.temperature,
-        top_p=prepared.top_p,
-        max_tokens=prepared.max_tokens,
-        reasoning_effort=prepared.reasoning_effort,
-        verbosity=prepared.verbosity,
-        thinking=cast(Any, prepared.thinking),
-        extra_headers=prepared.extra_headers,
-        extra_body=prepared.extra_body,
-        stream=False,
-    )
+    request_kwargs: dict[str, Any] = {
+        "model": prepared.model,
+        "api_key": prepared.api_key,
+        "base_url": prepared.base_url,
+        "messages": prepared.messages,
+        "temperature": prepared.temperature,
+        "top_p": prepared.top_p,
+        "max_tokens": prepared.max_tokens,
+        "reasoning_effort": prepared.reasoning_effort,
+        "verbosity": prepared.verbosity,
+        "thinking": cast(Any, prepared.thinking),
+        "extra_headers": prepared.extra_headers,
+        "extra_body": prepared.extra_body,
+        "stream": False,
+    }
+    if prepared.top_k is not None:
+        request_kwargs["top_k"] = prepared.top_k
+
+    await _apply_chat_request_hooks(prepared, request_kwargs)
+    response = await litellm.acompletion(**request_kwargs)
 
     response_obj = cast(Any, response)
     choice_message = response_obj.choices[0].message

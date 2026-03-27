@@ -13,7 +13,6 @@ from we0_agent.ui.question_ui import (
     TextOption,
     TypeSomethingOption,
     TYPE_SOMETHING_PLACEHOLDER,
-    blinking_terminal_cursor_text,
 )
 
 _Fragment = tuple[str, str]
@@ -34,6 +33,15 @@ class PromptQuestionPanel:
 
     def handle_key(self, key: KeyInput) -> bool:
         return self._ui.handle_key(key)
+
+    def begin_focused_type_text_edit(self) -> bool:
+        return self._ui.begin_focused_type_text_edit()
+
+    def end_focused_type_text_edit(self) -> None:
+        self._ui.end_focused_type_text_edit()
+
+    def is_editing_type_option(self) -> bool:
+        return self._ui.is_editing_type_option()
 
     def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
         parts: list[_Fragment] = []
@@ -74,7 +82,7 @@ class PromptQuestionPanel:
             lines.extend(preview_lines)
 
         lines.append([])
-        lines.append([("fg:#6b7280", self._hint_text(state.multi_select))])
+        lines.append([("fg:#6b7280", self._hint_text(state.multi_select, editing=self._ui.is_editing_type_option()))])
         return lines
 
     def _tab_bar_fragments(self, *, is_review: bool) -> list[_Fragment]:
@@ -119,22 +127,25 @@ class PromptQuestionPanel:
             if isinstance(option, TypeSomethingOption):
                 display_label = option.label
                 label_style = "fg:#9ca3af"
-                if focused:
-                    if display_label == TYPE_SOMETHING_PLACEHOLDER:
-                        display_label = blinking_terminal_cursor_text()
-                    else:
-                        display_label = blinking_terminal_cursor_text(display_label)
-                        label_style = "bold fg:#ffffff"
+                editing = focused and self._ui.is_editing_type_option()
+                if editing:
+                    label_style = "bold fg:#ffffff"
+                elif focused:
+                    label_style = "bold fg:#ffffff" if display_label != TYPE_SOMETHING_PLACEHOLDER else "fg:#9ca3af"
                 elif display_label != TYPE_SOMETHING_PLACEHOLDER:
                     label_style = "fg:#4ade80" if selected else "fg:#d1d5db"
 
                 line: list[_Fragment] = [("", f"  {cursor} {index + 1}. ")]
                 if state.multi_select:
                     line.append(("", "[✔] " if selected else "[ ] "))
-                    line.append((label_style, display_label))
+                    line.extend(self._type_option_fragments(display_label, label_style=label_style, editing=editing))
                 else:
                     suffix = " ✔" if selected and not focused else ""
-                    line.append((label_style, f"{display_label}{suffix}"))
+                    line.extend(self._type_option_fragments(
+                        f"{display_label}{suffix}",
+                        label_style=label_style,
+                        editing=editing,
+                    ))
                 lines.append(line)
                 continue
 
@@ -174,15 +185,17 @@ class PromptQuestionPanel:
         return lines
 
     @staticmethod
-    def _hint_text(multi_select: bool) -> str:
+    def _hint_text(multi_select: bool, *, editing: bool) -> str:
+        if editing:
+            return "Type answer · Enter finish editing · Esc back · Ctrl-E full editor"
         if multi_select:
             return (
-                "Enter to toggle · Type on 'Type something' · Next goes to next page · "
-                "←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+                "Enter to toggle · Tab edit 'Type something' · Next goes to next page · "
+                "←/→ switch tab · ↑/↓ navigate · Esc to cancel"
             )
         return (
-            "Enter to select · Type on 'Type something' · "
-            "←/→ switch tab · ↑/↓ Tab to navigate · Esc to cancel"
+            "Enter to select · Tab edit 'Type something' · "
+            "←/→ switch tab · ↑/↓ navigate · Esc to cancel"
         )
 
     @staticmethod
@@ -205,3 +218,10 @@ class PromptQuestionPanel:
                 rendered.append((style, text[: remaining - 1] + "…"))
             remaining = 0
         return rendered
+
+    @staticmethod
+    def _type_option_fragments(value: str, *, label_style: str, editing: bool) -> list[_Fragment]:
+        if not editing:
+            return [(label_style, value)]
+        display_value = "" if value == TYPE_SOMETHING_PLACEHOLDER else value
+        return [(label_style, display_value), ("[SetCursorPosition]", "")]

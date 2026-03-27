@@ -25,6 +25,7 @@ from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_
 from we0_agent.core.mcp.builtins.utils.replacers import replace
 from we0_agent.core.mcp.builtins.utils.shell_result import build_shell_result
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.arity import prefix as command_prefix
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
 from we0_agent.ui.tool_labels import first_command_line
@@ -135,7 +136,7 @@ async def _collect_bash_permission_requirements(
         *,
         command: str,
         cwd: str,
-) -> tuple[set[str], bool]:
+) -> tuple[set[str], list[str], bool]:
     tree = get_parser().parse(bytes(command, "utf8"))
     if not tree:
         raise ToolError("Failed to parse command")
@@ -145,6 +146,14 @@ async def _collect_bash_permission_requirements(
         external_patterns.add(_external_path_permission_pattern(cwd))
 
     requires_bash_permission = False
+    command_patterns: list[str] = []
+
+    def _append_command_pattern(pattern: str) -> None:
+        normalized = pattern.strip()
+        if not normalized:
+            return
+        if normalized not in command_patterns:
+            command_patterns.append(normalized)
 
     for node in get_descendants_of_type(tree.root_node, "command"):
         parsed_command: list[str] = []
@@ -193,8 +202,13 @@ async def _collect_bash_permission_requirements(
 
         if parsed_command and parsed_command[0] != "cd":
             requires_bash_permission = True
+            prefixed_tokens = command_prefix(parsed_command)
+            if prefixed_tokens:
+                _append_command_pattern(" ".join(prefixed_tokens))
+            else:
+                _append_command_pattern(parsed_command[0])
 
-    return external_patterns, requires_bash_permission
+    return external_patterns, command_patterns, requires_bash_permission
 
 
 async def build_client_tool_mount(
@@ -469,7 +483,7 @@ async def build_client_tool_mount(
 
             working_dir_path = _resolve_path(session_cwd, cwd) if cwd else Path(session_cwd).resolve()
             working_dir = working_dir_path.as_posix()
-            external_patterns, requires_bash_permission = await _collect_bash_permission_requirements(
+            external_patterns, command_patterns, requires_bash_permission = await _collect_bash_permission_requirements(
                 command=command,
                 cwd=working_dir,
             )
@@ -480,11 +494,12 @@ async def build_client_tool_mount(
                     always=list(external_patterns),
                 )
 
-            if requires_bash_permission:
+            if requires_bash_permission and external_patterns:
+                bash_patterns = command_patterns if command_patterns else ["*"]
                 await ctx.tool_ask(
                     permission=Constants.PermissionNames.BASH,
-                    patterns=["*"],
-                    always=["*"],
+                    patterns=bash_patterns,
+                    always=bash_patterns,
                     metadata={
                         "command": command,
                         "cwd": working_dir,

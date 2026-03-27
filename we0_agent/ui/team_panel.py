@@ -7,8 +7,9 @@ from typing import Callable
 
 from prompt_toolkit.formatted_text import FormattedText
 
+from we0_agent.common.domain.entities.permission import PermissionRequest
 from we0_agent.core.permission.permission import PermissionNext
-from we0_agent.core.session.status import SessionStatus
+from we0_agent.core.session.status import SessionStatus, StatusRetry
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.ui.layout import InputFrameRenderer
 
@@ -120,9 +121,9 @@ class TeamPanelStore:
 
         if kind == "busy":
             return kind, f"Gesticulating for {self._format_elapsed(self._clock() - since)}"
-        if kind == "retry":
+        if kind == "retry" and isinstance(status, StatusRetry):
             now_ms = int(time.time() * 1000)
-            remaining = max(int((getattr(status, "next", now_ms) - now_ms) / 1000), 0)
+            remaining = max(int((status.next - now_ms) / 1000), 0)
             return kind, f"Retrying in {remaining}s"
         return kind, f"Idle for {self._format_elapsed(self._clock() - since)}"
 
@@ -161,18 +162,14 @@ class TeamPanelStore:
         }
 
     @staticmethod
-    def _permission_preview(request: object) -> str:
-        message = getattr(request, "message", None)
-        if isinstance(message, str) and message.strip():
-            return message.strip()
-        patterns = getattr(request, "patterns", None)
-        if isinstance(patterns, list) and patterns:
-            first = str(patterns[0]).strip()
+    def _permission_preview(request: PermissionRequest) -> str:
+        if request.message and request.message.strip():
+            return request.message.strip()
+        if request.patterns:
+            first = str(request.patterns[0]).strip()
             if first:
-                permission = getattr(request, "permission", "")
-                return f"{permission} · {first}"
-        permission = getattr(request, "permission", "")
-        return str(permission or "permission request")
+                return f"{request.permission} · {first}"
+        return str(request.permission or "permission request")
 
     @staticmethod
     def _format_elapsed(seconds: float) -> str:

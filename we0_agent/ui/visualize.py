@@ -2251,7 +2251,8 @@ class LiveView:
             self._sync_processing_pause_state()
             self._need_recompose = True
             return
-        self._show_next_permission()
+        if self._permission_panel is panel:
+            self._show_next_permission()
 
     async def _handle_permission_panel_key(self, event: KeyInput) -> None:
         panel = self._permission_panel

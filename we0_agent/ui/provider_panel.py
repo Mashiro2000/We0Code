@@ -67,6 +67,14 @@ PROVIDER_EDIT_FIELDS: tuple[str, ...] = (
     "enabled",
 )
 MODEL_FEATURE_CHOICES: tuple[ModelFeature, ...] = ("defer_loading",)
+MODEL_KIND_CHOICES: tuple[ModelKind, ...] = (
+    "completion",
+    "embedding",
+    "image_generation",
+    "chat",
+    "audio_transcription",
+    "responses",
+)
 
 
 @dataclass(slots=True)
@@ -122,6 +130,21 @@ class ProviderPanelSnapshot:
         return len(self.items)
 
 
+@dataclass(slots=True, frozen=True)
+class ProviderPanelSaveRestoreState:
+    view: ProviderView
+    selected_key: str | None
+    provider_id: str | None
+    model_id: str | None
+    detail_action: str | None
+    model_detail_action: str | None
+    feature_choice: ModelFeature | None
+    family_choice: str | None
+    selected_custom_provider_id: str | None
+    provider_edit_field_index: int
+    custom_field_index: int
+
+
 @dataclass(slots=True)
 class ProviderConnectionDraft:
     family: str = DEFAULT_CUSTOM_PROVIDER_FAMILY
@@ -136,6 +159,7 @@ class ProviderPanelDraft:
     provider_connection: ProviderConnectionDraft | None = None
     model_enabled_overrides: dict[str, bool] = field(default_factory=dict)
     model_feature_overrides: dict[str, tuple[ModelFeature, ...]] = field(default_factory=dict)
+    model_mode_overrides: dict[str, ModelKind] = field(default_factory=dict)
     deleted: bool = False
 
     @property
@@ -146,6 +170,7 @@ class ProviderPanelDraft:
             or self.provider_connection is not None
             or bool(self.model_enabled_overrides)
             or bool(self.model_feature_overrides)
+            or bool(self.model_mode_overrides)
             or self.deleted
         )
 
@@ -182,6 +207,14 @@ class CustomProviderDraft:
                 self.api_key.strip(),
             )
         ) or self.family != DEFAULT_CUSTOM_PROVIDER_FAMILY or self.enabled
+
+
+def _model_status_text(enabled: bool) -> str:
+    return "active" if enabled else "inactive"
+
+
+def _model_active_value(enabled: bool) -> str:
+    return "true" if enabled else "false"
 
 
 class ProviderPanelActions:
@@ -296,6 +329,24 @@ class ProviderPanelActions:
                 provider_id,
                 model_id,
                 list(features),
+                scope="user",
+            ).message,
+            reload_runtime=reload_runtime,
+        )
+
+    @staticmethod
+    async def set_model_mode(
+        provider_id: str,
+        model_id: str,
+        mode: ModelKind,
+        *,
+        reload_runtime: bool = True,
+    ) -> str:
+        return await ProviderPanelActions._run(
+            lambda: ProviderConfigService.set_model_mode(
+                provider_id,
+                model_id,
+                mode,
                 scope="user",
             ).message,
             reload_runtime=reload_runtime,
@@ -627,6 +678,9 @@ class ProviderPanel:
                 self._selected_feature_index = 0
                 self._view = "model_features"
                 self._ensure_selection()
+                return
+            if action == "cycle_mode":
+                self._cycle_model_mode(item, model)
             return
 
         if self._view == "model_features":
@@ -665,6 +719,8 @@ class ProviderPanel:
     async def save(self) -> str:
         if not self.has_changes:
             return "No changes"
+
+        restore_state = self._capture_save_restore_state()
 
         try:
             self._validate_custom_provider_drafts()
@@ -775,6 +831,17 @@ class ProviderPanel:
                             reload_runtime=False,
                         )
                     )
+                original_mode = self._original_model_mode(item, model.model_id)
+                current_mode = model.mode
+                if current_mode != original_mode and current_mode is not None:
+                    messages.append(
+                        await ProviderPanelActions.set_model_mode(
+                            item.provider_id,
+                            model.model_id,
+                            current_mode,
+                            reload_runtime=False,
+                        )
+                    )
 
         for draft in self._custom_provider_drafts.values():
             messages.append(
@@ -788,20 +855,8 @@ class ProviderPanel:
         await self.refresh()
         self._drafts = {}
         self._custom_provider_drafts = {}
-        self._selected_key = None
         self._editing_custom_provider_key = None
-        self._view = "list"
-        self._provider_search.deactivate()
-        self._feature_search.reset()
-        self._family_search.reset()
-        self._selected_action_index = 0
-        self._selected_model_index = 0
-        self._selected_model_detail_action_index = 0
-        self._selected_feature_index = 0
-        self._selected_provider_edit_field_index = 0
-        self._selected_custom_field_index = 0
-        self._selected_family_index = 0
-        self._ensure_selection()
+        self._restore_save_restore_state(restore_state)
         self._request_repaint()
 
         if not messages:
@@ -1001,6 +1056,132 @@ class ProviderPanel:
             return None
         return self._selected_model(item)
 
+    def _capture_save_restore_state(self) -> ProviderPanelSaveRestoreState:
+        detail_actions = self._detail_actions()
+        detail_action = None
+        if detail_actions:
+            detail_action = detail_actions[max(0, min(self._selected_action_index, len(detail_actions) - 1))][0]
+
+        model_detail_actions = self._model_detail_actions()
+        model_detail_action = None
+        if model_detail_actions:
+            model_detail_action = model_detail_actions[
+                max(0, min(self._selected_model_detail_action_index, len(model_detail_actions) - 1))
+            ][0]
+
+        feature_choice = None
+        if self._view == "model_features":
+            features = self._visible_feature_choices()
+            if features:
+                feature_choice = features[max(0, min(self._selected_feature_index, len(features) - 1))]
+
+        family_choice = None
+        if self._view in {"custom_provider_family", "provider_edit_family"}:
+            families = self._visible_family_options()
+            if families:
+                family_choice = families[max(0, min(self._selected_family_index, len(families) - 1))]
+
+        selected_custom_provider_id = None
+        editing_draft = self._editing_custom_provider()
+        if editing_draft is not None:
+            selected_custom_provider_id = editing_draft.provider_id.strip() or None
+        elif self._selected_key is not None:
+            selected_draft = self._custom_provider_drafts.get(self._selected_key)
+            if selected_draft is not None:
+                selected_custom_provider_id = selected_draft.provider_id.strip() or None
+
+        item = self.current_item()
+        model = self.current_model()
+        return ProviderPanelSaveRestoreState(
+            view=self._view,
+            selected_key=self._selected_key,
+            provider_id=item.provider_id if item is not None else None,
+            model_id=model.model_id if model is not None else None,
+            detail_action=detail_action,
+            model_detail_action=model_detail_action,
+            feature_choice=feature_choice,
+            family_choice=family_choice,
+            selected_custom_provider_id=selected_custom_provider_id,
+            provider_edit_field_index=self._selected_provider_edit_field_index,
+            custom_field_index=self._selected_custom_field_index,
+        )
+
+    def _restore_save_restore_state(self, state: ProviderPanelSaveRestoreState) -> None:
+        self._selected_action_index = 0
+        self._selected_model_index = 0
+        self._selected_model_detail_action_index = 0
+        self._selected_feature_index = 0
+        self._selected_provider_edit_field_index = state.provider_edit_field_index
+        self._selected_custom_field_index = state.custom_field_index
+        self._selected_family_index = 0
+
+        restored_custom_provider = (
+            state.selected_custom_provider_id
+            if state.selected_custom_provider_id
+            and any(item.provider_id == state.selected_custom_provider_id for item in self._snapshot.items)
+            else None
+        )
+        if state.view in {"custom_provider", "custom_provider_family"} and restored_custom_provider:
+            self._selected_key = restored_custom_provider
+            self._view = "detail"
+        else:
+            self._selected_key = restored_custom_provider or state.provider_id or state.selected_key
+            self._view = state.view
+
+        self._ensure_selection()
+        self._restore_model_selection(state.model_id)
+        self._restore_detail_action_selection(state.detail_action)
+        self._restore_model_detail_action_selection(state.model_detail_action)
+        self._restore_feature_selection(state.feature_choice)
+        self._restore_family_selection(state.family_choice)
+        self._ensure_selection()
+
+    def _restore_model_selection(self, model_id: str | None) -> None:
+        if model_id is None:
+            return
+        item = self.current_item()
+        models = self._visible_models(item) if item is not None else ()
+        for index, model in enumerate(models):
+            if model.model_id == model_id:
+                self._selected_model_index = index
+                return
+
+    def _restore_detail_action_selection(self, action: str | None) -> None:
+        if self._view != "detail" or action is None:
+            return
+        actions = self._detail_actions()
+        for index, (action_key, _label) in enumerate(actions):
+            if action_key == action:
+                self._selected_action_index = index
+                return
+
+    def _restore_model_detail_action_selection(self, action: str | None) -> None:
+        if self._view != "model_detail" or action is None:
+            return
+        actions = self._model_detail_actions()
+        for index, (action_key, _label) in enumerate(actions):
+            if action_key == action:
+                self._selected_model_detail_action_index = index
+                return
+
+    def _restore_feature_selection(self, feature: ModelFeature | None) -> None:
+        if self._view != "model_features" or feature is None:
+            return
+        features = self._visible_feature_choices()
+        for index, choice in enumerate(features):
+            if choice == feature:
+                self._selected_feature_index = index
+                return
+
+    def _restore_family_selection(self, family: str | None) -> None:
+        if self._view not in {"custom_provider_family", "provider_edit_family"} or family is None:
+            return
+        families = self._visible_family_options()
+        for index, option in enumerate(families):
+            if option == family:
+                self._selected_family_index = index
+                return
+
     def render(self, *, width: int, height: int, toast_text: str = "") -> FormattedText:
         if self._view == "model_features":
             return self._render_model_features(width=width, height=height, toast_text=toast_text)
@@ -1134,12 +1315,16 @@ class ProviderPanel:
         ]
 
     def _model_detail_actions(self) -> list[tuple[str, str]]:
+        item = self.current_item()
         model = self.current_model()
-        if model is None:
+        if item is None or model is None:
             return []
+        mode = self._current_model_mode(item, model) or "unknown"
+        features = f"[{', '.join(model.features or ())}]" if model.features else "[]"
         return [
-            ("toggle_enabled", "Deactivate" if model.enabled else "Activate"),
-            ("features", "Edit features"),
+            ("toggle_enabled", f"active: {_model_active_value(model.enabled)}"),
+            ("features", f"features: {features}"),
+            ("cycle_mode", f"mode: {mode}"),
         ]
 
     def _render_list(self, *, width: int, height: int, toast_text: str) -> FormattedText:
@@ -1409,7 +1594,7 @@ class ProviderPanel:
                 focused = self._selected_model_index == index - 1
                 prefix = "❯" if focused else "·"
                 style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
-                status = "active" if model.enabled else "inactive"
+                status = _model_status_text(model.enabled)
                 lines.append((style, f"  {prefix} {index}. {model.model_id} · {status}"))
                 if focused:
                     focus_line = len(lines) - 1
@@ -1554,7 +1739,7 @@ class ProviderPanel:
         verbosity = model.model_options.verbosity or "inherit"
         lines.append(("bold fg:#ffffff", f"  {model.model_id}"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", f"  Status: {'active' if model.enabled else 'inactive'}"))
+        lines.append(("fg:#d1d5db", f"  Active: {_model_active_value(model.enabled)}"))
         lines.append(("fg:#d1d5db", f"  Provider: {item.provider_id}"))
         lines.append(("fg:#d1d5db", f"  Family: {self._effective_provider_family(item)}"))
         lines.append(("fg:#d1d5db", f"  LiteLLM key: {litellm_key}"))
@@ -1570,7 +1755,6 @@ class ProviderPanel:
         base_url_label = self._provider_base_url_label(item)
         if base_url_label:
             lines.append(("fg:#d1d5db", f"  Base URL: {base_url_label}"))
-        lines.append(("", ""))
         for index, (_action, label) in enumerate(self._model_detail_actions(), start=1):
             focused = self._selected_model_detail_action_index == index - 1
             prefix = "❯" if focused else " "
@@ -1578,12 +1762,16 @@ class ProviderPanel:
             lines.append((style, f"  {prefix} {index}. {label}"))
             if focused:
                 focus_line = len(lines) - 1
+        hint = "↑↓ navigate · Enter select/cycle · Ctrl-S save · Esc back"
+        actions = self._model_detail_actions()
+        if actions and actions[self._selected_model_detail_action_index][0] == "cycle_mode":
+            hint = f"{hint} · Switch mode only if you understand the consequences"
         return _compose_panel(
             width=width,
             height=height,
             input_frame=self._input_frame,
             lines=lines,
-            hint="↑↓ to navigate · Enter to select · Ctrl-S to save · Esc to back",
+            hint=hint,
             focus_line=focus_line,
         )
 
@@ -1737,6 +1925,7 @@ class ProviderPanel:
         }
         enabled_overrides = {} if draft is None else draft.model_enabled_overrides
         feature_overrides = {} if draft is None else draft.model_feature_overrides
+        mode_overrides = {} if draft is None else draft.model_mode_overrides
         models: list[ProviderPanelModelItem] = []
         for model_id in effective_ids:
             base_model = original_by_id.get(model_id, ProviderPanelModelItem(model_id=model_id))
@@ -1746,7 +1935,7 @@ class ProviderPanel:
                     enabled=enabled_overrides.get(model_id, base_model.enabled),
                     features=feature_overrides.get(model_id, base_model.features),
                     model_options=base_model.model_options.model_copy(deep=True),
-                    mode=base_model.mode,
+                    mode=mode_overrides.get(model_id, base_model.mode),
                     max_tokens=base_model.max_tokens,
                     context_window=base_model.context_window,
                 )
@@ -1770,6 +1959,16 @@ class ProviderPanel:
         for model in item.models:
             if model.model_id == model_id:
                 return model.features
+        return None
+
+    def _original_model_mode(
+        self,
+        item: ProviderPanelItem,
+        model_id: str,
+    ) -> ModelKind | None:
+        for model in item.models:
+            if model.model_id == model_id:
+                return model.mode
         return None
 
     def _selected_model(self, item: ProviderPanelItem) -> ProviderPanelModelItem | None:
@@ -1929,6 +2128,10 @@ class ProviderPanel:
             item.provider_id,
             tuple(model_ids) if draft.model_ids is not None else item.model_ids,
         )
+        self._prune_model_mode_overrides(
+            item.provider_id,
+            tuple(model_ids) if draft.model_ids is not None else item.model_ids,
+        )
         self._prune_draft(item.provider_id)
         self._request_repaint()
 
@@ -1937,6 +2140,7 @@ class ProviderPanel:
         draft.model_ids = None if not item.model_ids else ()
         self._prune_model_enabled_overrides(item.provider_id, ())
         self._prune_model_feature_overrides(item.provider_id, ())
+        self._prune_model_mode_overrides(item.provider_id, ())
         self._prune_draft(item.provider_id)
         self._request_repaint()
 
@@ -1953,6 +2157,7 @@ class ProviderPanel:
         else:
             draft.model_enabled_overrides[model.model_id] = next_value
         self._prune_draft(item.provider_id)
+        self._restore_model_selection(model.model_id)
         self._request_repaint()
 
     def _toggle_selected_model_feature(self, item: ProviderPanelItem) -> None:
@@ -1977,6 +2182,26 @@ class ProviderPanel:
             draft.model_feature_overrides.pop(model.model_id, None)
         else:
             draft.model_feature_overrides[model.model_id] = normalized_features
+        self._prune_draft(item.provider_id)
+        self._request_repaint()
+
+    def _cycle_model_mode(
+        self,
+        item: ProviderPanelItem,
+        model: ProviderPanelModelItem,
+    ) -> None:
+        current_mode = self._current_model_mode(item, model)
+        if current_mode in MODEL_KIND_CHOICES:
+            current_index = MODEL_KIND_CHOICES.index(current_mode)
+            next_mode = MODEL_KIND_CHOICES[(current_index + 1) % len(MODEL_KIND_CHOICES)]
+        else:
+            next_mode = MODEL_KIND_CHOICES[0]
+        original_mode = self._original_model_mode(item, model.model_id)
+        draft = self._draft(item.provider_id)
+        if next_mode == original_mode:
+            draft.model_mode_overrides.pop(model.model_id, None)
+        else:
+            draft.model_mode_overrides[model.model_id] = next_mode
         self._prune_draft(item.provider_id)
         self._request_repaint()
 
@@ -2010,6 +2235,21 @@ class ProviderPanel:
             if model_id in allowed
         }
 
+    def _prune_model_mode_overrides(
+        self,
+        provider_id: str,
+        allowed_model_ids: tuple[str, ...],
+    ) -> None:
+        draft = self._drafts.get(provider_id)
+        if draft is None or not draft.model_mode_overrides:
+            return
+        allowed = set(allowed_model_ids)
+        draft.model_mode_overrides = {
+            model_id: mode
+            for model_id, mode in draft.model_mode_overrides.items()
+            if model_id in allowed
+        }
+
     def _prune_provider_connection(self, item: ProviderPanelItem) -> None:
         draft = self._drafts.get(item.provider_id)
         if draft is None or draft.provider_connection is None:
@@ -2040,6 +2280,13 @@ class ProviderPanel:
             max_tokens=model.max_tokens,
             context_window=model.context_window,
         )
+
+    def _current_model_mode(
+        self,
+        item: ProviderPanelItem,
+        model: ProviderPanelModelItem,
+    ) -> ModelKind | None:
+        return self._build_model_card(item, model).get_mode()
 
     def _current_search_state(self) -> PanelSearchState:
         if self._view == "model_features":
@@ -2116,7 +2363,7 @@ class ProviderPanel:
             for model in self._effective_models(item)
             if self._model_search.matches(
                 model.model_id,
-                "active" if model.enabled else "inactive",
+                _model_status_text(model.enabled),
                 "enabled" if model.enabled else "disabled",
             )
         ]

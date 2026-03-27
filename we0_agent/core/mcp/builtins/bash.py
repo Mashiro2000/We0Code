@@ -29,6 +29,7 @@ from we0_agent.core.mcp.builtins.utils.user_profile_guard import (
     ensure_user_profile_write_allowed,
 )
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.permission.arity import prefix as command_prefix
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import ShellEnvHookInput, ShellEnvHookOutput
@@ -295,7 +296,14 @@ async def bash(
     if cwd is not None and not contains_path(cwd):
         external_patterns.add(_external_path_permission_pattern(cwd))
     requires_bash_permission = False
-    command_names: list[str] = []
+    command_patterns: list[str] = []
+
+    def _append_command_pattern(pattern: str) -> None:
+        normalized = pattern.strip()
+        if not normalized:
+            return
+        if normalized not in command_patterns:
+            command_patterns.append(normalized)
 
     for node in get_descendants_of_type(tree.root_node, "command"):
         if not node:
@@ -347,9 +355,11 @@ async def bash(
 
         if parsed_command and parsed_command[0] != "cd":
             requires_bash_permission = True
-            cmd_name = parsed_command[0]
-            if cmd_name not in command_names:
-                command_names.append(cmd_name)
+            prefixed_tokens = command_prefix(parsed_command)
+            if prefixed_tokens:
+                _append_command_pattern(" ".join(prefixed_tokens))
+            else:
+                _append_command_pattern(parsed_command[0])
 
         if bash_attempts_user_profile_write(command, parsed_command, cwd=cwd):
             await ensure_user_profile_write_allowed(
@@ -364,12 +374,13 @@ async def bash(
             always=list(external_patterns),
         )
 
-    # 使用具体命令名作为 patterns，支持细粒度权限配置：
-    # "bash": {"npm": "allow", "git": "allow", "rm": "ask", "*": "ask"}
-    bash_patterns = command_names if command_names else ["*"]
-    bash_always = command_names if command_names else ["*"]
-
-    if requires_bash_permission:
+    # In-project bash commands run without extra permission prompts.
+    # For out-of-project access, require both:
+    # - external_directory permission (path-scoped)
+    # - bash permission (command-expression scoped)
+    if requires_bash_permission and external_patterns:
+        bash_patterns = command_patterns if command_patterns else ["*"]
+        bash_always = command_patterns if command_patterns else ["*"]
         await ctx.tool_ask(
             permission=Constants.PermissionNames.BASH,
             patterns=bash_patterns,

@@ -14,6 +14,7 @@ from we0_agent.common.domain.entities.model_card import (
     ModelRequestOptions,
     clear_model_info_cache,
 )
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.provider.provider_model_discovery import (
     ProviderModelDiscoveryRequest,
@@ -28,6 +29,14 @@ from we0_agent.core.provider.shared_config import (
 )
 
 ProviderConfigScope = Literal["user", "project"]
+MODEL_KIND_CHOICES: tuple[ModelKind, ...] = (
+    "completion",
+    "embedding",
+    "image_generation",
+    "chat",
+    "audio_transcription",
+    "responses",
+)
 
 
 class ProviderSummaryItem(BaseModel):
@@ -158,6 +167,51 @@ class ProviderConfigService:
             if item.model_ids:
                 lines.append(f"  models: {', '.join(item.model_ids)}")
         return "\n".join(lines)
+
+    @staticmethod
+    def referenced_model_ids(
+        provider_id: str,
+        *,
+        project_root: str | None = None,
+    ) -> set[str]:
+        provider_key = ProviderConfigService._require_provider_id(provider_id)
+        settings = SettingsStore.current(project_root)
+        model_ids: set[str] = set()
+
+        def _remember(ref_provider_id: str | None, ref_model_id: str | None) -> None:
+            provider_value = str(ref_provider_id or "").strip()
+            model_value = str(ref_model_id or "").strip()
+            if provider_value == provider_key and model_value:
+                model_ids.add(model_value)
+
+        default_ref = settings.chat.default
+        if default_ref is not None:
+            _remember(default_ref.provider, default_ref.model)
+
+        tiers = settings.chat.tiers
+        for tier_ref in (tiers.fast, tiers.pro, tiers.max):
+            if tier_ref is not None:
+                _remember(tier_ref.provider, tier_ref.model)
+        return model_ids
+
+    @staticmethod
+    def _fetched_model_entry(
+        existing: Mapping[str, object] | None,
+        model_id: str,
+        *,
+        referenced_model_ids: set[str],
+    ) -> dict[str, object]:
+        entry: dict[str, object] = (
+            deepcopy(dict(existing))
+            if existing is not None
+            else {"id": model_id}
+        )
+        if model_id in referenced_model_ids:
+            entry.pop("enabled", None)
+            return entry
+        if existing is None:
+            entry["enabled"] = False
+        return entry
 
     @staticmethod
     def create_provider(
@@ -515,6 +569,70 @@ class ProviderConfigService:
         )
 
     @staticmethod
+    def set_model_mode(
+        provider_id: str,
+        model_id: str,
+        mode: ModelKind | None,
+        *,
+        scope: ProviderConfigScope | None = None,
+        project_root: str | None = None,
+    ) -> ProviderMutationResult:
+        provider_key = ProviderConfigService._require_provider_id(provider_id)
+        model_key = ProviderConfigService._require_model_id(model_id)
+        target_scope = scope or ProviderConfigService.preferred_scope(provider_key, project_root)
+        payload = ProviderConfigService._load_scope_payload(target_scope, project_root)
+        provider = ProviderConfigService._provider_entry(
+            payload,
+            provider_key,
+            create=False,
+            scope=target_scope,
+        )
+
+        normalized_mode = (mode or "").strip()
+        if normalized_mode and normalized_mode not in MODEL_KIND_CHOICES:
+            raise ValueError(
+                "mode must be one of: " + ", ".join(MODEL_KIND_CHOICES)
+            )
+
+        models = ProviderConfigService._normalized_models(provider)
+        found = False
+        for item in models:
+            current_model_id = str(item.get("id") or "").strip()
+            if current_model_id != model_key:
+                continue
+            found = True
+            if normalized_mode:
+                item["mode"] = normalized_mode
+            else:
+                item.pop("mode", None)
+            break
+        if not found:
+            new_item: dict[str, object] = {"id": model_key}
+            if normalized_mode:
+                new_item["mode"] = normalized_mode
+            models.append(new_item)
+
+        provider["models"] = models
+        path = ProviderConfigService._save_scope_payload(target_scope, payload, project_root)
+        ProviderConfigService.clear_caches()
+        if normalized_mode:
+            message = (
+                f'Set mode to "{normalized_mode}" for model "{model_key}" '
+                f'under provider "{provider_key}" in {target_scope} config'
+            )
+        else:
+            message = (
+                f'Cleared mode for model "{model_key}" '
+                f'under provider "{provider_key}" in {target_scope} config'
+            )
+        return ProviderMutationResult(
+            message=message,
+            provider_id=provider_key,
+            scope=target_scope,
+            path=str(path),
+        )
+
+    @staticmethod
     def fetch_model_ids(
         provider_id: str,
         *,
@@ -628,8 +746,16 @@ class ProviderConfigService:
             for item in existing_models
             if str(item.get("id") or "").strip()
         }
+        referenced_model_ids = ProviderConfigService.referenced_model_ids(
+            provider_key,
+            project_root=project_root,
+        )
         provider["models"] = [
-            deepcopy(existing_by_id.get(model_id, {"id": model_id, "enabled": False}))
+            ProviderConfigService._fetched_model_entry(
+                existing_by_id.get(model_id),
+                model_id,
+                referenced_model_ids=referenced_model_ids,
+            )
             for model_id in fetched_ids
         ]
         path = ProviderConfigService._save_scope_payload(target_scope, payload, project_root)
