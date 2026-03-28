@@ -2874,6 +2874,10 @@ class CustomPromptSession:
         @_kb.add("c-c", filter=editable_prompt_input, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape()
+            if self._has_clearable_prompt_input(event.current_buffer):
+                self._apply_single_ctrl_c_action(event.current_buffer)
+                event.app.invalidate()
+                return
             if self._is_ctrl_c_exit_armed():
                 self._request_prompt_exit(event)
                 return
@@ -2883,6 +2887,10 @@ class CustomPromptSession:
         @_kb.add("c-c", filter=prompt_input_active & external_input_blocked, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape()
+            if self._has_clearable_prompt_input(event.current_buffer):
+                self._apply_single_ctrl_c_action(event.current_buffer)
+                event.app.invalidate()
+                return
             if self._is_ctrl_c_exit_armed():
                 self._request_prompt_exit(event)
                 return
@@ -4324,12 +4332,17 @@ class CustomPromptSession:
         self._clear_pending_escape(disarm_ctrl_c=True)
         event.app.exit(result=_EXIT_PROMPT)
 
+    def _has_clearable_prompt_input(self, buffer: Buffer) -> bool:
+        return bool(buffer.text or self._pending_images)
+
     def _apply_single_ctrl_c_action(self, buffer: Buffer) -> None:
         self._clear_pending_escape()
-        if buffer.text or self._pending_images:
+        if self._has_clearable_prompt_input(buffer):
             self._set_buffer_text(buffer, "")
             self._sync_manual_completions(buffer)
             self._clear_pending_images()
+            self._disarm_ctrl_c_exit()
+            return
         toast("Press Ctrl-C again to exit", duration=2.0, topic="ctrl-c-exit", immediate=True)
         self._ctrl_c_exit_armed_until = time.monotonic() + _CTRL_C_EXIT_WINDOW
 
