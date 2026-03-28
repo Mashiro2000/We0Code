@@ -6,7 +6,11 @@ from typing import Any, Dict, List, Literal, Optional
 from loguru import logger
 
 from we0_agent.common.domain.entities.bus_message import SessionErrorPayload
-from we0_agent.common.exceptions.exceptions import InferenceAbortedError, QuestionRejectedError
+from we0_agent.common.exceptions.exceptions import (
+    InferenceAbortedError,
+    PermissionRejectedError,
+    QuestionRejectedError,
+)
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.plugins.manager import PluginManager
@@ -84,14 +88,6 @@ def _safe_metadata_dict(metadata: Any) -> dict[str, Any]:
 
 def _token_score(tokens: Tokens | None) -> int:
     return TokenUsageReader.score(tokens)
-
-
-# ---------------------------------------------------------------------------
-# Rejected error types
-# ---------------------------------------------------------------------------
-
-class PermissionRejectedError(Exception):
-    """Raised when permission is rejected"""
 
 
 class SessionProcessor:

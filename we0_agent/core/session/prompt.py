@@ -11,7 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
 from we0_agent.common.domain.entities.loop_input import LoopInput
 from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule
-from we0_agent.common.exceptions.exceptions import PermissionCorrectedError, QuestionRejectedError
+from we0_agent.common.exceptions.exceptions import (
+    PermissionCorrectedError,
+    PermissionRejectedError,
+    QuestionRejectedError,
+)
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.cron_dispatcher import cron_dispatcher
 from we0_agent.core.background.cron_scheduler import CronSchedulerManager
@@ -60,7 +64,7 @@ from we0_agent.core.session.message import (
     UserMessage,
 )
 from we0_agent.core.session.message_access import ToolStateReader
-from we0_agent.core.session.processor import PermissionRejectedError, SessionProcessor, ascending_id, _now
+from we0_agent.core.session.processor import SessionProcessor, ascending_id, _now
 from we0_agent.core.session.prompt_suggestion import (
     begin_prompt_suggestion_request,
     cancel_prompt_suggestion_request,
@@ -943,8 +947,9 @@ class SessionPrompt:
                                 )
                                 if isinstance(outcome, PermissionCorrectedError) and outcome.feedback:
                                     corrected_feedbacks.append(outcome.feedback)
-                                if isinstance(outcome, (PermissionRejectedError, QuestionRejectedError)) and not (
-                                        (loop_input.mode or AgentMode.TUI).is_im
+                                if isinstance(
+                                        outcome,
+                                        (PermissionRejectedError, QuestionRejectedError),
                                 ):
                                     stop_after_rejection = True
                                 tool_results_msgs.append({

@@ -60,6 +60,7 @@ class AlmaConfigInitializer:
         "missions",
     )
     GLOBAL_MIGRATION_PATHS = (
+        "settings.json",
         "skills",
         "commands",
         "agents",
@@ -73,6 +74,7 @@ class AlmaConfigInitializer:
             path.mkdir(parents=True, exist_ok=True)
 
         cls._migrate_legacy_tree()
+        cls._ensure_user_settings_file()
         cls._copy_template_files()
         logger.debug("[AlmaInit] config directory ready: {}", cls._config_dir())
 
@@ -140,6 +142,13 @@ class AlmaConfigInitializer:
         target.mkdir(parents=True, exist_ok=True)
         for child in source.iterdir():
             cls._copy_missing(child, target / child.name)
+
+    @classmethod
+    def _ensure_user_settings_file(cls) -> None:
+        from we0_agent.common.settings.settings import SettingsStore
+
+        path = SettingsStore.ensure_settings_file()
+        logger.debug("[AlmaInit] user settings ready: {}", path)
 
     @classmethod
     def _config_path(cls, rel_path: str) -> Path:

@@ -78,7 +78,11 @@ from we0_agent.ui.slash import (
     registry as shell_slash_registry,
 )
 from we0_agent.ui.tasks_panel import TaskPanelController, build_task_snapshot
-from we0_agent.ui.transcript import load_session_visible_token_total, repaint_session_transcript
+from we0_agent.ui.transcript import (
+    load_session_visible_token_total,
+    repaint_session_transcript,
+    render_session_transcript,
+)
 from we0_agent.ui.visualize import LiveView
 from we0_agent.ui.welcome import WelcomeInfoItem, build_default_info_items, print_welcome_card
 
@@ -390,6 +394,48 @@ class Shell:
             return
         suppressor([part.id for part in parts if part.id])
 
+    @staticmethod
+    def _prompt_flow_suffix_messages(
+            *,
+            messages_before: list[Any],
+            messages_after: list[Any],
+            skip_leading_user: bool,
+    ) -> list[Any]:
+        prefix_matches = len(messages_after) >= len(messages_before) and all(
+            messages_after[index].info.id == messages_before[index].info.id
+            for index in range(len(messages_before))
+        )
+        if prefix_matches:
+            suffix = list(messages_after[len(messages_before):])
+        else:
+            seen_ids = {message.info.id for message in messages_before}
+            suffix = [message for message in messages_after if message.info.id not in seen_ids]
+        if skip_leading_user and suffix and isinstance(suffix[0].info, UserMessage):
+            suffix = suffix[1:]
+        return suffix
+
+    async def _print_prompt_flow_suffix(
+            self,
+            session_id: str,
+            *,
+            messages_before: list[Any],
+            skip_leading_user: bool,
+    ) -> None:
+        messages_after = await Session.stream_messages(session_id)
+        suffix = self._prompt_flow_suffix_messages(
+            messages_before=messages_before,
+            messages_after=messages_after,
+            skip_leading_user=skip_leading_user,
+        )
+        if not suffix:
+            return
+        renderable = render_session_transcript(suffix, session_id=session_id)
+        remember_overlay = getattr(self._prompt_session, "remember_foreground_overlay_renderable", None)
+        if callable(remember_overlay):
+            remember_overlay(renderable)
+            return
+        console.print(renderable)
+
     def toggle_editor_mode(self) -> EditingMode:
         next_mode = EditingMode.VI if self._editor_mode != EditingMode.VI else EditingMode.EMACS
         return self.set_editor_mode(next_mode)
@@ -595,6 +641,7 @@ class Shell:
             request_tokens: int | None = None,
     ) -> bool:
         cancel_event = asyncio.Event()
+        messages_before = await Session.stream_messages(session_id) if interactive_keyboard else []
 
         async def _queue_live_user_message(target_session_id: str, text: str) -> None:
             # 在同一 session 内插入用户消息，不新起 loop；由当前 busy loop 在下一步消费。
@@ -635,6 +682,7 @@ class Shell:
             interactive_keyboard=interactive_keyboard,
             streaming_updates=streaming_updates,
             delta_final_output=True,
+            print_final_render=not interactive_keyboard,
             session_queue_user_message_cb=_queue_live_user_message if interactive_keyboard else None,
             session_command_handler=(
                 lambda target_session_id, text: self._handle_live_command(text, session_id=target_session_id)
@@ -696,6 +744,11 @@ class Shell:
         finally:
             self._active_command = False
             if interactive_keyboard:
+                await self._print_prompt_flow_suffix(
+                    session_id,
+                    messages_before=messages_before,
+                    skip_leading_user=True,
+                )
                 self._suppress_prompt_duplicates_from_live_view(view)
             self._set_foreground_processing_state(False)
             self._last_terminal_columns = self._current_terminal_columns()

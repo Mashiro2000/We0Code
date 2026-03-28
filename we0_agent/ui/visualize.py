@@ -470,9 +470,9 @@ class _PermissionPanel:
     def _render_inline_input(self, idx: int, *, focused: bool) -> str:
         typed = self._option_input(idx)
         if focused and self._editing_input_idx == idx:
-            return blinking_terminal_cursor_text(typed)
+            return blinking_terminal_cursor_text(f", {typed}")
         if typed:
-            return typed
+            return f", {typed}"
         return ""
 
     def _hint_text(self) -> str:
@@ -507,7 +507,6 @@ class _PermissionPanel:
             if self._supports_inline_input(i):
                 rendered_inline = self._render_inline_input(i, focused=focused)
                 if rendered_inline:
-                    t.append(" ", style=label_style)
                     t.append(rendered_inline, style="grey50")
             lines.append(t)
 
@@ -693,6 +692,7 @@ class LiveView:
             initial_team_notices: list[tuple[str, str]] | None = None,
             auto_exit_on_idle: bool = False,
             delta_final_output: bool = False,
+            print_final_render: bool = True,
     ) -> None:
         self._session_id = session_id
         self._cancel_event = cancel_event
@@ -767,6 +767,7 @@ class LiveView:
         self._last_task_summary_refresh_at = 0.0
         self._last_team_panel_refresh_at = 0.0
         self._delta_final_output = delta_final_output
+        self._print_final_render = print_final_render
         self._final_output_baseline: _FinalOutputBaseline | None = None
 
         for notice_id, text in initial_team_notices or []:
@@ -1499,6 +1500,13 @@ class LiveView:
             # "Responding…" rows before any text arrives.
             return not (self._interactive_keyboard and not block.is_think)
 
+        def _hide_completed_content(block: _ContentBlock) -> bool:
+            # When shell owns the final transcript print, keep completed
+            # assistant content out of the transient live region so long
+            # responses do not appear once in Live and once again in the
+            # final scrollback print.
+            return self._interactive_keyboard and not self._print_final_render and block.done
+
         def _append_block(block: RenderableType, *, kind: str) -> None:
             nonlocal last_block_kind
             if result:
@@ -1520,6 +1528,9 @@ class LiveView:
                     seen_content.add(key)
                     continue
                 if block.is_think and not self._thinking_enabled:
+                    seen_content.add(key)
+                    continue
+                if _hide_completed_content(block):
                     seen_content.add(key)
                     continue
                 # btw 存在时跳过已完成的 content blocks
@@ -1548,6 +1559,8 @@ class LiveView:
                 if self._interactive_keyboard and block.is_think and not block.done and not stream_interactive_reasoning:
                     continue
                 if block.is_think and not self._thinking_enabled:
+                    continue
+                if _hide_completed_content(block):
                     continue
                 if suppress_done_content and block.done:
                     continue
@@ -2901,7 +2914,7 @@ class LiveView:
                 # banners from lingering above the restored prompt UI.
                 final_render = self.compose_final()
 
-            if final_render is not None:
+            if final_render is not None and self._print_final_render:
                 console.print(final_render)
 
         finally:

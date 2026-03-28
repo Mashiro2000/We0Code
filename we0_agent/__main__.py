@@ -84,10 +84,12 @@ def cli(ctx: click.Context, resume: str | None) -> None:
     """we0-agent — AI 编程助手"""
     if ctx.invoked_subcommand is None:
         _suppress_litellm()
+        from we0_agent.core.config.alma_init import ensure_alma_config
         from we0_agent.core.log import LOG_FILE  # noqa: F401 — 触发 loguru 初始化
         from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
         from we0_agent.ui.shell_app import main
 
+        ensure_alma_config()
         redirect_stderr_to_logger()
         asyncio.run(main(resume))
 

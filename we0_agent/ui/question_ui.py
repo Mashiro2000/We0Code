@@ -605,9 +605,9 @@ class SelectionUI(ABC):
             editing = focused and self.is_editing_type_option()
             if editing:
                 if display_label == TYPE_SOMETHING_PLACEHOLDER:
-                    display_label = blinking_terminal_cursor_text()
+                    display_label = blinking_terminal_cursor_text(", ")
                 else:
-                    display_label = blinking_terminal_cursor_text(display_label)
+                    display_label = blinking_terminal_cursor_text(f", {display_label}")
                 label_style = "bold white"
             elif focused:
                 label_style = "bold white" if display_label != TYPE_SOMETHING_PLACEHOLDER else "grey50"

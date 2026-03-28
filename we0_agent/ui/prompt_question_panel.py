@@ -224,4 +224,4 @@ class PromptQuestionPanel:
         if not editing:
             return [(label_style, value)]
         display_value = "" if value == TYPE_SOMETHING_PLACEHOLDER else value
-        return [(label_style, display_value), ("[SetCursorPosition]", "")]
+        return [(label_style, f", {display_value}"), ("[SetCursorPosition]", "")]

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, SecretStr
 
@@ -73,6 +74,7 @@ class SettingsPayloadBuilder:
 class SettingsStore:
     _cache: ClassVar[dict[str, ProjectSettings]] = {}
     _resolved_project_roots: ClassVar[dict[str, str]] = {}
+    DEFAULT_TEMPLATE_PATH: ClassVar[Path | None] = None
 
     @classmethod
     async def preload(
@@ -190,6 +192,27 @@ class SettingsStore:
         return LayeredConfigHelper.user_settings_path()
 
     @classmethod
+    def ensure_settings_file(cls) -> Path:
+        settings_path = cls.resolve_user_settings_path()
+        if settings_path.exists():
+            return settings_path
+
+        template_path = cls._default_template_path()
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if template_path.exists():
+            shutil.copy2(template_path, settings_path)
+        else:
+            payload = cast(
+                dict[str, object],
+                SettingsPayloadBuilder.to_plain_data(ProjectSettings.model_validate({})),
+            )
+            LayeredConfigHelper.save_json_value(settings_path, payload)
+
+        cls.clear_cache()
+        return settings_path
+
+    @classmethod
     def resolve_config_paths(
             cls,
             project_root: str | os.PathLike[str] | None = None,
@@ -267,7 +290,7 @@ class SettingsStore:
     @classmethod
     def set_acp_permission_mode(
             cls,
-            permission_mode: str,
+            permission_mode: Literal["ask", "allow_once", "bypass", "reject"],
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
         settings = cls.current(project_root)
@@ -278,7 +301,7 @@ class SettingsStore:
     @classmethod
     def set_acp_reasoning_visibility(
             cls,
-            reasoning_visibility: str,
+            reasoning_visibility: Literal["show", "hide"],
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
         settings = cls.current(project_root)
@@ -289,7 +312,7 @@ class SettingsStore:
     @classmethod
     def set_acp_usage_updates(
             cls,
-            usage_updates: str,
+            usage_updates: Literal["on", "off"],
             project_root: str | os.PathLike[str] | None = None,
     ) -> ProjectSettings:
         settings = cls.current(project_root)
@@ -411,3 +434,9 @@ class SettingsStore:
         except ValueError:
             return derived.as_posix()
         return "." if relative == Path(".") else relative.as_posix()
+
+    @classmethod
+    def _default_template_path(cls) -> Path:
+        if cls.DEFAULT_TEMPLATE_PATH is not None:
+            return cls.DEFAULT_TEMPLATE_PATH
+        return Path(Constants.PathConstants.ResourcesPath) / Constants.PathConstants.SettingsFileName
