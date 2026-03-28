@@ -172,6 +172,20 @@ async def _select_model(
         }
 
 
+async def _resolve_subagent_type(
+        *,
+        subagent_type: Optional[str],
+        task_id: Optional[str],
+) -> tuple[Optional[str], Any]:
+    session = await Session.get(task_id) if task_id else None
+    effective_subagent_type = (subagent_type or "").strip() or None
+
+    if session is not None and effective_subagent_type is None:
+        effective_subagent_type = await Session.get_last_user_agent(session.id)
+
+    return effective_subagent_type, session
+
+
 async def _await_teammate_startup(
         *,
         teammate_name: str,
@@ -436,27 +450,30 @@ async def agent_tool(
             "Use run_in_background=false for synchronous subagents."
         )
 
-    if not subagent_type:
-        raise ToolError("subagent_type is required unless name and team_name are both provided")
+    resolved_subagent_type, session = await _resolve_subagent_type(
+        subagent_type=subagent_type,
+        task_id=task_id,
+    )
+    if not resolved_subagent_type:
+        raise ToolError(
+            "subagent_type is required when starting a new subagent. "
+            "When resuming an existing subagent, task_id alone is enough."
+        )
 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.AGENT,
-        patterns=[subagent_type],
-        always=[subagent_type],
+        patterns=[resolved_subagent_type],
+        always=[resolved_subagent_type],
         metadata={
             "description": description,
-            "subagent_type": subagent_type,
+            "subagent_type": resolved_subagent_type,
             "model": model,
         },
     )
 
-    agent_info = await Agent.get(subagent_type)
+    agent_info = await Agent.get(resolved_subagent_type)
     if not agent_info:
-        raise ValueError(f"Unknown agent type: {subagent_type} is not a valid agent type")
-
-    session = None
-    if task_id:
-        session = await Session.get(task_id)
+        raise ValueError(f"Unknown agent type: {resolved_subagent_type} is not a valid agent type")
 
     if session is None:
         # 子 agent 禁止 Todo / Agent / Team* 工具
