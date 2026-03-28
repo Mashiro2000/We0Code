@@ -302,7 +302,7 @@ async def agent_tool(
             parent_session_id=ctx.tool_session_id,
         )
 
-        initial_permission_rules = (
+        initial_permission_rules = TeamMailbox.build_ask_permission_rules(
             TeamMailbox.build_plan_mode_permission_rules()
             if effective_plan_mode_required
             else TeamMailbox.build_bypass_permission_rules()
@@ -460,12 +460,12 @@ async def agent_tool(
 
     if session is None:
         # 子 agent 禁止 Todo / Agent / Team* 工具
-        permission_rules = [
+        permission_rules = TeamMailbox.build_ask_permission_rules([
             PermissionRule(permission=Constants.PermissionNames.TODO_WRITE, pattern="*", action="deny"),
             PermissionRule(permission=Constants.PermissionNames.TODO_READ, pattern="*", action="deny"),
             PermissionRule(permission=Constants.PermissionNames.AGENT, pattern="*", action="deny"),
             PermissionRule(permission=Constants.PermissionNames.TEAM, pattern="*", action="deny"),
-        ]
+        ])
 
         session = await Session.create(
             parent_id=ctx.tool_session_id,

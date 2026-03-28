@@ -37,15 +37,51 @@ class PromptQuestionPanel:
     def begin_focused_type_text_edit(self) -> bool:
         return self._ui.begin_focused_type_text_edit()
 
+    def begin_selected_input_edit(self) -> bool:
+        return self.begin_focused_type_text_edit()
+
     def end_focused_type_text_edit(self) -> None:
         self._ui.end_focused_type_text_edit()
+
+    def end_selected_input_edit(self) -> None:
+        self.end_focused_type_text_edit()
 
     def is_editing_type_option(self) -> bool:
         return self._ui.is_editing_type_option()
 
+    def is_editing_selected_input(self) -> bool:
+        return self.is_editing_type_option()
+
+    def supports_selected_input(self) -> bool:
+        return self._ui.is_type_option_focused()
+
+    def append_selected_input_text(self, text: str) -> None:
+        if not self.supports_selected_input():
+            return
+        clean = "".join(ch for ch in text if ch.isprintable())
+        if not clean:
+            return
+        current = self._ui.focused_type_text()
+        self._ui.update_focused_type_text(current + clean)
+
+    def pop_selected_input_char(self) -> None:
+        if not self.supports_selected_input():
+            return
+        current = self._ui.focused_type_text()
+        self._ui.update_focused_type_text(current[:-1])
+
     def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
         parts: list[_Fragment] = []
-        parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
+        title = self._border_title()
+        if title:
+            header = input_frame.render_header_line(
+                width=width,
+                right_text=title,
+                right_style="bold fg:#38bdf8",
+            )
+        else:
+            header = input_frame.render_top_border_formatted(width)
+        parts.extend((fragment[0], fragment[1]) for fragment in header)
 
         lines = self._render_lines()
         if lines:
@@ -56,6 +92,12 @@ class PromptQuestionPanel:
                     parts.append(("", "\n"))
 
         return FormattedText(parts)
+
+    def _border_title(self) -> str | None:
+        requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
+        if not isinstance(requesting_agent_name, str) or not requesting_agent_name.strip():
+            return None
+        return f"@{requesting_agent_name.strip()}"
 
     def _render_lines(self) -> list[list[_Fragment]]:
         lines: list[list[_Fragment]] = []

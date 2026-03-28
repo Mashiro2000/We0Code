@@ -57,6 +57,25 @@ class Question:
     """Question management."""
 
     @staticmethod
+    def _payload_metadata(session_id: str) -> dict[str, str]:
+        try:
+            from we0_agent.core.team.teammate_manager import teammate_manager
+
+            teammate = teammate_manager.get_teammate(session_id)
+            if teammate is None:
+                return {}
+            metadata = {
+                "requesting_agent_name": teammate.agent_name,
+                "team_name": teammate.team_name,
+            }
+            if teammate.color:
+                metadata["requesting_agent_color"] = teammate.color
+            return metadata
+        except Exception:
+            logger.exception("failed to enrich question metadata for {}", session_id)
+            return {}
+
+    @staticmethod
     async def ask(
             session_id: str,
             questions: List[QuestionInfo],
@@ -75,6 +94,7 @@ class Question:
             id=qid,
             session_id=resolved_scope.scope_session_id or session_id,
             questions=questions,
+            metadata=Question._payload_metadata(session_id),
             tool=tool,
         )
         state = get_question_state()

@@ -25,6 +25,7 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import Reply
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
+from we0_agent.core.permission.permission_scope import PermissionScopeResolver
 from we0_agent.core.session.message import (
     AssistantMessage,
     ReasoningPart, StepFinishPart, StepStartPart, TextPart, Tokens,
@@ -482,6 +483,20 @@ class _PermissionPanel:
             return "↑/↓ navigate · Tab edit note · Enter confirm · Esc reject"
         return "↑/↓ navigate · Enter confirm · Esc reject"
 
+    def _panel_title(self) -> str:
+        origin_session_id = self.metadata.get(PermissionScopeResolver.ORIGIN_SESSION_ID_KEY)
+        if isinstance(origin_session_id, str) and origin_session_id.strip():
+            teammate = teammate_manager.get_teammate(origin_session_id.strip())
+            if teammate is not None:
+                agent_name = getattr(teammate, "agent_name", None)
+                if not isinstance(agent_name, str) or not agent_name.strip():
+                    metadata_name = self.metadata.get("requesting_agent_name")
+                    if isinstance(metadata_name, str) and metadata_name.strip():
+                        agent_name = metadata_name.strip()
+                if isinstance(agent_name, str) and agent_name.strip():
+                    return f"[cyan]@{agent_name.strip()}[/cyan]"
+        return "[cyan]Permission[/cyan]"
+
     def render(self) -> RenderableType:
         lines: list[RenderableType] = []
 
@@ -516,7 +531,7 @@ class _PermissionPanel:
         return Panel(
             Group(*lines),
             border_style="grey35",
-            title="[cyan]Permission[/cyan]",
+            title=self._panel_title(),
             title_align="left",
             padding=(0, 1),
         )

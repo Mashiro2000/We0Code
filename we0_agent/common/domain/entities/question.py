@@ -4,7 +4,7 @@ Question namespace 的 schema 定义
 Question.Option / Question.Info / Question.Request / Question.Answer / Question.Reply
 + Bus event payloads: Asked / Replied / Rejected
 """
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +41,7 @@ class QuestionAskedPayload(BaseModel):
     id: str = Field(description="Question request ID")
     session_id: str = Field(description="Session ID")
     questions: List[QuestionInfo] = Field(description="Questions to ask")
+    metadata: Dict[str, Any] = Field(default_factory=dict, description="Extra metadata")
     tool: Optional[QuestionToolRef] = Field(default=None, description="Tool reference")
 
 

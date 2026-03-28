@@ -707,4 +707,7 @@ class QuestionSelectionUI(SelectionUI):
         await Question.reject(request_id=self._payload.id)
 
     def _panel_title(self) -> str:
+        requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
+        if isinstance(requesting_agent_name, str) and requesting_agent_name.strip():
+            return f"[cyan bold]@{requesting_agent_name.strip()}[/cyan bold]"
         return "[cyan bold]AskUserQuestion[/cyan bold]"

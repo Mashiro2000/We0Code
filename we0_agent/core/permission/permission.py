@@ -112,6 +112,17 @@ class PermissionNext:
             logger.exception("failed to enrich permission metadata for {}", session_id)
         return payload_metadata
 
+    @staticmethod
+    def _allow_rules_for_request(info: PermissionRequest) -> Ruleset:
+        return [
+            PermissionRule(
+                permission=info.permission,
+                pattern=pattern,
+                action="allow",
+            )
+            for pattern in info.always
+        ]
+
     # ------------------------------------------------------------------
     # 路径展开 (公共方法)
     # ------------------------------------------------------------------
@@ -316,7 +327,7 @@ class PermissionNext:
         权限回复处理：
         - "reject" → reject 本请求 + 级联 reject 同 session 所有 pending
         - "once"   → resolve 本请求
-        - "always"  → resolve 本请求 + 存入 approved + 级联重评估同 session pending
+        - "always"  → runtime session 优先写回 session rules，否则持久化项目规则
         """
         s = get_permission_state()
         existing = s["pending"].pop(request_id, None)
@@ -359,41 +370,61 @@ class PermissionNext:
             return
 
         if reply == "always":
-            # 存入 approved
-            for pattern in existing["info"].always:
-                s["approved"].append(PermissionRule(
-                    permission=existing["info"].permission,
-                    pattern=pattern,
-                    action="allow",
-                ))
-
             existing["future"].set_result(message.strip() if message and message.strip() else None)
-
-            # 级联重评估同项目的 pending
+            allow_rules = PermissionNext._allow_rules_for_request(existing["info"])
             session_id = existing["info"].session_id
-            to_resolve: List[tuple[str, PendingPermission]] = []
+
             from we0_agent.core.session.session import Session
             try:
-                row = await Session.get(session_id)
-                project_id = row.project_id if row is not None else None
+                runtime_rules = Session.runtime_permission_rules(session_id)
             except Exception:
-                project_id = None
+                runtime_rules = None
+
+            if runtime_rules is not None:
+                try:
+                    await Session.set_runtime_permission(
+                        session_id,
+                        PermissionNext.merge(runtime_rules, allow_rules),
+                    )
+                except Exception:
+                    logger.exception("failed to persist session runtime permission approval")
+            else:
+                for rule in allow_rules:
+                    s["approved"].append(rule.model_copy(deep=True))
+
+            to_resolve: List[tuple[str, PendingPermission]] = []
+            project_id = None
+            row = None
+            if runtime_rules is None:
+                try:
+                    row = await Session.get(session_id)
+                    project_id = row.project_id if row is not None else None
+                except Exception:
+                    project_id = None
+
             for pid, p in list(s["pending"].items()):
-                if project_id is not None:
-                    try:
-                        pending_row = await Session.get(p["info"].session_id)
-                    except Exception:
-                        pending_row = None
-                    if pending_row is None or pending_row.project_id != project_id:
+                if runtime_rules is not None:
+                    if p["info"].session_id != session_id:
                         continue
-                elif p["info"].session_id != session_id:
-                    continue
+                    approval_rules = allow_rules
+                else:
+                    if project_id is not None:
+                        try:
+                            pending_row = await Session.get(p["info"].session_id)
+                        except Exception:
+                            pending_row = None
+                        if pending_row is None or pending_row.project_id != project_id:
+                            continue
+                    elif p["info"].session_id != session_id:
+                        continue
+                    approval_rules = s["approved"]
+
                 ok = all(
                     PermissionNext.evaluate(
                         p["info"].permission,
                         pat,
                         p["ruleset"],
-                        s["approved"],
+                        approval_rules,
                     ).action == "allow"
                     for pat in p["info"].patterns
                 )
@@ -409,25 +440,17 @@ class PermissionNext:
                 ))
                 p["future"].set_result(None)
 
-            try:
-                row = await Session.get(existing["info"].session_id)
-                if row is None:
-                    return
-                current_rules = Session.project_permission_rules(row.directory)
-                approved_rules = PermissionNext.merge(
-                    current_rules,
-                    [
-                        PermissionRule(
-                            permission=existing["info"].permission,
-                            pattern=pattern,
-                            action="allow",
-                        )
-                        for pattern in existing["info"].always
-                    ],
-                )
-                await Session.set_permission(existing["info"].session_id, approved_rules)
-            except Exception:
-                logger.exception("failed to persist project permission approval")
+            if runtime_rules is None:
+                try:
+                    if row is None:
+                        row = await Session.get(session_id)
+                    if row is None:
+                        return
+                    current_rules = Session.project_permission_rules(row.directory)
+                    approved_rules = PermissionNext.merge(current_rules, allow_rules)
+                    await Session.set_permission(session_id, approved_rules)
+                except Exception:
+                    logger.exception("failed to persist project permission approval")
             return
 
     # ------------------------------------------------------------------

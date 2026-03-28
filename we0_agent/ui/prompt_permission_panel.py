@@ -6,6 +6,8 @@ from prompt_toolkit.formatted_text import FormattedText
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import PermissionRequest, Reply
+from we0_agent.core.permission.permission_scope import PermissionScopeResolver
+from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.ui.layout import InputFrameRenderer
 
 _Fragment = tuple[str, str]
@@ -112,7 +114,29 @@ class PromptPermissionPanel:
         lines.append([])
         lines.append([("fg:#6b7280", f"  {self._hint_text()}")])
 
-        return self._compose_panel(width=width, input_frame=input_frame, lines=lines)
+        return self._compose_panel(
+            width=width,
+            input_frame=input_frame,
+            lines=lines,
+            title=self._border_title(),
+        )
+
+    def _border_title(self) -> str | None:
+        origin_session_id = self.request.session_id
+        metadata_origin = self.request.metadata.get(PermissionScopeResolver.ORIGIN_SESSION_ID_KEY)
+        if isinstance(metadata_origin, str) and metadata_origin.strip():
+            origin_session_id = metadata_origin.strip()
+        teammate = teammate_manager.get_teammate(origin_session_id)
+        if teammate is None:
+            return None
+        agent_name = getattr(teammate, "agent_name", None)
+        if not isinstance(agent_name, str) or not agent_name.strip():
+            metadata_name = self.request.metadata.get("requesting_agent_name")
+            if isinstance(metadata_name, str) and metadata_name.strip():
+                agent_name = metadata_name.strip()
+        if not isinstance(agent_name, str) or not agent_name.strip():
+            return None
+        return f"@{agent_name.strip()}"
 
     def _target_label(self) -> str:
         filepath = self.request.metadata.get("filepath")
@@ -275,9 +299,18 @@ class PromptPermissionPanel:
             width: int,
             input_frame: InputFrameRenderer,
             lines: list[list[_Fragment]],
+            title: str | None,
     ) -> FormattedText:
         parts: list[_Fragment] = []
-        parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
+        if title:
+            header = input_frame.render_header_line(
+                width=width,
+                right_text=title,
+                right_style="bold fg:#c084fc",
+            )
+        else:
+            header = input_frame.render_top_border_formatted(width)
+        parts.extend((fragment[0], fragment[1]) for fragment in header)
         if lines:
             parts.append(("", "\n"))
             for index, line in enumerate(lines):

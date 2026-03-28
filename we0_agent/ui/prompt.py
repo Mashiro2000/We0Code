@@ -59,6 +59,7 @@ from we0_agent.common.domain.entities.permission import PermissionRequest, Permi
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.question.question import Question
 from we0_agent.core.session.foreground_session import foreground_session_store
 from we0_agent.core.session.message import AssistantMessage, MessageModel, TextPart, UserMessage
 from we0_agent.core.session.prompt_suggestion import (
@@ -97,9 +98,11 @@ from we0_agent.ui.clipboard import (
 from we0_agent.ui.console import console, is_rejection_text
 from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
+from we0_agent.ui.keyboard import KeyEvent as UiKeyEvent
 from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
 from we0_agent.ui.provider_panel import ProviderPanel, ProviderPanelController
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
+from we0_agent.ui.prompt_question_panel import PromptQuestionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
 from we0_agent.ui.tasks.session_summary_render import render_session_task_summary_formatted
 from we0_agent.ui.tasks_panel import TaskPanel, TaskPanelController
@@ -1605,6 +1608,7 @@ class CustomPromptSession:
         self._team_panel_selected_name: str | None = None
         self._pending_team_switch_session_id: str | None = None
         self._prompt_permission_panel: PromptPermissionPanel | None = None
+        self._prompt_question_panel: PromptQuestionPanel | None = None
         self._tips = _TipRegistry()
         self._inline_suggestion_text: str = ""
         self._inline_suggestion_is_prompt_generated = False
@@ -1812,6 +1816,7 @@ class CustomPromptSession:
         def team_panel_active() -> bool:
             return (
                     self._prompt_permission_panel is None
+                    and self._prompt_question_panel is None
                     and self._team_panel_selection_active
                     and self._should_render_team_panel()
             )
@@ -1821,14 +1826,39 @@ class CustomPromptSession:
             return self._prompt_permission_panel is not None
 
         @Condition
+        def question_prompt_active() -> bool:
+            return (
+                self._prompt_question_panel is not None
+                and self._prompt_permission_panel is None
+            )
+
+        @Condition
         def permission_prompt_input_editing() -> bool:
             panel = self._prompt_permission_panel
             return panel is not None and panel.is_editing_selected_input()
 
         @Condition
+        def question_prompt_input_editing() -> bool:
+            panel = self._prompt_question_panel
+            return (
+                panel is not None
+                and self._prompt_permission_panel is None
+                and panel.is_editing_selected_input()
+            )
+
+        @Condition
         def permission_prompt_selected_input_supported() -> bool:
             panel = self._prompt_permission_panel
             return panel is not None and panel.supports_selected_input()
+
+        @Condition
+        def question_prompt_selected_input_supported() -> bool:
+            panel = self._prompt_question_panel
+            return (
+                panel is not None
+                and self._prompt_permission_panel is None
+                and panel.supports_selected_input()
+            )
 
         @Condition
         def external_input_blocked() -> bool:
@@ -1842,6 +1872,7 @@ class CustomPromptSession:
                     and not self._provider_panel.is_open
                     and not self._config_panel.is_open
                     and self._prompt_permission_panel is None
+                    and self._prompt_question_panel is None
                     and not external_input_blocked()
             )
 
@@ -2288,6 +2319,28 @@ class CustomPromptSession:
 
         @_kb.add(
             "enter",
+            filter=prompt_input_active & question_prompt_active & question_prompt_input_editing,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.end_selected_input_edit()
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
+        @_kb.add(
+            "enter",
+            filter=prompt_input_active & question_prompt_active & (~question_prompt_input_editing),
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            event.app.create_background_task(self._handle_prompt_question_key(UiKeyEvent.ENTER))
+            event.app.invalidate()
+
+        @_kb.add(
+            "enter",
             filter=prompt_input_active & permission_prompt_active & permission_prompt_input_editing,
             eager=True,
         )
@@ -2324,6 +2377,23 @@ class CustomPromptSession:
             "tab",
             filter=(
                     prompt_input_active
+                    & question_prompt_active
+                    & question_prompt_selected_input_supported
+                    & (~question_prompt_input_editing)
+            ),
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.begin_selected_input_edit()
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
+        @_kb.add(
+            "tab",
+            filter=(
+                    prompt_input_active
                     & permission_prompt_active
                     & permission_prompt_selected_input_supported
                     & (~permission_prompt_input_editing)
@@ -2353,6 +2423,7 @@ class CustomPromptSession:
             filter=(
                     prompt_input_active
                     & (~permission_prompt_active)
+                    & (~question_prompt_active)
                     & (~team_panel_active)
                     & (~image_strip_active)
                     & (~should_apply_manual_completion_on_enter)
@@ -2371,6 +2442,7 @@ class CustomPromptSession:
             filter=(
                     prompt_input_active
                     & (~permission_prompt_active)
+                    & (~question_prompt_active)
                     & (~team_panel_active)
                     & (~image_strip_active)
                     & should_apply_manual_completion_on_enter
@@ -2389,6 +2461,7 @@ class CustomPromptSession:
             filter=(
                     prompt_input_active
                     & (~permission_prompt_active)
+                    & (~question_prompt_active)
                     & (~team_panel_active)
                     & has_manual_completions
                     & (~image_strip_active)
@@ -2408,6 +2481,7 @@ class CustomPromptSession:
             filter=(
                     prompt_input_active
                     & (~permission_prompt_active)
+                    & (~question_prompt_active)
                     & (~team_panel_active)
                     & has_manual_completions
                     & (~image_strip_active)
@@ -2430,12 +2504,44 @@ class CustomPromptSession:
             self._focus_prompt_permission_panel()
             event.app.invalidate()
 
+        @_kb.add("up", filter=prompt_input_active & question_prompt_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.handle_key(UiKeyEvent.UP)
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
         @_kb.add("down", filter=prompt_input_active & permission_prompt_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._prompt_permission_panel is not None:
                 self._prompt_permission_panel.move_down()
             self._focus_prompt_permission_panel()
+            event.app.invalidate()
+
+        @_kb.add("down", filter=prompt_input_active & question_prompt_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.handle_key(UiKeyEvent.DOWN)
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
+        @_kb.add("left", filter=prompt_input_active & question_prompt_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.handle_key(UiKeyEvent.LEFT)
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
+        @_kb.add("right", filter=prompt_input_active & question_prompt_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.handle_key(UiKeyEvent.RIGHT)
+            self._focus_prompt_question_panel()
             event.app.invalidate()
 
         @_kb.add(
@@ -2451,6 +2557,18 @@ class CustomPromptSession:
             event.app.invalidate()
 
         @_kb.add(
+            "escape",
+            filter=prompt_input_active & question_prompt_active & question_prompt_input_editing,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.end_selected_input_edit()
+            self._focus_prompt_question_panel()
+            event.app.invalidate()
+
+        @_kb.add(
             "backspace",
             filter=prompt_input_active & permission_prompt_active & permission_prompt_input_editing,
             eager=True,
@@ -2462,6 +2580,17 @@ class CustomPromptSession:
             event.app.invalidate()
 
         @_kb.add(
+            "backspace",
+            filter=prompt_input_active & question_prompt_active & question_prompt_input_editing,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.pop_selected_input_char()
+            event.app.invalidate()
+
+        @_kb.add(
             "space",
             filter=prompt_input_active & permission_prompt_active & permission_prompt_input_editing,
             eager=True,
@@ -2470,6 +2599,29 @@ class CustomPromptSession:
             self._clear_pending_escape(disarm_ctrl_c=True)
             if self._prompt_permission_panel is not None:
                 self._prompt_permission_panel.append_selected_input_text(" ")
+            event.app.invalidate()
+
+        @_kb.add(
+            "space",
+            filter=prompt_input_active & question_prompt_active & question_prompt_input_editing,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.append_selected_input_text(" ")
+            event.app.invalidate()
+
+        @_kb.add(
+            "space",
+            filter=prompt_input_active & question_prompt_active & (~question_prompt_input_editing),
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if self._prompt_question_panel is not None:
+                self._prompt_question_panel.handle_key(UiKeyEvent.SPACE)
+            self._focus_prompt_question_panel()
             event.app.invalidate()
 
         @_kb.add(
@@ -2486,6 +2638,22 @@ class CustomPromptSession:
                     and event.data.isprintable()
             ):
                 self._prompt_permission_panel.append_selected_input_text(event.data)
+            event.app.invalidate()
+
+        @_kb.add(
+            Keys.Any,
+            filter=prompt_input_active & question_prompt_active & question_prompt_input_editing,
+            eager=True,
+        )
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            if (
+                    self._prompt_question_panel is not None
+                    and event.data
+                    and len(event.data) == 1
+                    and event.data.isprintable()
+            ):
+                self._prompt_question_panel.append_selected_input_text(event.data)
             event.app.invalidate()
 
         @_kb.add("down", filter=can_expand_team_panel_with_down, eager=True)
@@ -2508,7 +2676,7 @@ class CustomPromptSession:
 
         @_kb.add(
             "up",
-            filter=prompt_input_active & (~permission_prompt_active) & agent_mode & has_pending_images & (
+            filter=prompt_input_active & (~permission_prompt_active) & (~question_prompt_active) & agent_mode & has_pending_images & (
                     ~has_manual_completions) & (~image_strip_active),
             eager=True,
         )
@@ -2517,19 +2685,19 @@ class CustomPromptSession:
             self._set_image_strip_active(True)
             event.app.invalidate()
 
-        @_kb.add("down", filter=prompt_input_active & (~permission_prompt_active) & image_strip_active, eager=True)
+        @_kb.add("down", filter=prompt_input_active & (~permission_prompt_active) & (~question_prompt_active) & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._set_image_strip_active(False)
             event.app.invalidate()
 
-        @_kb.add("left", filter=prompt_input_active & (~permission_prompt_active) & image_strip_active, eager=True)
+        @_kb.add("left", filter=prompt_input_active & (~permission_prompt_active) & (~question_prompt_active) & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._move_selected_image(-1)
             event.app.invalidate()
 
-        @_kb.add("right", filter=prompt_input_active & (~permission_prompt_active) & image_strip_active, eager=True)
+        @_kb.add("right", filter=prompt_input_active & (~permission_prompt_active) & (~question_prompt_active) & image_strip_active, eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._move_selected_image(1)
@@ -2675,6 +2843,11 @@ class CustomPromptSession:
         # Escape+Enter get consumed before prompt_toolkit can resolve them.
         @_kb.add("escape", filter=prompt_input_active & (~vi_insert_mode))
         def _(event: KeyPressEvent) -> None:
+            if self._prompt_question_panel is not None:
+                self._clear_pending_escape(disarm_ctrl_c=True)
+                event.app.create_background_task(self._handle_prompt_question_key(UiKeyEvent.ESCAPE))
+                event.app.invalidate()
+                return
             if self._prompt_permission_panel is not None:
                 self._clear_pending_escape(disarm_ctrl_c=True)
                 event.app.create_background_task(self._submit_prompt_permission(2))
@@ -2854,8 +3027,20 @@ class CustomPromptSession:
             show_cursor=True,
             modal=True,
         )
+        self._prompt_question_panel_control = FormattedTextControl(
+            text=self._render_prompt_question_panel,
+            focusable=question_prompt_active,
+            show_cursor=True,
+            modal=True,
+        )
         self._prompt_permission_panel_window = Window(
             content=self._prompt_permission_panel_control,
+            dont_extend_height=True,
+            wrap_lines=False,
+            always_hide_cursor=False,
+        )
+        self._prompt_question_panel_window = Window(
+            content=self._prompt_question_panel_control,
             dont_extend_height=True,
             wrap_lines=False,
             always_hide_cursor=False,
@@ -2864,12 +3049,17 @@ class CustomPromptSession:
             self._prompt_permission_panel_window,
             filter=permission_prompt_active,
         )
+        self._prompt_question_panel_container = ConditionalContainer(
+            self._prompt_question_panel_window,
+            filter=question_prompt_active,
+        )
         self._session.default_buffer.read_only = (
                 tasks_panel_open
                 | mcp_panel_open
                 | provider_panel_open
                 | config_panel_open
                 | permission_prompt_active
+                | question_prompt_active
                 | external_input_blocked
         )
         self._session.app.timeoutlen = _ESCAPE_TIMEOUT
@@ -3105,6 +3295,8 @@ class CustomPromptSession:
         frame_width = self._get_frame_width()
         fragments: list[tuple[str, str]] = []
         fragments.extend(_formatted_fragments(self._render_message_header(frame_width)))
+        if self._prompt_question_panel is not None:
+            return FormattedText(fragments)
         fragments.append(("", "\n"))
         if self._mode == PromptMode.SHELL:
             fragments.append(("bold fg:#f0c040", f"{PROMPT_SYMBOL_SHELL} "))
@@ -3163,12 +3355,12 @@ class CustomPromptSession:
         status_style, status_head, status_suffix = _processing_banner(
             has_task_summary=show_task_summary,
         )
-        if self._prompt_permission_panel is not None:
+        if self._prompt_permission_panel is not None or self._prompt_question_panel is not None:
             status_style, status_head, status_suffix = "", "", ""
         render_task_summary = show_task_summary
         render_team_overlays = bool(self._live_team_overlay_order or self._live_session_error_text.strip())
         render_status_after_team = bool(status_head and render_team_overlays)
-        render_hint = hint_text and self._prompt_permission_panel is None
+        render_hint = hint_text and self._prompt_permission_panel is None and self._prompt_question_panel is None
 
         def append_status_banner() -> None:
             if not status_head:
@@ -3444,6 +3636,9 @@ class CustomPromptSession:
         permission_panel = self._render_prompt_permission_panel()
         if permission_panel:
             return permission_panel
+        question_panel = self._render_prompt_question_panel()
+        if question_panel:
+            return question_panel
 
         team_panel = self._render_team_panel()
         if team_panel:
@@ -3474,6 +3669,7 @@ class CustomPromptSession:
                 or self._mcp_panel.is_open
                 or self._provider_panel.is_open
                 or self._prompt_permission_panel is not None
+                or self._prompt_question_panel is not None
                 or not self._team_panel_snapshot.available
                 or self._team_panel_selection_active
         ):
@@ -3508,6 +3704,16 @@ class CustomPromptSession:
         foreground_session_id = foreground_session_store.current()
         if foreground_session_id and foreground_session_id != session_id:
             return session_id
+        teammate = teammate_manager.get_teammate(session_id)
+        if teammate is not None and teammate.lead_session_id:
+            return teammate.lead_session_id
+        return session_id
+
+    @staticmethod
+    def _question_prompt_target_session(payload: Any) -> str:
+        session_id = str(getattr(payload, "session_id", "") or "").strip()
+        if not session_id:
+            return ""
         teammate = teammate_manager.get_teammate(session_id)
         if teammate is not None and teammate.lead_session_id:
             return teammate.lead_session_id
@@ -3563,6 +3769,42 @@ class CustomPromptSession:
         self._prompt_permission_panel = PromptPermissionPanel(relevant[0])
         self._focus_prompt_permission_panel()
 
+    async def _refresh_prompt_question_panel(self) -> None:
+        session_id = self._permission_overlay_session_id()
+        if (
+                not session_id
+                or self._mode != PromptMode.AGENT
+                or self._prompt_permission_panel is not None
+        ):
+            self._prompt_question_panel = None
+            return
+
+        pending_questions: list[Any] = []
+        with suppress(LookupError):
+            pending_questions = list(Question.list_pending())
+        relevant = [
+            payload
+            for payload in pending_questions
+            if self._question_prompt_target_session(payload) == session_id
+        ]
+        if not relevant:
+            self._prompt_question_panel = None
+            self._focus_input_buffer()
+            return
+
+        if self._prompt_question_panel is not None:
+            for payload in relevant:
+                if payload.id == self._prompt_question_panel.call_id:
+                    self._focus_prompt_question_panel()
+                    return
+
+        self._task_panel.close()
+        self._mcp_panel.close()
+        self._team_panel_selection_active = False
+        self._team_panel_selected_name = None
+        self._prompt_question_panel = PromptQuestionPanel(relevant[0])
+        self._focus_prompt_question_panel()
+
     async def _submit_prompt_permission(self, idx: int | None = None) -> None:
         panel = self._prompt_permission_panel
         if panel is None:
@@ -3570,6 +3812,18 @@ class CustomPromptSession:
         reply, message = panel.resolve(idx)
         await PermissionNext.reply(panel.call_id, reply, message)
         await self._refresh_prompt_permission_panel()
+        app = get_app_or_none()
+        if app is not None:
+            app.invalidate()
+
+    async def _handle_prompt_question_key(self, event: UiKeyEvent | str) -> None:
+        panel = self._prompt_question_panel
+        if panel is None:
+            return
+        still_active = panel.handle_key(event)
+        if not still_active:
+            await asyncio.sleep(0)
+            await self._refresh_prompt_question_panel()
         app = get_app_or_none()
         if app is not None:
             app.invalidate()
@@ -3654,6 +3908,7 @@ class CustomPromptSession:
                 and not self._provider_panel.is_open
                 and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
+                and self._prompt_question_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and self._team_panel_selection_active
         )
@@ -3682,6 +3937,7 @@ class CustomPromptSession:
                 and not self._provider_panel.is_open
                 and not self._config_panel.is_open
                 and self._prompt_permission_panel is None
+                and self._prompt_question_panel is None
                 and TeamPanel.has_expandable_teammates(self._team_panel_snapshot)
                 and not self._team_panel_selection_active
                 and not self._manual_completions
@@ -4722,9 +4978,25 @@ class CustomPromptSession:
         insert_at = max(len(children) - 1, 0)
         children.insert(insert_at, self._prompt_permission_panel_container)
 
+    def _install_prompt_question_panel_container(self) -> None:
+        root = self._session.app.layout.container
+        children = getattr(root, "children", None)
+        if not isinstance(children, list):
+            return
+        if self._prompt_question_panel_container in children:
+            return
+        insert_at = max(len(children) - 1, 0)
+        children.insert(insert_at, self._prompt_question_panel_container)
+
     def _focus_prompt_permission_panel(self) -> None:
         try:
             self._session.app.layout.focus(self._prompt_permission_panel_window)
+        except Exception:
+            pass
+
+    def _focus_prompt_question_panel(self) -> None:
+        try:
+            self._session.app.layout.focus(self._prompt_question_panel_window)
         except Exception:
             pass
 
@@ -4761,6 +5033,7 @@ class CustomPromptSession:
                             or self._provider_panel.is_open
                             or self._config_panel.is_open
                             or self._prompt_permission_panel is not None
+                            or self._prompt_question_panel is not None
                     )
                     else Dimension(min=1, max=_MAX_INPUT_ROWS)
                 )
@@ -4817,6 +5090,12 @@ class CustomPromptSession:
                 return None
             return panel.call_id, panel.selected
 
+        def _prompt_question_signature() -> tuple[str, int] | None:
+            panel = self._prompt_question_panel
+            if panel is None:
+                return None
+            return panel.call_id, panel._ui._page
+
         async def _refresh_prompt_state() -> bool:
             app = get_app_or_none()
             if app is None:
@@ -4826,6 +5105,7 @@ class CustomPromptSession:
 
             previous_task_summary = self._task_summary_snapshot
             previous_permission = _prompt_permission_signature()
+            previous_question = _prompt_question_signature()
             previous_team_snapshot = self._team_panel_snapshot
             previous_team_selection = self._team_panel_selection_active
             previous_team_selected_name = self._team_panel_selected_name
@@ -4841,6 +5121,9 @@ class CustomPromptSession:
 
             await self._refresh_prompt_permission_panel()
             changed = changed or _prompt_permission_signature() != previous_permission
+
+            await self._refresh_prompt_question_panel()
+            changed = changed or _prompt_question_signature() != previous_question
 
             await self._refresh_team_panel()
             changed = changed or self._team_panel_snapshot != previous_team_snapshot
@@ -4881,8 +5164,14 @@ class CustomPromptSession:
                     processing_snapshot = get_processing_snapshot()
                     has_toast = _current_toast("left") is not None
                     editing_permission_input = (
+                        (
                             self._prompt_permission_panel is not None
                             and self._prompt_permission_panel.is_editing_selected_input()
+                        )
+                        or (
+                            self._prompt_question_panel is not None
+                            and self._prompt_question_panel.is_editing_selected_input()
+                        )
                     )
                     if _should_invalidate_status_refresh(
                             snapshot=processing_snapshot,
@@ -4924,6 +5213,7 @@ class CustomPromptSession:
     async def prompt(self) -> UserInput:
         await self._refresh_task_summary()
         await self._refresh_prompt_permission_panel()
+        await self._refresh_prompt_question_panel()
         await self._refresh_team_panel()
         await self._hydrate_live_team_notices_from_history()
         await self._sync_pending_status_from_session()
@@ -5385,6 +5675,14 @@ class CustomPromptSession:
         if self._prompt_permission_panel is None:
             return FormattedText([])
         return self._prompt_permission_panel.render(
+            width=self._get_frame_width(),
+            input_frame=self._input_frame_renderer(),
+        )
+
+    def _render_prompt_question_panel(self) -> FormattedText:
+        if self._prompt_question_panel is None or self._prompt_permission_panel is not None:
+            return FormattedText([])
+        return self._prompt_question_panel.render(
             width=self._get_frame_width(),
             input_frame=self._input_frame_renderer(),
         )

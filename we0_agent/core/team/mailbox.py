@@ -340,6 +340,16 @@ class TeamMailbox:
         ]
 
     @staticmethod
+    def _ask_all_rules() -> Ruleset:
+        return [
+            PermissionRule(
+                permission=Constants.PermissionNames.ALL,
+                pattern="*",
+                action="ask",
+            )
+        ]
+
+    @staticmethod
     def _append_denied_permissions(
             rules: Ruleset,
             permissions: tuple[PermissionName, ...],
@@ -373,6 +383,18 @@ class TeamMailbox:
             TeamMailbox.build_accept_edits_permission_rules(),
             TeamMailbox._PLAN_MODE_DENIED_PERMISSIONS,
         )
+
+    @staticmethod
+    def build_ask_permission_rules(base_rules: Ruleset) -> Ruleset:
+        denied_rules = [
+            rule.model_copy(deep=True)
+            for rule in base_rules
+            if rule.action == "deny"
+        ]
+        return [
+            *TeamMailbox._ask_all_rules(),
+            *denied_rules,
+        ]
 
     @staticmethod
     def build_permission_rules_for_mode(permission_mode: Optional[str]) -> Optional[Ruleset]:

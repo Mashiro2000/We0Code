@@ -5,9 +5,18 @@
       "model": "claude-sonnet-4-6"
     },
     "tiers": {
-      "fast": { "provider": "anthropic", "model": "claude-haiku-4-5" },
-      "pro": { "provider": "anthropic", "model": "claude-sonnet-4-6" },
-      "max": { "provider": "anthropic", "model": "claude-sonnet-4-6" }
+      "fast": {
+        "provider": "anthropic",
+        "model": "claude-haiku-4-5"
+      },
+      "pro": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6"
+      },
+      "max": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6"
+      }
     },
     "reasoning": {
       "enabled": false,
@@ -29,14 +38,18 @@
       "apiFormat": null,
       "modelOptions": {
         "claude-sonnet-4-6": {
-          "features": ["defer_loading"]
+          "features": [
+            "defer_loading"
+          ]
         }
       }
     },
     "openai": {
       "apiKey": "",
       "apiBase": null,
-      "models": ["gpt-5.4"],
+      "models": [
+        "gpt-5.4"
+      ],
       "enabled": false,
       "apiFormat": null,
       "modelOptions": {}
@@ -44,7 +57,10 @@
     "gemini": {
       "apiKey": "",
       "apiBase": null,
-      "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
+      "models": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash"
+      ],
       "enabled": false,
       "apiFormat": null,
       "modelOptions": {}
@@ -52,7 +68,10 @@
     "deepseek": {
       "apiKey": "",
       "apiBase": null,
-      "models": ["deepseek-chat", "deepseek-reasoner"],
+      "models": [
+        "deepseek-chat",
+        "deepseek-reasoner"
+      ],
       "enabled": false,
       "apiFormat": null,
       "modelOptions": {}
@@ -163,8 +182,16 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.todos:mcp",
       "tool_access": {
-        "TodoWrite": { "sources": ["acp"] },
-        "TodoRead": { "sources": ["acp"] }
+        "TodoWrite": {
+          "sources": [
+            "acp"
+          ]
+        },
+        "TodoRead": {
+          "sources": [
+            "acp"
+          ]
+        }
       }
     },
     "builtin-glob": {
@@ -191,10 +218,26 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.tasks:mcp",
       "tool_access": {
-        "TaskCreate": { "sources": ["tui"] },
-        "TaskGet": { "sources": ["tui"] },
-        "TaskUpdate": { "sources": ["tui"] },
-        "TaskList": { "sources": ["tui"] }
+        "TaskCreate": {
+          "sources": [
+            "tui"
+          ]
+        },
+        "TaskGet": {
+          "sources": [
+            "tui"
+          ]
+        },
+        "TaskUpdate": {
+          "sources": [
+            "tui"
+          ]
+        },
+        "TaskList": {
+          "sources": [
+            "tui"
+          ]
+        }
       }
     },
     "builtin-task-stop": {
@@ -203,7 +246,11 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.task_stop:mcp",
       "tool_access": {
-        "TaskStop": { "sources": ["tui"] }
+        "TaskStop": {
+          "sources": [
+            "tui"
+          ]
+        }
       }
     },
     "builtin-task-output": {
@@ -212,7 +259,11 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.task_output:mcp",
       "tool_access": {
-        "TaskOutput": { "sources": ["tui"] }
+        "TaskOutput": {
+          "sources": [
+            "tui"
+          ]
+        }
       }
     },
     "builtin-lsp": {
@@ -221,7 +272,10 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.lsp:mcp",
       "tool_filters": {
-        "rejected": ["LSP_DIAGNOSTICS", "LSP_HOVER"]
+        "rejected": [
+          "LSP_DIAGNOSTICS",
+          "LSP_HOVER"
+        ]
       }
     },
     "builtin-skills": {
@@ -236,7 +290,12 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.question:mcp",
       "tool_access": {
-        "AskUserQuestion": { "sources": ["tui", "im"] }
+        "AskUserQuestion": {
+          "sources": [
+            "tui",
+            "im"
+          ]
+        }
       }
     },
     "builtin-web-fetch": {
@@ -279,7 +338,24 @@
       "type": "builtin",
       "enabled": true,
       "lazy": true,
-      "module": "we0_agent.core.mcp.builtins.team:mcp"
+      "module": "we0_agent.core.mcp.builtins.team:mcp",
+      "tool_access": {
+        "TeamCreate": {
+          "sources": [
+            "tui"
+          ]
+        },
+        "TeamDelete": {
+          "sources": [
+            "tui"
+          ]
+        },
+        "SendMessage": {
+          "sources": [
+            "tui"
+          ]
+        }
+      }
     },
     "builtin-cron": {
       "type": "builtin",
@@ -298,29 +374,60 @@
       "lazy": true,
       "module": "we0_agent.core.mcp.builtins.memory:mcp",
       "tool_access": {
-        "Recall": { "sources": ["im"] },
-        "OperateMemory": { "sources": ["im"] }
+        "Recall": {
+          "sources": [
+            "im"
+          ]
+        },
+        "OperateMemory": {
+          "sources": [
+            "im"
+          ]
+        }
       }
     },
     "context7": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@upstash/context7-mcp"],
+      "args": [
+        "-y",
+        "@upstash/context7-mcp"
+      ],
       "enabled": false,
       "lazy": true
     }
   },
   "lspServers": {
-    "pyright": { "enabled": false },
-    "ty": { "enabled": false },
-    "bash": { "enabled": false },
-    "dockerfile": { "enabled": false },
-    "typescript": { "enabled": false },
-    "vue": { "enabled": false },
-    "oxlint": { "enabled": false },
-    "eslint": { "enabled": false },
-    "gopls": { "enabled": false },
-    "jdtls": { "enabled": false }
+    "pyright": {
+      "enabled": false
+    },
+    "ty": {
+      "enabled": false
+    },
+    "bash": {
+      "enabled": false
+    },
+    "dockerfile": {
+      "enabled": false
+    },
+    "typescript": {
+      "enabled": false
+    },
+    "vue": {
+      "enabled": false
+    },
+    "oxlint": {
+      "enabled": false
+    },
+    "eslint": {
+      "enabled": false
+    },
+    "gopls": {
+      "enabled": false
+    },
+    "jdtls": {
+      "enabled": false
+    }
   },
   "channels": {
     "routing": {
