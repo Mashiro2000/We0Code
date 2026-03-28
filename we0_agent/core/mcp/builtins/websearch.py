@@ -47,7 +47,7 @@ async def web_search(query: str, ctx: ToolContext) -> ToolResult:
     await ctx.tool_ask(
         permission=Constants.PermissionNames.WEB_SEARCH,
         patterns=[query],
-        always=["*"],
+        always=[query],
         metadata={"query": query},
     )
 

@@ -255,12 +255,23 @@ def should_reject_question_reply(raw_text: str) -> bool:
     )
 
 
+def _format_permission_scope(patterns: list[str]) -> list[str]:
+    if not patterns:
+        return ["- *"]
+    return [f"- {pattern}" for pattern in patterns]
+
+
 def format_permission_prompt(payload: PermissionAskedPayload) -> str:
-    patterns = ", ".join(payload.patterns) if payload.patterns else "*"
+    permission_label = str(payload.permission).replace("_", " ")
     lines = [
         "Permission is required before I can continue.",
-        f"Permission: {payload.permission}",
-        f"Patterns: {patterns}",
+        f"Permission: {permission_label}",
+        "",
+        "This request applies to:",
+        *_format_permission_scope(payload.patterns),
+        "",
+        "If you choose always, this project will remember:",
+        *_format_permission_scope(payload.always),
     ]
     if payload.message:
         lines.extend(["", payload.message])

@@ -355,13 +355,14 @@ class ToolResolver:
 
             return cb
 
-        def _make_context(call_id: str, tool_input: dict) -> ToolContext:
+        def _make_context(call_id: str, tool_name: str, tool_input: dict) -> ToolContext:
             return ToolContext(
                 session_id=session_id,
                 message_id=message_id,
                 call_id=call_id,
                 abort=abort,
                 agent=agent_name,
+                tool_name=tool_name,
                 messages=messages,
                 mode=mode,
                 source=source,
@@ -413,7 +414,7 @@ class ToolResolver:
                 )
                 await Session.update_part(match)
 
-            ctx = _make_context(call_id, tool_input)
+            ctx = _make_context(call_id, tool_name, tool_input)
 
             if isinstance(tool_info, FunctionTool):
                 # Track 1: Builtin — 注入 ToolContext via set_context

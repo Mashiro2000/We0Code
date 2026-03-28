@@ -253,8 +253,8 @@ async def todo_write(todos: List[TodoInfo], ctx: ToolContext):
     # 权限检查
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TODO_WRITE,
-        patterns=["*"],
-        always=["*"],
+        patterns=[Constants.ToolNames.TODO_WRITE],
+        always=[Constants.ToolNames.TODO_WRITE],
     )
 
     # 更新 title
@@ -277,8 +277,8 @@ async def todo_write(todos: List[TodoInfo], ctx: ToolContext):
 async def todo_read(ctx: ToolContext):
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TODO_READ,
-        patterns=["*"],
-        always=["*"],
+        patterns=[Constants.ToolNames.TODO_READ],
+        always=[Constants.ToolNames.TODO_READ],
     )
     todos: List[TodoInfo] = await TodoSession.get(ctx.tool_session_id)
     todos_dict = [t.model_dump() for t in todos]

@@ -29,7 +29,7 @@ async def task_stop(task_id: str, ctx: ToolContext):
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK_STOP,
         patterns=[task_id],
-        always=["*"],
+        always=[task_id],
     )
     await ctx.tool_metadata(title=task_id)
 

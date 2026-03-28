@@ -72,8 +72,8 @@ async def enter_worktree(
 ) -> ToolResult:
     await ctx.tool_ask(
         permission=Constants.PermissionNames.WORKTREE,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[Constants.ToolNames.ENTER_WORKTREE],
+        always=[Constants.ToolNames.ENTER_WORKTREE],
     )
 
     directory = Instance.directory()
@@ -180,8 +180,8 @@ async def exit_worktree(
 ) -> ToolResult:
     await ctx.tool_ask(
         permission=Constants.PermissionNames.WORKTREE,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[Constants.ToolNames.EXIT_WORKTREE],
+        always=[Constants.ToolNames.EXIT_WORKTREE],
     )
 
     directory = Instance.directory()

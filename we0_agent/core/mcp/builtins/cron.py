@@ -83,7 +83,7 @@ async def cron_create(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_CREATE],
-        always=["*"],
+        always=[Constants.ToolNames.CRON_CREATE],
     )
 
     session_id = ctx.tool_session_id
@@ -144,7 +144,7 @@ async def cron_delete(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_DELETE],
-        always=["*"],
+        always=[Constants.ToolNames.CRON_DELETE],
     )
 
     session_id = ctx.tool_session_id
@@ -172,7 +172,7 @@ async def cron_list(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.CRON,
         patterns=[Constants.ToolNames.CRON_LIST],
-        always=["*"],
+        always=[Constants.ToolNames.CRON_LIST],
     )
 
     session_id = ctx.tool_session_id

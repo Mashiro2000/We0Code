@@ -240,7 +240,7 @@ async def task_create(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_CREATE],
-        always=["*"],
+        always=[Constants.ToolNames.TASK_CREATE],
     )
     await ctx.tool_metadata(title=subject)
     try:
@@ -276,7 +276,7 @@ async def task_get(task_id: str, ctx: ToolContext | None = None) -> ToolResult: 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_GET],
-        always=["*"],
+        always=[Constants.ToolNames.TASK_GET],
     )
     await ctx.tool_metadata(title=task_id)
     try:
@@ -337,7 +337,7 @@ async def task_update(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_UPDATE],
-        always=["*"],
+        always=[Constants.ToolNames.TASK_UPDATE],
     )
     await ctx.tool_metadata(title=subject or task_id)
     try:
@@ -393,7 +393,7 @@ async def task_list(ctx: ToolContext | None = None) -> ToolResult:  # noqa: RUF0
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK,
         patterns=[Constants.ToolNames.TASK_LIST],
-        always=["*"],
+        always=[Constants.ToolNames.TASK_LIST],
     )
     await ctx.tool_metadata(title="Task list")
     try:

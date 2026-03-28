@@ -344,10 +344,16 @@ async def send_message(
         message: Union[str, dict],
         summary: Optional[str] = None,
 ) -> ToolResult:
+    normalized_to = to.strip()
+    if not normalized_to:
+        raise ToolError("to must not be empty")
+    if "@" in normalized_to:
+        raise ToolError('to must be a bare teammate name or "*"')
+
     await ctx.tool_ask(
         permission=Constants.PermissionNames.SEND_MESSAGE,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[normalized_to],
+        always=[normalized_to],
     )
 
     info = teammate_manager.get_by_session(ctx.tool_session_id)
@@ -357,13 +363,6 @@ async def send_message(
     team_name = info.team_name
     from_agent = info.agent_name
     from_color = info.color
-    normalized_to = to.strip()
-
-    if not normalized_to:
-        raise ToolError("to must not be empty")
-    if "@" in normalized_to:
-        raise ToolError('to must be a bare teammate name or "*"')
-
     is_broadcast = normalized_to == "*"
     if is_broadcast and isinstance(message, dict):
         raise ToolError('structured messages cannot be broadcast (to: "*")')

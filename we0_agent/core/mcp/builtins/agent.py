@@ -269,8 +269,8 @@ async def agent_tool(
 
         await ctx.tool_ask(
             permission=Constants.PermissionNames.AGENT,
-            patterns=["*"],
-            always=["*"],
+            patterns=[teammate_name],
+            always=[teammate_name],
             metadata={
                 "description": description,
                 "name": teammate_name,
@@ -441,8 +441,8 @@ async def agent_tool(
 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.AGENT,
-        patterns=["*"],
-        always=["*"],
+        patterns=[subagent_type],
+        always=[subagent_type],
         metadata={
             "description": description,
             "subagent_type": subagent_type,

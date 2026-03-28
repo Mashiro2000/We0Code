@@ -83,7 +83,7 @@ async def web_fetch(url: str, prompt: str, ctx: ToolContext) -> ToolResult:
     await ctx.tool_ask(
         permission=Constants.PermissionNames.WEB_FETCH,
         patterns=[url],
-        always=["*"],
+        always=[url],
         metadata={"url": url, "prompt": prompt[:100]},
     )
 

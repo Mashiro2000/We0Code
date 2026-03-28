@@ -353,7 +353,7 @@ async def team_create(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TEAM,
         patterns=[Constants.ToolNames.TEAM_CREATE],
-        always=["*"],
+        always=[Constants.ToolNames.TEAM_CREATE],
     )
 
     normalized_team_name = _validate_team_name(team_name)
@@ -410,7 +410,7 @@ async def team_delete(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TEAM,
         patterns=[Constants.ToolNames.TEAM_DELETE],
-        always=["*"],
+        always=[Constants.ToolNames.TEAM_DELETE],
     )
 
     resolved_team_name = await _resolve_team_delete_team_name(

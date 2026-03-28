@@ -45,7 +45,7 @@ async def task_output(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TASK_OUTPUT,
         patterns=[task_id],
-        always=["*"],
+        always=[task_id],
     )
     await ctx.tool_metadata(title=task_id)
 

@@ -66,8 +66,8 @@ Do NOT call this tool:
 async def plan_enter(ctx: ToolContext) -> ToolResult:
     await ctx.tool_ask(
         permission=Constants.PermissionNames.PLAN_ENTER,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[Constants.ToolNames.ENTER_PLAN_MODE],
+        always=[Constants.ToolNames.ENTER_PLAN_MODE],
     )
 
     session = await Session.get(ctx.tool_session_id)
@@ -189,8 +189,8 @@ async def plan_exit(ctx: ToolContext) -> ToolResult:
 
     await ctx.tool_ask(
         permission=Constants.PermissionNames.PLAN_EXIT,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[Constants.ToolNames.EXIT_PLAN_MODE],
+        always=[Constants.ToolNames.EXIT_PLAN_MODE],
     )
 
     # 创建 synthetic UserMessage 切换到 build agent

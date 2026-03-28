@@ -23,6 +23,25 @@ def build_permission_options() -> list[PermissionOption]:
     ]
 
 
+def _permission_tool_call_id(payload: PermissionAskedPayload) -> str:
+    # ACP permission prompts need a unique tool_call_id per permission request.
+    # Reusing the underlying tool call id causes clients to collapse multiple
+    # permission requests from one tool execution into a single prompt.
+    return payload.id
+
+
+def _permission_raw_input(payload: PermissionAskedPayload) -> dict[str, Any]:
+    raw_input: dict[str, Any] = {
+        "permission": payload.permission,
+        "patterns": payload.patterns,
+        "metadata": payload.metadata,
+    }
+    if payload.tool is not None:
+        raw_input["source_tool_call_id"] = payload.tool.call_id
+        raw_input["source_message_id"] = payload.tool.message_id
+    return raw_input
+
+
 def build_plan_exit_permission_options() -> list[PermissionOption]:
     return [
         PermissionOption(
@@ -51,7 +70,7 @@ def build_plan_exit_permission_options() -> list[PermissionOption]:
 def build_permission_tool_call(payload: PermissionAskedPayload) -> Any:
     if payload.permission == Constants.PermissionNames.PLAN_EXIT:
         return acp.update_tool_call(
-            tool_call_id=payload.tool.call_id if payload.tool else payload.id,
+            tool_call_id=_permission_tool_call_id(payload),
             title="Ready to code?",
             kind="switch_mode",
             status="pending",
@@ -60,15 +79,11 @@ def build_permission_tool_call(payload: PermissionAskedPayload) -> Any:
                 metadata=payload.metadata,
                 tool_name=Constants.ToolNames.EXIT_PLAN_MODE,
             ),
-            raw_input={
-                "permission": payload.permission,
-                "patterns": payload.patterns,
-                "metadata": payload.metadata,
-            },
+            raw_input=_permission_raw_input(payload),
         )
 
     return acp.update_tool_call(
-        tool_call_id=payload.tool.call_id if payload.tool else payload.id,
+        tool_call_id=_permission_tool_call_id(payload),
         title=payload.message or f"{payload.permission}: {', '.join(payload.patterns) if payload.patterns else '*'}",
         kind=tool_kind(str(payload.permission)),
         status="pending",
@@ -77,11 +92,7 @@ def build_permission_tool_call(payload: PermissionAskedPayload) -> Any:
             metadata=payload.metadata,
             tool_name=str(payload.permission),
         ),
-        raw_input={
-            "permission": payload.permission,
-            "patterns": payload.patterns,
-            "metadata": payload.metadata,
-        },
+        raw_input=_permission_raw_input(payload),
     )
 
 

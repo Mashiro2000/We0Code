@@ -97,7 +97,7 @@ async def tool_search(
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TOOL_SEARCH,
         patterns=[query],
-        always=["*"],
+        always=[query],
         metadata={"query": query},
     )
     await ctx.tool_metadata(

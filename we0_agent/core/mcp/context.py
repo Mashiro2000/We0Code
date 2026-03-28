@@ -32,6 +32,7 @@ class ToolContext(Context):
             call_id: Optional[str],
             abort: asyncio.Event,
             agent: str,
+            tool_name: Optional[str] = None,
             messages: Optional[List[Any]] = None,
             mode: AgentMode = AgentMode.TUI,
             source: Optional[ChannelSource] = None,
@@ -45,6 +46,7 @@ class ToolContext(Context):
         self._tool_call_id = call_id
         self._tool_abort = abort
         self._tool_agent = agent
+        self._tool_name = tool_name
         self._tool_messages = messages
         self._tool_mode = mode
         self._tool_source = source
@@ -72,6 +74,10 @@ class ToolContext(Context):
     @property
     def tool_agent(self) -> str:
         return self._tool_agent
+
+    @property
+    def tool_name(self) -> Optional[str]:
+        return self._tool_name
 
     @property
     def tool_parent_session_id(self) -> Optional[str]:
@@ -113,6 +119,10 @@ class ToolContext(Context):
             message: Optional[str] = None,
     ) -> Optional[str]:
         """调用 PermissionNext.ask()"""
+        resolved_patterns = patterns or ([self._tool_name] if self._tool_name else None)
+        if not resolved_patterns:
+            raise ValueError("tool_ask requires explicit patterns or a current tool_name")
+        resolved_always = always or resolved_patterns
         tool_ref = None
         if self._tool_call_id:
             tool_ref = PermissionToolRef(
@@ -124,8 +134,8 @@ class ToolContext(Context):
         feedback = await PermissionNext.ask(
             session_id=self._tool_session_id,
             permission=permission,
-            patterns=patterns or ["*"],
-            always=always or ["*"],
+            patterns=resolved_patterns,
+            always=resolved_always,
             metadata=metadata or {},
             message=message,
             tool=tool_ref,

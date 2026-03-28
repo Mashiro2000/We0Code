@@ -44,8 +44,8 @@ async def question_tool(
 ):
     await ctx.tool_ask(
         permission=Constants.PermissionNames.QUESTION,
-        patterns=[Constants.PermissionNames.ALL],
-        always=[Constants.PermissionNames.ALL],
+        patterns=[Constants.ToolNames.ASK_USER_QUESTION],
+        always=[Constants.ToolNames.ASK_USER_QUESTION],
     )
 
     tool_ref = None
