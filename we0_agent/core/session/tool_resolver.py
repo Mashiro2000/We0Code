@@ -137,13 +137,13 @@ class ToolResolver:
     def supports_feature(provider_id: str, model_id: str, feature: str) -> bool:
         """判断指定 provider/model 是否支持某个 feature。
 
-        按 provider family match case 分支，anthropic / openai 细查 model features，
+        按 provider family match case 分支，anthropic 细查 model features，
         其余 family 一律返回 False。查找异常静默降级。
         """
         try:
             provider = model_card_manager.get_active_provider(provider_id)
             match provider.family:
-                case "anthropic" | "openai":
+                case "anthropic":
                     return model_card_manager.find_model(model_id, provider_id).supports(feature)
                 case _:
                     return False

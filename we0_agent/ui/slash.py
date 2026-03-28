@@ -1,5 +1,6 @@
 import asyncio
 import shlex
+import shutil
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from prompt_toolkit.enums import EditingMode
+from prompt_toolkit.formatted_text import FormattedText
 from pydantic import BaseModel, ConfigDict, Field
 from rich import box
 from rich.console import Group, RenderableType
@@ -25,7 +27,10 @@ from we0_agent.core.session.message import FileDiff, MessageModel, TextPart, Use
 from we0_agent.core.session.revert import SessionRevert, compute_diff
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.ui.console import console
-from we0_agent.ui.keyboard import KeyboardListener, KeyEvent
+from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
+from we0_agent.ui.keyboard import KeyboardListener, KeyEvent, KeyInput
+from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
+from we0_agent.ui.provider_panel import ProviderPanel, ProviderPanelController
 from we0_agent.ui.panel_search import PanelSearchRenderer, PanelSearchState
 from we0_agent.ui.transcript import repaint_session_transcript, reset_terminal_view
 from we0_agent.ui.welcome import print_welcome_card
@@ -461,6 +466,359 @@ async def _run_btw_panel(panel: "BtwPanel", request: Coroutine[Any, Any, Any]) -
             result_task.cancel()
             with suppress(asyncio.CancelledError):
                 await result_task
+
+
+def _panel_dimensions() -> tuple[int, int]:
+    size = shutil.get_terminal_size((120, 40))
+    width = max(size.columns - 2, 40)
+    height = max(size.lines - 4, 10)
+    return width, height
+
+
+def _formatted_text_to_renderable(value: FormattedText) -> RenderableType:
+    def _rich_style(style: str) -> str:
+        tokens: list[str] = []
+        for token in (style or "").split():
+            if token.startswith("fg:"):
+                tokens.append(token[3:])
+            elif token.startswith("bg:"):
+                tokens.append(f"on {token[3:]}")
+            elif token == "noreverse":
+                continue
+            else:
+                tokens.append(token)
+        return " ".join(tokens)
+
+    lines: list[Text] = [Text()]
+    for style, fragment, *_ in value:
+        parts = str(fragment).split("\n")
+        rich_style = _rich_style(style)
+        for index, part in enumerate(parts):
+            if part:
+                lines[-1].append(part, style=rich_style)
+            if index != len(parts) - 1:
+                lines.append(Text())
+    if len(lines) == 1:
+        return lines[0]
+    return Group(*lines)
+
+
+async def _run_config_panel(app: "Shell") -> None:
+    controller = ConfigPanelController()
+    toast_text = ""
+
+    panel = ConfigPanel(controller, notify=lambda _message: None)
+    controller.open()
+    panel.open()
+
+    with Live(
+        console=console,
+        refresh_per_second=15,
+        transient=True,
+        vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            width, height = _panel_dimensions()
+            live.update(
+                _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                refresh=True,
+            )
+            while controller.is_open:
+                event = await listener.get()
+
+                if panel.is_search_active:
+                    if event == KeyEvent.ESCAPE:
+                        panel.clear_search()
+                    elif event == KeyEvent.BACKSPACE:
+                        panel.search_backspace()
+                    elif event == KeyEvent.SPACE:
+                        panel.search_input(" ")
+                    elif event in (KeyEvent.ENTER, KeyEvent.DOWN):
+                        panel.accept_search_selection()
+                    elif isinstance(event, str) and len(event) == 1 and event.isprintable():
+                        panel.search_input(event)
+                    width, height = _panel_dimensions()
+                    live.update(
+                        _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                        refresh=True,
+                    )
+                    continue
+
+                if event == KeyEvent.CTRL_S:
+                    panel.save(close_after_save=False)
+                    sync_runtime = getattr(app, "_sync_session_runtime_preferences", None)
+                    if callable(sync_runtime):
+                        await sync_runtime(getattr(app, "_session_id", None))
+                    if not controller.is_open:
+                        return
+                elif event == KeyEvent.ESCAPE:
+                    if panel.in_detail:
+                        panel.go_back()
+                    else:
+                        panel.close()
+                        return
+                elif event == KeyEvent.BACKSPACE:
+                    if panel.view == "language":
+                        panel.language_backspace()
+                elif event == KeyEvent.SPACE:
+                    if panel.view == "language":
+                        panel.language_input(" ")
+                    else:
+                        panel.activate()
+                elif event in (KeyEvent.ENTER, KeyEvent.TAB):
+                    if panel.view == "language":
+                        panel.language_confirm()
+                    elif panel.view == "model":
+                        panel.model_confirm()
+                    else:
+                        panel.activate()
+                elif event == KeyEvent.UP or (isinstance(event, str) and event.lower() == "k"):
+                    panel.move(-1)
+                elif event == KeyEvent.DOWN or (isinstance(event, str) and event.lower() == "j"):
+                    panel.move(1)
+                elif isinstance(event, str):
+                    if event == "/" and panel.is_searchable and not panel.is_search_active:
+                        panel.start_search()
+                    elif panel.view == "language" and len(event) == 1 and event.isprintable():
+                        panel.language_input(event)
+
+                width, height = _panel_dimensions()
+                live.update(
+                    _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                    refresh=True,
+                )
+
+
+async def _run_provider_panel(app: "Shell") -> None:
+    controller = ProviderPanelController()
+    toast_text = ""
+    refresh_requested = False
+
+    def _notify(_message: str) -> None:
+        nonlocal refresh_requested
+        refresh_requested = True
+
+    def _request_refresh() -> None:
+        nonlocal refresh_requested
+        refresh_requested = True
+
+    panel = ProviderPanel(
+        controller,
+        notify=_notify,
+        request_refresh=_request_refresh,
+    )
+    panel.open()
+    await panel.refresh()
+
+    with Live(
+        console=console,
+        refresh_per_second=15,
+        transient=True,
+        vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            key_task: asyncio.Task[KeyInput] | None = asyncio.create_task(listener.get())
+            width, height = _panel_dimensions()
+            live.update(
+                _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                refresh=True,
+            )
+            try:
+                while controller.is_open:
+                    done, _pending = await asyncio.wait(
+                        {key_task},
+                        timeout=0.08,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+
+                    if refresh_requested:
+                        refresh_requested = False
+                        width, height = _panel_dimensions()
+                        live.update(
+                            _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                            refresh=True,
+                        )
+
+                    if key_task not in done:
+                        continue
+
+                    event = key_task.result()
+                    key_task = asyncio.create_task(listener.get())
+
+                    if panel.is_search_active:
+                        if event == KeyEvent.ESCAPE:
+                            panel.clear_search()
+                        elif event == KeyEvent.BACKSPACE:
+                            panel.search_backspace()
+                        elif event == KeyEvent.SPACE:
+                            panel.search_input(" ")
+                        elif event in (KeyEvent.ENTER, KeyEvent.DOWN):
+                            panel.accept_search_selection()
+                        elif isinstance(event, str) and len(event) == 1 and event.isprintable():
+                            panel.search_input(event)
+                        width, height = _panel_dimensions()
+                        live.update(
+                            _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                            refresh=True,
+                        )
+                        continue
+
+                    if event == KeyEvent.CTRL_S:
+                        await panel.save()
+                        sync_runtime = getattr(app, "_sync_session_runtime_preferences", None)
+                        if callable(sync_runtime):
+                            await sync_runtime(getattr(app, "_session_id", None))
+                    elif event == KeyEvent.CTRL_Y:
+                        if panel.is_provider_edit_open or panel.is_custom_provider_open:
+                            panel.reveal_custom_provider_api_key()
+                    elif event == KeyEvent.ESCAPE:
+                        if panel.in_detail:
+                            panel.go_back()
+                        else:
+                            panel.close()
+                            return
+                    elif event == KeyEvent.BACKSPACE:
+                        if panel.is_provider_edit_open:
+                            panel.provider_edit_backspace()
+                        elif panel.is_custom_provider_open:
+                            panel.custom_provider_backspace()
+                        elif panel.in_detail:
+                            panel.go_back()
+                    elif event == KeyEvent.SPACE:
+                        if panel.is_provider_edit_open:
+                            panel.provider_edit_space()
+                        elif panel.is_custom_provider_open:
+                            panel.custom_provider_space()
+                        elif panel.is_model_features_open:
+                            await panel.activate_selected()
+                    elif event == KeyEvent.ENTER:
+                        await panel.activate_selected()
+                    elif event == KeyEvent.TAB:
+                        if panel.is_provider_edit_open or panel.is_custom_provider_open:
+                            pass
+                        else:
+                            panel.move(1)
+                    elif event == KeyEvent.UP or (isinstance(event, str) and event.lower() == "k"):
+                        panel.move(-1)
+                    elif event == KeyEvent.DOWN or (isinstance(event, str) and event.lower() == "j"):
+                        panel.move(1)
+                    elif isinstance(event, str):
+                        if event == "/" and panel.is_searchable and not panel.is_search_active:
+                            panel.start_search()
+                        elif panel.is_provider_edit_open and len(event) == 1 and event.isprintable():
+                            panel.provider_edit_input(event)
+                        elif panel.is_custom_provider_open and len(event) == 1 and event.isprintable():
+                            panel.custom_provider_input(event)
+
+                    width, height = _panel_dimensions()
+                    live.update(
+                        _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                        refresh=True,
+                    )
+            finally:
+                if key_task is not None and not key_task.done():
+                    key_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await key_task
+
+
+async def _run_mcp_panel(app: "Shell") -> None:
+    controller = McpPanelController()
+    toast_text = ""
+    refresh_requested = False
+
+    def _notify(_message: str) -> None:
+        nonlocal refresh_requested
+        refresh_requested = True
+
+    panel = McpPanel(controller, notify=_notify)
+    panel.open()
+    await panel.refresh()
+
+    with Live(
+        console=console,
+        refresh_per_second=15,
+        transient=True,
+        vertical_overflow="crop",
+    ) as live:
+        async with _keyboard_listener() as listener:
+            key_task: asyncio.Task[KeyInput] | None = asyncio.create_task(listener.get())
+            width, height = _panel_dimensions()
+            live.update(
+                _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                refresh=True,
+            )
+            try:
+                while controller.is_open:
+                    done, _pending = await asyncio.wait(
+                        {key_task},
+                        timeout=0.08,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+
+                    if refresh_requested:
+                        refresh_requested = False
+                        width, height = _panel_dimensions()
+                        live.update(
+                            _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                            refresh=True,
+                        )
+
+                    if key_task not in done:
+                        continue
+
+                    event = key_task.result()
+                    key_task = asyncio.create_task(listener.get())
+
+                    if panel.is_search_active:
+                        if event == KeyEvent.ESCAPE:
+                            panel.clear_search()
+                        elif event == KeyEvent.BACKSPACE:
+                            panel.search_backspace()
+                        elif event == KeyEvent.SPACE:
+                            panel.search_input(" ")
+                        elif event in (KeyEvent.ENTER, KeyEvent.DOWN):
+                            panel.accept_search_selection()
+                        elif isinstance(event, str) and len(event) == 1 and event.isprintable():
+                            panel.search_input(event)
+                        width, height = _panel_dimensions()
+                        live.update(
+                            _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                            refresh=True,
+                        )
+                        continue
+
+                    if event == KeyEvent.ESCAPE:
+                        if panel.in_detail:
+                            panel.go_back()
+                        else:
+                            panel.close()
+                            return
+                    elif event == KeyEvent.BACKSPACE:
+                        if panel.in_detail:
+                            panel.go_back()
+                    elif event == KeyEvent.ENTER:
+                        await panel.activate_selected()
+                    elif event == KeyEvent.TAB:
+                        panel.move(1)
+                    elif event == KeyEvent.UP or (isinstance(event, str) and event.lower() == "k"):
+                        panel.move(-1)
+                    elif event == KeyEvent.DOWN or (isinstance(event, str) and event.lower() == "j"):
+                        panel.move(1)
+                    elif isinstance(event, str):
+                        if event == "/" and panel.is_searchable and not panel.is_search_active:
+                            panel.start_search()
+
+                    width, height = _panel_dimensions()
+                    live.update(
+                        _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
+                        refresh=True,
+                    )
+            finally:
+                if key_task is not None and not key_task.done():
+                    key_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await key_task
 
 
 async def _pick_model(
@@ -1107,69 +1465,6 @@ def exit(app: "Shell", args: str) -> None:  # noqa: A001
     raise ShellExit()
 
 
-@registry.command(aliases=["h", "?"])
-@shell_mode_registry.command(aliases=["h", "?"])
-def help(app: "Shell", args: str) -> None:  # noqa: A001
-    """Show help information"""
-    from rich.console import Group, RenderableType
-    from rich.table import Table
-    from rich.text import Text
-
-    available = getattr(app, "available_slash_commands", None)
-    cmds: list[SlashCommand]
-    if isinstance(available, dict):
-        cmds = sorted(
-            [cmd for cmd in available.values() if isinstance(cmd, SlashCommand)],
-            key=lambda item: item.name,
-        )
-    else:
-        cmds = registry.list_commands()
-
-    shortcuts = [
-        ("Ctrl-G", "Switch agent/shell"),
-        ("Shift-Tab", "Cycle mode"),
-        ("Tab", "Complete slash/file"),
-        ("Ctrl-X", "@file line selector"),
-        ("Ctrl-C", "Clear input"),
-        ("Ctrl-D", "Exit"),
-    ]
-
-    shortcut_table = Table.grid(expand=True, padding=(0, 2))
-    shortcut_table.add_column(style="bold yellow", no_wrap=True, ratio=1)
-    shortcut_table.add_column(style="grey62", ratio=3)
-    for key, desc in shortcuts:
-        shortcut_table.add_row(key, desc)
-
-    command_table = Table.grid(expand=True, padding=(0, 2))
-    command_table.add_column(style="bold cyan", no_wrap=True, ratio=1)
-    command_table.add_column(style="grey62", ratio=3)
-    for cmd in cmds:
-        command_table.add_row(cmd.slash_name(), cmd.description)
-
-    lines: list[RenderableType] = [
-        Text.from_markup("[bold white]Quick Help[/bold white]"),
-        Text.from_markup("[grey50]Type [bold]/[/bold] to browse commands. Use [bold]Tab[/bold] to complete.[/grey50]"),
-        Text(""),
-        Text.from_markup("[bold]Keys[/bold]"),
-        shortcut_table,
-    ]
-    if cmds:
-        lines.extend([
-            Text(""),
-            Text.from_markup("[bold]Commands[/bold]"),
-            command_table,
-        ])
-
-    console.print(
-        Panel(
-            Group(*lines),
-            title="[bold cyan]/help[/bold cyan]",
-            border_style="cyan",
-            padding=(0, 1),
-        )
-    )
-
-
 @registry.command
 @shell_mode_registry.command
 async def new(app: "Shell", args: str) -> None:
@@ -1267,7 +1562,7 @@ async def mcp(app: "Shell", args: str) -> None:
             return
         console.print("[grey50]Usage: /mcp [enable|disable <server-name>][/grey50]")
         return
-    app.open_mcp_panel()
+    await _run_mcp_panel(app)
 
 
 @registry.command
@@ -1275,7 +1570,7 @@ async def provider(app: "Shell", args: str) -> None:
     """Manage providers"""
     raw = args.strip()
     if not raw:
-        app.open_provider_panel()
+        await _run_provider_panel(app)
         return
 
     try:
@@ -1396,9 +1691,11 @@ async def provider(app: "Shell", args: str) -> None:
 
 
 @registry.command
-def config(app: "Shell", args: str) -> None:
+async def config(app: "Shell", args: str) -> None:
     """Open config panel"""
-    app.open_config_panel()
+    if args.strip():
+        console.print("[grey50]/config does not take arguments[/grey50]")
+    await _run_config_panel(app)
 
 
 @registry.command

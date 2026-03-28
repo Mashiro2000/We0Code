@@ -1339,8 +1339,7 @@ class ProviderPanel:
             state=self._provider_search,
             placeholder="providers",
         )
-        dirty = " *" if self.has_changes else ""
-        lines.append(("bold fg:#ffffff", f"  Manage providers{dirty}"))
+        lines.append(("bold fg:#ffffff", f"  Manage providers{self._dirty_suffix()}"))
         provider_count = len(self._snapshot.items) + len(self._custom_provider_drafts)
         lines.append(("fg:#d1d5db", f"  {provider_count} provider" + ("s" if provider_count != 1 else "")))
 
@@ -1405,7 +1404,7 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", f"  {item.provider_id}"))
+        lines.append(("bold fg:#ffffff", f"  {item.provider_id}{self._dirty_suffix()}"))
         lines.append(("", ""))
         lines.append(("fg:#d1d5db", f"  Status: {self._status_text(item)}"))
         lines.append(("fg:#d1d5db", f"  Scope: {item.source_scope}"))
@@ -1455,7 +1454,7 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", f"  Edit provider: {item.provider_id}"))
+        lines.append(("bold fg:#ffffff", f"  Edit provider: {item.provider_id}{self._dirty_suffix()}"))
         lines.append(("fg:#d1d5db", "  User scope"))
         lines.append(("", ""))
         lines.append(("fg:#d1d5db", f"  Provider ID: {item.provider_id}"))
@@ -1517,7 +1516,7 @@ class ProviderPanel:
             state=self._family_search,
             placeholder="families",
         )
-        lines.append(("bold fg:#ffffff", f"  Choose family for {item.provider_id}"))
+        lines.append(("bold fg:#ffffff", f"  Choose family for {item.provider_id}{self._dirty_suffix()}"))
         lines.append((
             "fg:#d1d5db",
             f"  {len(self._visible_family_options())} shown · {len(CUSTOM_PROVIDER_FAMILIES)} supported",
@@ -1573,7 +1572,7 @@ class ProviderPanel:
             state=self._model_search,
             placeholder="models",
         )
-        lines.append(("bold fg:#ffffff", f"  Models for {item.provider_id}"))
+        lines.append(("bold fg:#ffffff", f"  Models for {item.provider_id}{self._dirty_suffix()}"))
         models = self._visible_models(item)
         lines.append((
             "fg:#d1d5db",
@@ -1625,7 +1624,7 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", "  Custom provider"))
+        lines.append(("bold fg:#ffffff", f"  Custom provider{self._dirty_suffix()}"))
         lines.append(("fg:#d1d5db", "  User scope · fetch models after saving"))
         lines.append(("", ""))
         for index, field_name in enumerate(CUSTOM_PROVIDER_FIELDS):
@@ -1680,7 +1679,7 @@ class ProviderPanel:
             state=self._family_search,
             placeholder="families",
         )
-        lines.append(("bold fg:#ffffff", "  Choose family"))
+        lines.append(("bold fg:#ffffff", f"  Choose family{self._dirty_suffix()}"))
         lines.append(("fg:#d1d5db", f"  {len(self._visible_family_options())} shown · {len(CUSTOM_PROVIDER_FAMILIES)} supported"))
         lines.append(("", ""))
 
@@ -1737,7 +1736,7 @@ class ProviderPanel:
         thinking = "configured" if model.model_options.thinking is not None else "none"
         reasoning_effort = model.model_options.reasoning_effort or "inherit"
         verbosity = model.model_options.verbosity or "inherit"
-        lines.append(("bold fg:#ffffff", f"  {model.model_id}"))
+        lines.append(("bold fg:#ffffff", f"  {model.model_id}{self._dirty_suffix()}"))
         lines.append(("", ""))
         lines.append(("fg:#d1d5db", f"  Active: {_model_active_value(model.enabled)}"))
         lines.append(("fg:#d1d5db", f"  Provider: {item.provider_id}"))
@@ -1799,7 +1798,7 @@ class ProviderPanel:
             state=self._feature_search,
             placeholder="features",
         )
-        lines.append(("bold fg:#ffffff", f"  Features for {model.model_id}"))
+        lines.append(("bold fg:#ffffff", f"  Features for {model.model_id}{self._dirty_suffix()}"))
         lines.append(("fg:#d1d5db", f"  {len(tuple(model.features or ()))} selected · {len(MODEL_FEATURE_CHOICES)} available"))
         lines.append(("", ""))
         features = self._visible_feature_choices()
@@ -1831,6 +1830,9 @@ class ProviderPanel:
             draft = ProviderPanelDraft()
             self._drafts[provider_id] = draft
         return draft
+
+    def _dirty_suffix(self) -> str:
+        return " *" if self.has_changes else ""
 
     def _prune_draft(self, provider_id: str) -> None:
         draft = self._drafts.get(provider_id)

@@ -204,6 +204,9 @@ class ConfigPanel:
     def refresh(self) -> None:
         self._items = build_config_items(self._draft)
 
+    def _dirty_suffix(self) -> str:
+        return " *" if self._draft.has_changes else ""
+
     def move(self, delta: int) -> None:
         if self._view == "list":
             items = self._visible_items()
@@ -301,10 +304,11 @@ class ConfigPanel:
             self._view = "model"
             return
 
-    def save(self) -> str:
+    def save(self, *, close_after_save: bool = True) -> str:
         """Persist draft to settings file."""
         if not self._draft.has_changes:
-            self.close()
+            if close_after_save:
+                self.close()
             return "No changes"
         settings = SettingsStore.current()
         if self._draft.auto_compact is not None:
@@ -325,7 +329,9 @@ class ConfigPanel:
             settings.chat.tiers.max = ModelRef(provider=self._draft.tier_max_provider, model=self._draft.tier_max_model)
         SettingsStore.save(settings)
         self._draft = ConfigDraft()
-        self.close()
+        self.refresh()
+        if close_after_save:
+            self.close()
         return "Config saved"
 
     def go_back(self) -> None:
@@ -395,11 +401,10 @@ class ConfigPanel:
             placeholder="settings",
         )
 
-        dirty = " *" if self._draft.has_changes else ""
-        lines.append(("bold fg:#ffffff", f"  Config{dirty}"))
+        lines.append(("bold fg:#ffffff", f"  Config{self._dirty_suffix()}"))
         lines.append(("", ""))
 
-        value_col = max(width - 20, 20)
+        value_col = min(max(width // 2 + 6, 28), max(width - 20, 20))
         visible_items = self._visible_items()
         for idx, item in enumerate(visible_items):
             focused = idx == self._selected_index
@@ -432,7 +437,7 @@ class ConfigPanel:
         if toast_text:
             lines.append(("fg:#9ca3af", toast_text))
             lines.append(("", ""))
-        lines.append(("bold fg:#ffffff", "  Language"))
+        lines.append(("bold fg:#ffffff", f"  Language{self._dirty_suffix()}"))
         lines.append(("", ""))
         lines.append(("fg:#d1d5db", "  Enter your preferred response and voice language:"))
         lines.append(("", ""))
@@ -454,7 +459,6 @@ class ConfigPanel:
         if toast_text:
             lines.append(("fg:#9ca3af", toast_text))
             lines.append(("", ""))
-
         title = "Model" if self._model_target == "model" else f"Tier: {self._model_target.replace('tier_', '')}"
         PanelSearchRenderer.append_search_box(
             lines,
@@ -462,7 +466,7 @@ class ConfigPanel:
             state=self._model_search,
             placeholder="models",
         )
-        lines.append(("bold fg:#ffffff", f"  Choose {title}"))
+        lines.append(("bold fg:#ffffff", f"  Choose {title}{self._dirty_suffix()}"))
         lines.append(("", ""))
 
         choices = self._visible_model_choices()

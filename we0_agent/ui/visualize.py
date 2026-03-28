@@ -475,6 +475,13 @@ class _PermissionPanel:
             return typed
         return ""
 
+    def _hint_text(self) -> str:
+        if self.is_editing_selected_input():
+            return "Type note · Enter finish editing · Esc back"
+        if self.supports_selected_input():
+            return "↑/↓ navigate · Tab edit note · Enter confirm · Esc reject"
+        return "↑/↓ navigate · Enter confirm · Esc reject"
+
     def render(self) -> RenderableType:
         lines: list[RenderableType] = []
 
@@ -505,7 +512,7 @@ class _PermissionPanel:
             lines.append(t)
 
         lines.append(Text(""))
-        lines.append(Text("Type note directly · ↑/↓ navigate · Enter confirm · Esc reject", style="dim"))
+        lines.append(Text(self._hint_text(), style="dim"))
 
         return Panel(
             Group(*lines),
@@ -544,20 +551,16 @@ class _PermissionPanel:
         return self._editing_input_idx == self.selected and self._supports_inline_input(self.selected)
 
     def append_selected_input_text(self, text: str) -> None:
-        if not self.supports_selected_input():
-            return
         if not self.is_editing_selected_input():
-            self.begin_selected_input_edit()
+            return
         clean = "".join(ch for ch in text if ch.isprintable())
         if not clean:
             return
         self._inputs[self.selected] = self._inputs.get(self.selected, "") + clean
 
     def pop_selected_input_char(self) -> None:
-        if not self.supports_selected_input():
-            return
         if not self.is_editing_selected_input():
-            self.begin_selected_input_edit()
+            return
         current = self._inputs.get(self.selected, "")
         self._inputs[self.selected] = current[:-1]
 
@@ -2371,35 +2374,44 @@ class LiveView:
                 panel.move_down()
                 self._need_recompose = True
             case KeyEvent.ENTER:
-                await self.submit_permission()
+                if panel.is_editing_selected_input():
+                    panel.end_selected_input_edit()
+                    self._need_recompose = True
+                else:
+                    await self.submit_permission()
             case KeyEvent.TAB:
-                panel.begin_selected_input_edit()
-                self._need_recompose = True
+                if panel.supports_selected_input():
+                    panel.begin_selected_input_edit()
+                    self._need_recompose = True
             case KeyEvent.ESCAPE:
-                await self.submit_permission(2)
-            case KeyEvent.BACKSPACE if panel.supports_selected_input():
+                if panel.is_editing_selected_input():
+                    panel.end_selected_input_edit()
+                    self._need_recompose = True
+                else:
+                    await self.submit_permission(2)
+            case KeyEvent.BACKSPACE if panel.is_editing_selected_input():
                 panel.pop_selected_input_char()
                 self._need_recompose = True
-            case KeyEvent.SPACE if panel.supports_selected_input():
+            case KeyEvent.SPACE if panel.is_editing_selected_input():
                 panel.append_selected_input_text(" ")
                 self._need_recompose = True
-            case KeyEvent.NUM_1 if panel.supports_selected_input():
+            case KeyEvent.NUM_1 if panel.is_editing_selected_input():
                 panel.append_selected_input_text("1")
                 self._need_recompose = True
-            case KeyEvent.NUM_2 if panel.supports_selected_input():
+            case KeyEvent.NUM_2 if panel.is_editing_selected_input():
                 panel.append_selected_input_text("2")
                 self._need_recompose = True
-            case KeyEvent.NUM_3 if panel.supports_selected_input():
+            case KeyEvent.NUM_3 if panel.is_editing_selected_input():
                 panel.append_selected_input_text("3")
                 self._need_recompose = True
-            case KeyEvent.NUM_4 if panel.supports_selected_input():
+            case KeyEvent.NUM_4 if panel.is_editing_selected_input():
                 panel.append_selected_input_text("4")
                 self._need_recompose = True
-            case KeyEvent.NUM_5 if panel.supports_selected_input():
+            case KeyEvent.NUM_5 if panel.is_editing_selected_input():
                 panel.append_selected_input_text("5")
                 self._need_recompose = True
             case _ if (
-                    panel.supports_selected_input()
+                    panel.is_editing_selected_input()
                     and isinstance(event, str)
                     and not event.startswith("Ctrl")
                     and event.isprintable()
@@ -2408,6 +2420,34 @@ class LiveView:
                 self._need_recompose = True
             case _:
                 return
+
+    async def _handle_question_panel_key(
+            self,
+            live: Live,
+            listener: KeyboardListener,
+            event: KeyInput,
+    ) -> bool:
+        panel = self._question_panel
+        if panel is None:
+            return False
+
+        if panel.needs_external_text_prompt(event):
+            await self._edit_question_input(live, listener)
+            if self._question_panel is not None:
+                self._sync_question_input_from_panel()
+            self._sync_processing_pause_state()
+            self._need_recompose = True
+            return True
+
+        still_active = panel.handle_key(event)
+        if not still_active:
+            self._question_panel = None
+            self._question_input_buffer = ""
+        else:
+            self._sync_question_input_from_panel()
+        self._sync_processing_pause_state()
+        self._need_recompose = True
+        return True
 
     def submit_question(self, idx: int | None = None) -> None:
         if self._question_panel is None:
@@ -2605,55 +2645,10 @@ class LiveView:
                             return
 
                     if self._question_panel is not None:
-                        panel = self._question_panel
-                        if panel.needs_external_text_prompt(event):
-                            await self._edit_question_input(live, _listener)
-                            if self._question_panel is not None:
-                                self._sync_question_input_from_panel()
-                            self._sync_processing_pause_state()
+                        await self._handle_question_panel_key(live, _listener, event)
+                        if self._need_recompose:
                             live.update(self.compose(), refresh=True)
-                            return
-                        if panel.is_type_option_focused():
-                            match event:
-                                case KeyEvent.ENTER:
-                                    panel.commit_focused_type_text()
-                                case KeyEvent.BACKSPACE:
-                                    self._pop_question_input_char()
-                                case KeyEvent.SPACE:
-                                    self._append_question_input_text(" ")
-                                case KeyEvent.NUM_1:
-                                    self._append_question_input_text("1")
-                                case KeyEvent.NUM_2:
-                                    self._append_question_input_text("2")
-                                case KeyEvent.NUM_3:
-                                    self._append_question_input_text("3")
-                                case KeyEvent.NUM_4:
-                                    self._append_question_input_text("4")
-                                case KeyEvent.NUM_5:
-                                    self._append_question_input_text("5")
-                                case _ if isinstance(event, str):
-                                    self._append_question_input_text(event)
-                                case _:
-                                    still_active = panel.handle_key(event)
-                                    if not still_active:
-                                        self._question_panel = None
-                                        self._question_input_buffer = ""
-                                    else:
-                                        self._sync_question_input_from_panel()
-                                    self._sync_processing_pause_state()
-                                    live.update(self.compose(), refresh=True)
-                                    return
-                        else:
-                            still_active = panel.handle_key(event)
-                            if not still_active:
-                                self._question_panel = None
-                                self._question_input_buffer = ""
-                            else:
-                                self._sync_question_input_from_panel()
-                        self._sync_processing_pause_state()
-                        if self._question_panel is not None:
-                            self._sync_question_input_from_panel()
-                        live.update(self.compose(), refresh=True)
+                            self._need_recompose = False
                         return
 
                     # 权限面板

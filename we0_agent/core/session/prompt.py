@@ -662,13 +662,6 @@ class SessionPrompt:
                                 model_id=last_user.model.model_id)
                         )
 
-                    # ============================================================
-                    # NOTE: 我们明确不实现 /command 和 @agent 方案。
-                    # TS 原版 L352-526 的 subtask 路径（SubtaskPart）已删除。
-                    # 子 agent 仅通过 LLM 自主 tool_call TaskTool 触发，
-                    # 走标准工具执行流程，不需要 prompt loop 层面的特殊处理。
-                    # ============================================================
-
                     # --- 5. Handle compaction task ---
                     task = tasks[-1] if tasks else None
                     if isinstance(task, CompactionPart):

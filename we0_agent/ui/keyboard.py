@@ -21,6 +21,8 @@ class KeyEvent(Enum):
     SPACE = auto()
     CTRL_A = auto()
     CTRL_E = auto()
+    CTRL_S = auto()
+    CTRL_Y = auto()
     NUM_1 = auto()
     NUM_2 = auto()
     NUM_3 = auto()
@@ -154,7 +156,15 @@ def _listen_for_keyboard_unix(
     fd = sys.stdin.fileno()
     oldterm = termios.tcgetattr(fd)
     rawattr = termios.tcgetattr(fd)
-    rawattr[3] = rawattr[3] & ~termios.ICANON & ~termios.ECHO
+    # Disable software flow control so Ctrl-S / Ctrl-Q reach the app instead of
+    # freezing terminal output.
+    rawattr[0] = rawattr[0] & ~termios.IXON & ~termios.IXOFF
+    # Disable signal-generating control chars and BSD/macOS extended line
+    # discipline so Ctrl-Y/Ctrl-Z don't suspend the whole process while the
+    # slash-panel listeners own the terminal.
+    rawattr[3] = rawattr[3] & ~termios.ICANON & ~termios.ECHO & ~termios.ISIG
+    if hasattr(termios, "IEXTEN"):
+        rawattr[3] = rawattr[3] & ~termios.IEXTEN
     rawattr[6][termios.VMIN] = 0
     rawattr[6][termios.VTIME] = 0
     raw_enabled = False
@@ -240,6 +250,10 @@ def _listen_for_keyboard_unix(
                 emit(KeyEvent.CTRL_A)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
+            elif c == b"\x13":  # Ctrl+S
+                emit(KeyEvent.CTRL_S)
+            elif c == b"\x19":  # Ctrl+Y
+                emit(KeyEvent.CTRL_Y)
             elif c == b"\x03":  # Ctrl+C
                 emit("CtrlC")
             elif c in (b"\x7f", b"\x08"):
@@ -341,6 +355,10 @@ def _listen_for_keyboard_windows(
                 emit(KeyEvent.CTRL_A)
             elif c == b"\x05":  # Ctrl+E
                 emit(KeyEvent.CTRL_E)
+            elif c == b"\x13":  # Ctrl+S
+                emit(KeyEvent.CTRL_S)
+            elif c == b"\x19":  # Ctrl+Y
+                emit(KeyEvent.CTRL_Y)
             elif c == b"\x03":  # Ctrl+C
                 emit("CtrlC")
             elif c in (b"\x08", b"\x7f"):
