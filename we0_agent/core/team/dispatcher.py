@@ -10,6 +10,7 @@ from we0_agent.core.agent.agent import Agent as _Agent
 from we0_agent.core.background.session_dispatcher import BaseSessionDispatcher
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.message import MessageModel, TimeCreated, UserMessage
+from we0_agent.core.session.foreground_session import foreground_session_store
 from we0_agent.core.session.processor import ascending_id, _now
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.status import SessionStatus
@@ -75,10 +76,9 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
     @staticmethod
     def _sender_from_unread(unread: list["InboxMessage"]) -> str:
         senders = {
-            str(getattr(message, "from_agent", "")).strip()
+            str(message.from_agent).strip()
             for message in unread
-            if str(getattr(message, "from_agent", "")).strip() and str(
-                getattr(message, "from_agent", "")).strip() != "team-lead"
+            if str(message.from_agent).strip() and str(message.from_agent).strip() != "team-lead"
         }
         if len(senders) == 1:
             return next(iter(senders))
@@ -200,6 +200,14 @@ class TeamMessageDispatcher(BaseSessionDispatcher[TeamMessageNotification]):
                 "message_id": msg_id,
                 "session_id": session_id,
             }))
+
+        if foreground_session_store.is_foreground(session_id):
+            logger.info(
+                "[TeamMessage] session already foreground, skipping auto-resume -> session={} team={}",
+                session_id,
+                payload.team_name,
+            )
+            return
 
         from we0_agent.common.domain.entities.loop_input import LoopInput
         from we0_agent.core.session.prompt import SessionPrompt

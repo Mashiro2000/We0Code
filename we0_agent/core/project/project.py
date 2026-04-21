@@ -3,11 +3,12 @@ import hashlib
 import os
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import ClassVar, Optional
 
 from loguru import logger
 from pydantic import BaseModel
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.core.utils.filesystem import Filesystem
 from we0_agent.core.utils.git import git
 
@@ -24,6 +25,43 @@ class DirectoryResult(BaseModel):
 
 
 class Project:
+    _directory_cache: ClassVar[dict[tuple[str, str, str], DirectoryResult]] = {}
+    _pending_resolutions: ClassVar[dict[tuple[str, str, str], asyncio.Task[DirectoryResult]]] = {}
+
+    @staticmethod
+    def _global_we0claw_root() -> str:
+        return Path(Constants.PathConstants.We0clawDir).expanduser().resolve().as_posix()
+
+    @staticmethod
+    def _profiles_root() -> str:
+        return Path(Constants.PathConstants.ProfilesPath).expanduser().resolve().as_posix()
+
+    @classmethod
+    def _cache_key(cls, directory: str) -> tuple[str, str, str]:
+        normalized = os.path.abspath(directory)
+        return (
+            normalized,
+            cls._global_we0claw_root(),
+            cls._profiles_root(),
+        )
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        cls._directory_cache.clear()
+        cls._pending_resolutions.clear()
+
+    @staticmethod
+    def _we0_profile_root(directory: str) -> str | None:
+        profiles_root = Path(Project._profiles_root())
+        target = Path(directory).expanduser().resolve()
+        try:
+            relative = target.relative_to(profiles_root)
+        except ValueError:
+            return None
+        if not relative.parts:
+            return None
+        return (profiles_root / relative.parts[0]).as_posix()
+
     @staticmethod
     def directory_id(directory: str) -> str:
         normalized = os.path.abspath(directory)
@@ -43,7 +81,37 @@ class Project:
     @classmethod
     async def from_directory(cls, directory: str) -> DirectoryResult:
         directory = os.path.abspath(directory)
-        logger.debug(f"from_directory: {directory}")
+        cache_key = cls._cache_key(directory)
+        cached = cls._directory_cache.get(cache_key)
+        if cached is not None:
+            return cached.model_copy(deep=True)
+
+        pending = cls._pending_resolutions.get(cache_key)
+        if pending is None:
+            logger.debug(f"from_directory: {directory}")
+            pending = asyncio.create_task(cls._resolve_uncached(directory))
+            cls._pending_resolutions[cache_key] = pending
+
+        try:
+            resolved = await pending
+        except Exception:
+            if cls._pending_resolutions.get(cache_key) is pending:
+                cls._pending_resolutions.pop(cache_key, None)
+            raise
+
+        if cls._pending_resolutions.get(cache_key) is pending:
+            cls._pending_resolutions.pop(cache_key, None)
+        cls._directory_cache[cache_key] = resolved.model_copy(deep=True)
+        return resolved.model_copy(deep=True)
+
+    @classmethod
+    async def _resolve_uncached(cls, directory: str) -> DirectoryResult:
+        profile_root = cls._we0_profile_root(directory)
+        if profile_root is not None:
+            return DirectoryResult(
+                project=ProjectInfo(id=cls.directory_id(profile_root), worktree=profile_root),
+                sandbox=profile_root,
+            )
 
         git_dir = None
         async for found in Filesystem.up([".git"], directory):
@@ -53,6 +121,8 @@ class Project:
         if not git_dir:
             project_config_dir = None
             async for found in Filesystem.up([".we0claw"], directory):
+                if os.path.abspath(found) == cls._global_we0claw_root():
+                    continue
                 project_config_dir = found
                 break
             if project_config_dir:

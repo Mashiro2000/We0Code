@@ -74,5 +74,9 @@ async def question_tool(
 
     return ToolResult(
         content=[TextContent(type="text", text=output)],
-        structured_content={"title": title, "answers": replied},
+        structured_content={
+            "title": title,
+            "questions": [item.question for item in questions],
+            "answers": replied,
+        },
     )

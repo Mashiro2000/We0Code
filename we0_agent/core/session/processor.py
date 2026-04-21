@@ -41,6 +41,7 @@ from we0_agent.core.session.message import (
     APIError,
     AssistantMessage,
     FilePart,
+    FileDiff,
     PatchPart,
     ReasoningPart,
     StepFinishPart,
@@ -55,19 +56,30 @@ from we0_agent.core.session.message import (
     ToolStatePending,
     ToolStateRunning,
     ToolStateCompleted,
-    ToolStateError, from_error,
+    ToolStateError,
+    UnknownError,
+    UserMessage,
+    UserSummary,
+    from_error,
 )
 from we0_agent.core.session.message_access import TokenUsageReader
 from we0_agent.core.session.retry import SessionRetry
-from we0_agent.core.session.session import Session
+from we0_agent.core.session.runtime_lane import RuntimeLaneRegistry
+from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus, StatusBusy, StatusIdle, StatusRetry
 from we0_agent.core.snapshot.snapshot import Snapshot
 
 DOOM_LOOP_THRESHOLD = 3
+EMPTY_STREAM_MAX_RETRIES = 3
+EMPTY_STREAM_RETRY_DELAY_MS = 500
+
+
+class _EmptyStreamError(RuntimeError):
+    pass
 
 
 def _continue_loop_on_deny() -> bool:
-    return SettingsStore.current().runtime.experimental.continue_loop_on_deny is True
+    return SettingsStore.current().code.runtime.experimental.continue_loop_on_deny is True
 
 
 def _now() -> float:
@@ -127,6 +139,7 @@ class SessionProcessor:
             # 提升到 try 外部，以便 InferenceAbortedError 分支能访问并清理半成品 parts
             current_text: Optional[TextPart] = None
             reasoning_map: Dict[str, ReasoningPart] = {}
+            saw_finish_step = False
 
             try:
                 step_usage_cost: float = 0.0
@@ -339,6 +352,7 @@ class SessionProcessor:
 
                     # case "finish-step"
                     elif isinstance(event, EventFinishStep):
+                        saw_finish_step = True
                         usage_metadata = _safe_metadata_dict(event.provider_metadata)
                         usage = Session.get_usage(
                             model=self._model,
@@ -376,10 +390,13 @@ class SessionProcessor:
                         # TODO: SessionSummary.summarize(...)
                         # NOTE: 延迟 import — 循环依赖 processor → compaction → processor
                         from we0_agent.core.session.compaction import SessionCompaction
-                        if await SessionCompaction.is_overflow(
+                        if (
+                                RuntimeLaneRegistry.is_main()
+                                and await SessionCompaction.is_overflow(
                                 usage["tokens"],
                                 self._assistant_message.provider_id,
                                 self._assistant_message.model_id,
+                        )
                         ):
                             self._needs_compaction = True
 
@@ -405,6 +422,9 @@ class SessionProcessor:
                     if self._needs_compaction:
                         break
 
+                if not saw_finish_step:
+                    raise _EmptyStreamError("LLM returned empty stream")
+
             except InferenceAbortedError:
                 logger.info("process aborted by user")
                 # 删除这一轮 AssistantMessage 的所有 parts，
@@ -429,33 +449,58 @@ class SessionProcessor:
             except Exception as e:
                 logger.exception(f"process error: {type(e).__name__}: {e}")
 
-                error = from_error(e, provider_id=self._assistant_message.provider_id)
-
-                retry = SessionRetry.retryable(error)
-                if retry is not None:
+                if isinstance(e, _EmptyStreamError):
                     self._attempt += 1
-                    api_error = error if isinstance(error, APIError) else None
-                    delay = SessionRetry.delay(self._attempt, api_error)
-                    SessionStatus.set(self._session_id, StatusRetry(
-                        attempt=self._attempt,
-                        message=retry,
-                        next=int(time.time() * 1000 + delay),
+                    if self._attempt < EMPTY_STREAM_MAX_RETRIES:
+                        delay = EMPTY_STREAM_RETRY_DELAY_MS
+                        SessionStatus.set(self._session_id, StatusRetry(
+                            attempt=self._attempt,
+                            message="LLM returned empty response",
+                            next=int(time.time() * 1000 + delay),
+                        ))
+                        try:
+                            await SessionRetry.sleep(delay, self.abort)
+                        except asyncio.CancelledError:
+                            pass
+                        continue
+                    self._assistant_message.error = UnknownError(
+                        message="LLM returned empty response after multiple retries."
+                    )
+                    self._assistant_message.finish = "error"
+                    await Bus.publish(BusEvents.SessionError, SessionErrorPayload(
+                        session_id=self._session_id,
+                        error=self._assistant_message.error.model_dump(mode="json"),
                     ))
-                    # Silently catch abort, don't retry
-                    try:
-                        await SessionRetry.sleep(delay, self.abort)
-                    except asyncio.CancelledError:
-                        pass
-                    continue
+                    SessionStatus.set(self._session_id, StatusIdle())
+                else:
 
-                self._assistant_message.error = error
-                self._assistant_message.finish = "error"
+                    error = from_error(e, provider_id=self._assistant_message.provider_id)
 
-                await Bus.publish(BusEvents.SessionError, SessionErrorPayload(
-                    session_id=self._session_id,
-                    error=error.model_dump(mode="json"),
-                ))
-                SessionStatus.set(self._session_id, StatusIdle())
+                    retry = SessionRetry.retryable(error)
+                    if retry is not None:
+                        self._attempt += 1
+                        api_error = error if isinstance(error, APIError) else None
+                        delay = SessionRetry.delay(self._attempt, api_error)
+                        SessionStatus.set(self._session_id, StatusRetry(
+                            attempt=self._attempt,
+                            message=retry,
+                            next=int(time.time() * 1000 + delay),
+                        ))
+                        # Silently catch abort, don't retry
+                        try:
+                            await SessionRetry.sleep(delay, self.abort)
+                        except asyncio.CancelledError:
+                            pass
+                        continue
+
+                    self._assistant_message.error = error
+                    self._assistant_message.finish = "error"
+
+                    await Bus.publish(BusEvents.SessionError, SessionErrorPayload(
+                        session_id=self._session_id,
+                        error=error.model_dump(mode="json"),
+                    ))
+                    SessionStatus.set(self._session_id, StatusIdle())
 
             # --- cleanup ---
 
@@ -495,6 +540,7 @@ class SessionProcessor:
 
             self._assistant_message.time.completed = _now()
             await Session.update_message(self._assistant_message)
+            await self._persist_parent_user_turn_summary()
 
             if self._needs_compaction:
                 return "compact"
@@ -503,6 +549,44 @@ class SessionProcessor:
             if self._assistant_message.error:
                 return "stop"
             return "continue"
+
+    async def _persist_parent_user_turn_summary(self) -> None:
+        parent_id = self._assistant_message.parent_id
+        if not parent_id:
+            return
+        messages = await Session.stream_messages(self._session_id)
+        parent_message: UserMessage | None = None
+        for item in messages:
+            if isinstance(item.info, UserMessage) and item.info.id == parent_id:
+                parent_message = item.info
+                break
+        if parent_message is None:
+            return
+        summary = await SessionProcessor._build_parent_user_turn_summary(messages, parent_id=parent_id)
+        if parent_message.summary == summary:
+            return
+        await Session.update_message(parent_message.model_copy(update={"summary": summary}))
+
+    @staticmethod
+    async def _build_parent_user_turn_summary(
+            messages: list[MessageWithParts],
+            *,
+            parent_id: str,
+    ) -> UserSummary | None:
+        from_hash: str | None = None
+        to_hash: str | None = None
+        for message in messages:
+            if not isinstance(message.info, AssistantMessage) or message.info.parent_id != parent_id:
+                continue
+            for part in message.parts:
+                if from_hash is None and isinstance(part, StepStartPart) and part.snapshot:
+                    from_hash = part.snapshot
+                if isinstance(part, StepFinishPart) and part.snapshot:
+                    to_hash = part.snapshot
+        if not from_hash or not to_hash:
+            return None
+        diffs = await Snapshot.diff_full(from_hash, to_hash)
+        return UserSummary(diffs=[FileDiff.model_validate(item.model_dump(mode="json")) for item in diffs])
 
     # --- tool-result / tool-error: 外层 loop 注入 ---
     # 外层 loop 执行完 tool 后调用这两个方法，再手动 inject EventToolResult / EventToolError

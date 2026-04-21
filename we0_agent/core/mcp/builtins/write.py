@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.lsp.lsp import Lsp
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
 from we0_agent.core.mcp.builtins.utils.user_profile_guard import ensure_user_profile_write_allowed
 from we0_agent.core.mcp.context import ToolContext
@@ -25,6 +26,7 @@ description = dedent(f"""Writes a file to the local filesystem.
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
 - If the parent directory does not exist, it will be created automatically.
+- Use the `file_path` parameter for the target file path.
 - If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the User.
@@ -35,16 +37,16 @@ MAX_PROJECT_DIAGNOSTICS_FILES = 5
 
 
 class WriteInputSchema(BaseModel):
-    filepath: str = Field(..., description="The absolute path to the file to write (must be absolute, not relative)")
+    file_path: str = Field(..., description="The absolute path to the file to write (must be absolute, not relative)")
     content: str = Field(..., description="The content to write to the file")
 
 
 @mcp.tool(name=Constants.ToolNames.WRITE, description=description)
-async def write(filepath: str, content: str, ctx: ToolContext):
-    if Path(filepath).is_absolute():
-        file_path_obj = Path(filepath).resolve()
+async def write(file_path: str, content: str, ctx: ToolContext):
+    if Path(file_path).is_absolute():
+        file_path_obj = Path(file_path).resolve()
     else:
-        file_path_obj = (Path(Instance.directory()) / filepath).resolve()
+        file_path_obj = (Path(Instance.directory()) / file_path).resolve()
 
     # 目标路径是目录的处理逻辑
     if file_path_obj.is_dir():
@@ -69,7 +71,10 @@ async def write(filepath: str, content: str, ctx: ToolContext):
 
     # 权限检查 - 项目外文件用绝对路径
     display = Instance.display_path(file_path_obj.as_posix())
-    if not PermissionPatternResolver.is_project_path(file_path_obj):
+    if (
+            not PermissionPatternResolver.is_project_path(file_path_obj)
+            and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, file_path_obj)
+    ):
         permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
         await ctx.tool_ask(
             permission=Constants.PermissionNames.WRITE,

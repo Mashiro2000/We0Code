@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import Constants
@@ -35,6 +36,8 @@ MODEL_KIND_CHOICES: tuple[ModelKind, ...] = (
     "image_generation",
     "chat",
     "audio_transcription",
+    "audio_speech",
+    "audio_generation",
     "responses",
 )
 
@@ -46,6 +49,7 @@ class ProviderSummaryItem(BaseModel):
     family: str
     api_base: str | None = None
     api_key: str | None = None
+    auth_style: Literal["x_api_key", "bearer"] | None = None
     resolved_api_base: str | None = None
     models: tuple["ProviderModelSummaryItem", ...] = ()
 
@@ -125,6 +129,7 @@ class ProviderConfigService:
                         if entry.api_key is not None
                         else None
                     ),
+                    auth_style=entry.auth_style,
                     resolved_api_base=ProviderConfigService.resolve_api_base(
                         provider_id,
                         ProviderRuntimeBuilder.resolve_family(provider_id, entry.api_format),
@@ -184,11 +189,11 @@ class ProviderConfigService:
             if provider_value == provider_key and model_value:
                 model_ids.add(model_value)
 
-        default_ref = settings.chat.default
+        default_ref = settings.common.chat.default
         if default_ref is not None:
             _remember(default_ref.provider, default_ref.model)
 
-        tiers = settings.chat.tiers
+        tiers = settings.common.chat.tiers
         for tier_ref in (tiers.fast, tiers.pro, tiers.max):
             if tier_ref is not None:
                 _remember(tier_ref.provider, tier_ref.model)
@@ -261,7 +266,11 @@ class ProviderConfigService:
             raise ValueError(f'Provider "{provider_key}" does not exist in {target_scope} config')
         providers.pop(provider_key, None)
         if not providers:
-            payload.pop(Constants.PathConstants.ProvidersSectionName, None)
+            LayeredConfigHelper.write_named_section_to_payload(
+                payload,
+                Constants.PathConstants.ProvidersSectionName,
+                None,
+            )
         path = ProviderConfigService._save_scope_payload(target_scope, payload, project_root)
         ProviderConfigService.clear_caches()
         return ProviderMutationResult(
@@ -319,8 +328,8 @@ class ProviderConfigService:
         )
 
         normalized_field = field_name.strip().lower()
-        if normalized_field not in {"name", "api_key", "api_base", "api_format"}:
-            raise ValueError("field must be one of: name, api_key, api_base, api_format")
+        if normalized_field not in {"name", "api_key", "api_base", "api_format", "auth_style"}:
+            raise ValueError("field must be one of: name, api_key, api_base, api_format, auth_style")
 
         stripped = value.strip()
         provider[normalized_field] = stripped or None
@@ -668,6 +677,7 @@ class ProviderConfigService:
                 family=family,
                 api_base=api_base,
                 api_key=api_key or None,
+                auth_style=effective.auth_style,
             )
         )
 
@@ -733,6 +743,13 @@ class ProviderConfigService:
             )
         )
         target_scope = scope or ProviderConfigService.preferred_scope(provider_key, project_root)
+        if len(fetched_ids) == 0:
+            logger.warning(
+                'provider "{}" fetch_models returned 0 models (scope={}, project_root={})',
+                provider_key,
+                target_scope,
+                project_root,
+            )
         payload = ProviderConfigService._load_scope_payload(target_scope, project_root)
         provider = ProviderConfigService._provider_entry(
             payload,
@@ -823,17 +840,11 @@ class ProviderConfigService:
         *,
         create: bool,
     ) -> dict[str, object]:
-        raw = payload.get(Constants.PathConstants.ProvidersSectionName)
-        if raw is None:
-            if not create:
-                return {}
-            providers: dict[str, object] = {}
-            payload[Constants.PathConstants.ProvidersSectionName] = providers
-            return providers
-        if not isinstance(raw, Mapping):
-            raise ValueError("providers section must be a JSON object")
-        mapping = LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], raw))
-        payload[Constants.PathConstants.ProvidersSectionName] = mapping
+        mapping = LayeredConfigHelper.ensure_named_mapping_in_payload(
+            payload,
+            Constants.PathConstants.ProvidersSectionName,
+            create=create,
+        )
         return mapping
 
     @staticmethod

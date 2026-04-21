@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from html import escape
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import aiofiles
 from pydantic import BaseModel
@@ -14,7 +14,7 @@ from we0_agent.common.domain.entities.bus_message import (
     AgentRuntimeModeChangedPayload,
     TeamMessageReceivedPayload,
 )
-from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
+from we0_agent.common.domain.entities.permission import Action, PermissionName, PermissionRule, Ruleset
 from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.session.message import AssistantMessage, TextPart, ToolPart, ToolStateCompleted
 from we0_agent.core.session.session import MessageWithParts, Session
@@ -30,6 +30,10 @@ class MailboxWakePrompt(BaseModel):
     agent: Optional[str] = None
 
 
+class ProtocolMessageEnvelope(BaseModel):
+    type: str
+
+
 class TeamMailbox:
     _BUILD_MODE_DENIED_PERMISSIONS = (
         Constants.PermissionNames.EXTERNAL_DIRECTORY,
@@ -41,6 +45,22 @@ class TeamMailbox:
         Constants.PermissionNames.BASH,
         Constants.PermissionNames.WORKTREE,
     )
+    _STRUCTURED_PROTOCOL_TYPES = frozenset({
+        "permission_request",
+        "permission_response",
+        "sandbox_permission_request",
+        "sandbox_permission_response",
+        "shutdown_request",
+        "shutdown_approved",
+        "team_permission_update",
+        "mode_set_request",
+        "plan_approval_request",
+        "plan_approval_response",
+    })
+    _LEAD_VISIBLE_STRUCTURED_PROTOCOL_TYPES = frozenset({
+        # Our current lead flow still expects the model to approve/reject plans.
+        "plan_approval_request",
+    })
 
     @staticmethod
     def _now_iso() -> str:
@@ -62,6 +82,29 @@ class TeamMailbox:
         except (json.JSONDecodeError, TypeError, ValueError):
             return None
         return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def protocol_message_type(text: str) -> Optional[str]:
+        try:
+            payload = ProtocolMessageEnvelope.model_validate_json(text)
+        except Exception:
+            return None
+        message_type = payload.type.strip()
+        return message_type or None
+
+    @staticmethod
+    def is_structured_protocol_type(message_type: str | None) -> bool:
+        normalized = (message_type or "").strip()
+        return normalized in TeamMailbox._STRUCTURED_PROTOCOL_TYPES
+
+    @staticmethod
+    def should_render_for_lead(message: InboxMessage) -> bool:
+        message_type = TeamMailbox.protocol_message_type(message.text)
+        if message_type is None:
+            return True
+        if not TeamMailbox.is_structured_protocol_type(message_type):
+            return True
+        return message_type in TeamMailbox._LEAD_VISIBLE_STRUCTURED_PROTOCOL_TYPES
 
     @staticmethod
     def _request_id(payload: dict[str, Any]) -> Optional[str]:
@@ -183,7 +226,7 @@ class TeamMailbox:
 
         if message_type == "plan_approval_response":
             approved = bool(payload.get("approved"))
-            lines = ["Plan approval granted." if approved else "Plan approval rejected."]
+            lines = ["Plan approved." if approved else "Plan rejected."]
             if request_id:
                 lines.append(f"request_id: {request_id}")
             permission_mode = str(payload.get("permissionMode") or "").strip()
@@ -192,7 +235,7 @@ class TeamMailbox:
             feedback = str(payload.get("feedback") or "").strip()
             if feedback:
                 lines.append(f"Feedback: {feedback}")
-            return "\n".join(lines), "Plan approval response"
+            return "\n".join(lines), "Plan review"
 
         if message_type == "mode_set_request":
             mode = str(payload.get("mode") or "").strip()
@@ -457,15 +500,17 @@ class TeamMailbox:
         normalized_permission = Constants.ToolPermissionMap.canonical_permission_name(tool_name.strip())
         if normalized_permission not in Constants.ToolPermissionMap.PERMISSION_VALUES:
             return None
+        permission_name = cast(PermissionName, normalized_permission)
         action_raw = str(behavior or "").strip()
         if action_raw not in {"allow", "deny", "ask"}:
             return None
+        action = cast(Action, action_raw)
         pattern_raw = rule.get("ruleContent")
         pattern = str(pattern_raw).strip() if isinstance(pattern_raw, str) and pattern_raw.strip() else "*"
         return PermissionRule(
-            permission=normalized_permission,  # type: ignore[arg-type]
+            permission=permission_name,
             pattern=pattern,
-            action=action_raw,  # type: ignore[arg-type]
+            action=action,
         )
 
     @staticmethod
@@ -533,6 +578,7 @@ class TeamMailbox:
                     normalized_permission = Constants.ToolPermissionMap.canonical_permission_name(tool_name.strip())
                     if normalized_permission not in Constants.ToolPermissionMap.PERMISSION_VALUES:
                         continue
+                    permission_name = cast(PermissionName, normalized_permission)
                     rule_pattern = entry.get("ruleContent")
                     pattern = (
                         str(rule_pattern).strip()
@@ -544,7 +590,7 @@ class TeamMailbox:
                         for existing in next_rules
                         if not TeamMailbox._matches_update_rule(
                             existing,
-                            permission=normalized_permission,  # type: ignore[arg-type]
+                            permission=permission_name,
                             pattern=pattern,
                         )
                     ]
@@ -763,7 +809,10 @@ class TeamMailbox:
                     message_type=str(payload.get("type")).strip() if payload and payload.get("type") else None,
                 )
             )
-        return TeamMailbox.render_messages(unread)
+        visible_messages = [message for message in unread if TeamMailbox.should_render_for_lead(message)]
+        if not visible_messages:
+            return None
+        return TeamMailbox.render_messages(visible_messages)
 
     @staticmethod
     def system_prompt(session_id: str) -> Optional[str]:
@@ -1042,6 +1091,7 @@ class TeamMailbox:
                 from_agent=teammate.agent_name,
                 text=json.dumps(payload, ensure_ascii=False),
                 color=teammate.color,
+                summary=reason.strip() or None,
             ),
         )
         await team_message_dispatcher.push_or_resume(

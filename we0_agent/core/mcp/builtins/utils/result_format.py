@@ -39,6 +39,8 @@ def build_agent_result(
         background: bool,
         result_text: str | None = None,
         output_file: str | None = None,
+        tool_use_count: int = 0,
+        token_count: int = 0,
 ) -> tuple[str, dict[str, Any]]:
     result_metadata: dict[str, Any] = {
         "detail_kind": "agent",
@@ -47,6 +49,8 @@ def build_agent_result(
         "description": description,
         "model": model,
         "background": background,
+        "tool_use_count": max(int(tool_use_count or 0), 0),
+        "token_count": max(int(token_count or 0), 0),
     }
     if output_file:
         result_metadata["output_file"] = output_file

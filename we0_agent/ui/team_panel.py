@@ -8,6 +8,7 @@ from typing import Callable
 from prompt_toolkit.formatted_text import FormattedText
 
 from we0_agent.common.domain.entities.permission import PermissionRequest
+from we0_agent.core.background.agent_manager import BackgroundAgent, get_agent_manager
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.session.status import SessionStatus, StatusRetry
 from we0_agent.core.team.teammate_manager import teammate_manager
@@ -55,6 +56,13 @@ class TeamPanelSnapshot:
         return tuple(member.agent_name for member in self.members)
 
 
+@dataclass(frozen=True, slots=True)
+class TeamPanelTaskMetrics:
+    token_count: int = 0
+    tool_use_count: int = 0
+    latest_tool: str = ""
+
+
 class TeamPanelStore:
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -83,6 +91,11 @@ class TeamPanelStore:
         # Lead
         lead_status_kind, lead_status_text = self._status_text(lead.session_id)
         lead_perm_count, lead_perm_preview = pending_permissions.get(lead.agent_name, (0, ""))
+        lead_metrics = self._task_metrics(
+            session_id=lead.session_id,
+            team_name=current.team_name,
+            agent_name=lead.agent_name,
+        )
         members.append(TeamPanelMember(
             agent_name=lead.agent_name,
             session_id=lead.session_id,
@@ -90,6 +103,9 @@ class TeamPanelStore:
             is_lead=True,
             status_kind=lead_status_kind,
             status_text=lead_status_text,
+            token_count=lead_metrics.token_count,
+            tool_use_count=lead_metrics.tool_use_count,
+            latest_tool=lead_metrics.latest_tool,
             pending_permission_count=lead_perm_count,
             pending_permission_preview=lead_perm_preview,
         ))
@@ -98,6 +114,11 @@ class TeamPanelStore:
         for info in teammate_manager.list_team(current.team_name):
             status_kind, status_text = self._status_text(info.session_id)
             perm_count, perm_preview = pending_permissions.get(info.agent_name, (0, ""))
+            metrics = self._task_metrics(
+                session_id=info.session_id,
+                team_name=current.team_name,
+                agent_name=info.agent_name,
+            )
             members.append(TeamPanelMember(
                 agent_name=info.agent_name,
                 session_id=info.session_id,
@@ -105,6 +126,9 @@ class TeamPanelStore:
                 is_lead=False,
                 status_kind=status_kind,
                 status_text=status_text,
+                token_count=metrics.token_count,
+                tool_use_count=metrics.tool_use_count,
+                latest_tool=metrics.latest_tool,
                 pending_permission_count=perm_count,
                 pending_permission_preview=perm_preview,
             ))
@@ -134,6 +158,44 @@ class TeamPanelStore:
             self._status_since[session_id] = (kind, now)
             return now
         return current[1]
+
+    @staticmethod
+    def _task_metrics(
+            *,
+            session_id: str | None,
+            team_name: str,
+            agent_name: str,
+    ) -> TeamPanelTaskMetrics:
+        if not session_id:
+            return TeamPanelTaskMetrics()
+
+        background_agent = get_agent_manager().get_by_session(session_id)
+        if background_agent is None:
+            return TeamPanelTaskMetrics()
+        if not TeamPanelStore._is_matching_teammate_task(
+                background_agent,
+                team_name=team_name,
+                agent_name=agent_name,
+        ):
+            return TeamPanelTaskMetrics()
+
+        return TeamPanelTaskMetrics(
+            token_count=background_agent.progress.token_count,
+            tool_use_count=background_agent.progress.tool_use_count,
+        )
+
+    @staticmethod
+    def _is_matching_teammate_task(
+            background_agent: BackgroundAgent,
+            *,
+            team_name: str,
+            agent_name: str,
+    ) -> bool:
+        if background_agent.agent_type != "teammate":
+            return False
+        if background_agent.team_name != team_name:
+            return False
+        return background_agent.teammate_name == agent_name
 
     @staticmethod
     def _pending_permissions_by_agent(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import importlib
 import inspect
 from collections.abc import Mapping
 from typing import Any, Callable, Dict, List, cast
@@ -97,7 +98,38 @@ class PluginManager:
         config = get_plugin_config_loader()
         for name, entry in config.get_enabled_plugins().items():
             PluginManager.register(entry.load(), name=name)
+        # Built-in plugins that are always active (not user-configurable)
+        PluginManager._register_builtin_plugins()
         PluginManager._config_loaded = True
+
+    # ------------------------------------------------------------------
+    # Built-in must table — system-critical plugins, not user-configurable.
+    # Only active for TUI/ACP modes (IM has its own memory pipeline).
+    # ------------------------------------------------------------------
+
+    _BUILTIN_MUST_TABLE: List[tuple[str, str]] = [
+        # (name, import_path)
+    ]
+
+    @staticmethod
+    def _register_builtin_plugins() -> None:
+        """Register system-critical plugins from the must table.
+
+        These are always active regardless of user settings. They are loaded
+        after user-configured plugins so user plugins can layer on top.
+        """
+        registered_names = {item.name for item in PluginManager._definitions}
+        for name, import_path in PluginManager._BUILTIN_MUST_TABLE:
+            if name in registered_names:
+                continue
+            module_path, _, attr_name = import_path.rpartition(":")
+            try:
+                module = importlib.import_module(module_path)
+                factory = getattr(module, attr_name)
+                PluginManager.register(factory, name=name)
+            except Exception as exc:
+                from loguru import logger
+                logger.warning("[PluginManager] failed to load builtin {}: {}", name, exc)
 
     @staticmethod
     def _ensure_bus_subscription() -> None:

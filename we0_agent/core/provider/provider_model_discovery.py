@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import Literal, cast
 
 import httpx
 from litellm import get_valid_models
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
-
-logger = logging.getLogger(__name__)
 
 ProviderModelDiscoverySource = Literal[
     "models_api",
@@ -24,6 +22,7 @@ ProviderAuthMode = Literal["api_key", "oauth", "ambient", "none"]
 DiscoveryProtocol = Literal[
     "openai_models",
     "anthropic_models",
+    "gemini_models",
     "litellm_catalog",
 ]
 DiscoveryAuthScheme = Literal["bearer", "anthropic", "none"]
@@ -42,12 +41,16 @@ _LM_STUDIO_DEFAULT_API_BASE = "http://localhost:1234/v1"
 _VLLM_DEFAULT_API_BASE = "http://localhost:8000/v1"
 
 
+def _default_auth_modes() -> list[ProviderAuthMode]:
+    return ["api_key"]
+
+
 class ProviderRuntimeProfile(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     family: str
     endpoint_source: ProviderRuntimeEndpointSource
-    auth_modes: list[ProviderAuthMode] = Field(default_factory=lambda: ["api_key"])
+    auth_modes: list[ProviderAuthMode] = Field(default_factory=_default_auth_modes)
     default_api_base: str | None = None
     credentials_managed_by_litellm: bool = True
 
@@ -68,6 +71,7 @@ class DiscoveryStrategy(BaseModel):
     models_path: str = "/v1/models"
     auth_scheme: DiscoveryAuthScheme = "none"
     paginated: bool = False
+    default_api_base: str | None = None
 
     def normalized_models_path(self) -> str:
         value = self.models_path.strip() or "/v1/models"
@@ -89,6 +93,12 @@ _ANTHROPIC_MODELS_STRATEGY = DiscoveryStrategy(
 )
 _LITELLM_CATALOG_STRATEGY = DiscoveryStrategy(
     protocol="litellm_catalog",
+)
+_GEMINI_MODELS_STRATEGY = DiscoveryStrategy(
+    protocol="gemini_models",
+    models_path="/v1beta/models",
+    auth_scheme="none",
+    default_api_base="https://generativelanguage.googleapis.com",
 )
 
 _PROVIDER_RUNTIME_PROFILES: dict[str, ProviderRuntimeProfile] = {
@@ -195,7 +205,7 @@ _FAMILY_DISCOVERY_STRATEGIES: dict[str, DiscoveryStrategy] = {
     "vllm": _OPENAI_MODELS_STRATEGY,
     "hosted_vllm": _OPENAI_MODELS_STRATEGY,
     "anthropic": _ANTHROPIC_MODELS_STRATEGY,
-    "gemini": _LITELLM_CATALOG_STRATEGY,
+    "gemini": _GEMINI_MODELS_STRATEGY,
     "bedrock": _LITELLM_CATALOG_STRATEGY,
     "vertex_ai": _LITELLM_CATALOG_STRATEGY,
     "vertex_ai_beta": _LITELLM_CATALOG_STRATEGY,
@@ -204,6 +214,7 @@ _FAMILY_DISCOVERY_STRATEGIES: dict[str, DiscoveryStrategy] = {
 _SOURCE_BY_PROTOCOL: dict[DiscoveryProtocol, ProviderModelDiscoverySource] = {
     "openai_models": "models_api",
     "anthropic_models": "anthropic_models_api",
+    "gemini_models": "models_api",
     "litellm_catalog": "litellm",
 }
 
@@ -213,6 +224,7 @@ class ProviderModelDiscoveryRequest(BaseModel):
     family: str
     api_base: str | None = None
     api_key: str | None = Field(default=None, exclude=True)
+    auth_style: Literal["x_api_key", "bearer"] | None = None
 
 
 class ProviderModelDiscoveryResult(BaseModel):
@@ -365,28 +377,57 @@ class ProviderModelDiscoveryService:
         if request.api_key is None and request.api_base is None:
             return None
 
-        headers = ProviderModelDiscoveryService._build_headers(strategy, request.api_key)
+        headers = ProviderModelDiscoveryService._build_headers(strategy, request.api_key, request.auth_style)
 
         try:
             with httpx.Client(timeout=15.0) as client:
                 if strategy.paginated:
                     model_ids = ProviderModelDiscoveryService._collect_paginated_model_ids(
                         client,
-                        endpoint=endpoint,
+                        endpoint=ProviderModelDiscoveryService._append_auth_query(
+                            endpoint,
+                            strategy,
+                            request.api_key,
+                        ),
                         headers=headers,
                         cursor_param_name="after_id",
                     )
                 else:
-                    response = client.get(endpoint, headers=headers)
+                    response = client.get(
+                        ProviderModelDiscoveryService._append_auth_query(
+                            endpoint,
+                            strategy,
+                            request.api_key,
+                        ),
+                        headers=headers,
+                    )
                     response.raise_for_status()
                     model_ids = ProviderModelDiscoveryService._parse_model_ids(response.json())
-        except Exception:
-            logger.debug(
-                "failed to discover models via http models api for provider=%s family=%s protocol=%s",
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "failed to discover models via http models api for provider={} family={} protocol={} status={} body={}",
                 request.provider_id,
                 request.family,
                 strategy.protocol,
-                exc_info=True,
+                exc.response.status_code,
+                ProviderModelDiscoveryService._response_preview(exc.response),
+            )
+            if exc.response.status_code in {400, 401, 403}:
+                return ProviderModelDiscoveryResult(
+                    provider_id=request.provider_id,
+                    family=request.family,
+                    source="none",
+                    endpoint=endpoint,
+                )
+            return None
+        except Exception as exc:
+            logger.warning(
+                "failed to discover models via http models api for provider={} family={} protocol={}: {}: {}",
+                request.provider_id,
+                request.family,
+                strategy.protocol,
+                type(exc).__name__,
+                exc,
             )
             return None
 
@@ -423,12 +464,13 @@ class ProviderModelDiscoveryService:
                     )
                 )
             )
-        except Exception:
-            logger.debug(
-                "failed to discover models via litellm for provider=%s family=%s",
+        except Exception as exc:
+            logger.warning(
+                "failed to discover models via litellm for provider={} family={}: {}: {}",
                 request.provider_id,
                 request.family,
-                exc_info=True,
+                type(exc).__name__,
+                exc,
             )
             return None
 
@@ -481,6 +523,9 @@ class ProviderModelDiscoveryService:
             raw_data = payload_mapping.get("data")
             if isinstance(raw_data, list):
                 data = raw_data
+            raw_models = payload_mapping.get("models")
+            if isinstance(raw_models, list):
+                data = raw_models
 
         ordered: list[str] = []
         seen: set[str] = set()
@@ -488,7 +533,9 @@ class ProviderModelDiscoveryService:
             if not isinstance(item, Mapping):
                 continue
             item_mapping = cast(Mapping[str, object], item)
-            model_id = str(item_mapping.get("id") or "").strip()
+            model_id = str(item_mapping.get("id") or item_mapping.get("name") or "").strip()
+            if model_id.startswith("models/"):
+                model_id = model_id[len("models/"):]
             if not model_id or model_id in seen:
                 continue
             seen.add(model_id)
@@ -530,6 +577,8 @@ class ProviderModelDiscoveryService:
             None,
         )
         if api_base is None:
+            api_base = strategy.default_api_base
+        if api_base is None:
             return None
         return ProviderModelDiscoveryService._models_endpoint(
             api_base,
@@ -558,8 +607,14 @@ class ProviderModelDiscoveryService:
     def _build_headers(
         strategy: DiscoveryStrategy,
         api_key: str | None,
+        auth_style: Literal["x_api_key", "bearer"] | None = None,
     ) -> dict[str, str]:
         if strategy.auth_scheme == "anthropic":
+            if auth_style == "bearer":
+                headers = {"accept": "application/json"}
+                if api_key:
+                    headers["authorization"] = f"Bearer {api_key}"
+                return headers
             headers = {
                 "anthropic-version": _ANTHROPIC_VERSION,
             }
@@ -571,6 +626,26 @@ class ProviderModelDiscoveryService:
         if strategy.auth_scheme == "bearer" and api_key:
             headers["authorization"] = f"Bearer {api_key}"
         return headers
+
+    @staticmethod
+    def _append_auth_query(
+        endpoint: str,
+        strategy: DiscoveryStrategy,
+        api_key: str | None,
+    ) -> str:
+        if strategy.protocol != "gemini_models" or not api_key:
+            return endpoint
+        separator = "&" if "?" in endpoint else "?"
+        return f"{endpoint}{separator}key={api_key}"
+
+    @staticmethod
+    def _response_preview(response: httpx.Response) -> str:
+        body = response.text.strip()
+        if not body:
+            return "<empty>"
+        if len(body) > 500:
+            return f"{body[:500]}..."
+        return body
 
     @staticmethod
     def _ordered_model_ids(raw_model_ids: object) -> tuple[str, ...]:

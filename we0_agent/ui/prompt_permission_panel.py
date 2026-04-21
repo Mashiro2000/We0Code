@@ -129,14 +129,14 @@ class PromptPermissionPanel:
         teammate = teammate_manager.get_teammate(origin_session_id)
         if teammate is None:
             return None
-        agent_name = getattr(teammate, "agent_name", None)
-        if not isinstance(agent_name, str) or not agent_name.strip():
+        agent_name = teammate.agent_name.strip()
+        if not agent_name:
             metadata_name = self.request.metadata.get("requesting_agent_name")
             if isinstance(metadata_name, str) and metadata_name.strip():
                 agent_name = metadata_name.strip()
-        if not isinstance(agent_name, str) or not agent_name.strip():
+        if not agent_name:
             return None
-        return f"@{agent_name.strip()}"
+        return f"@{agent_name}"
 
     def _target_label(self) -> str:
         filepath = self.request.metadata.get("filepath")
@@ -303,16 +303,13 @@ class PromptPermissionPanel:
     ) -> FormattedText:
         parts: list[_Fragment] = []
         if title:
-            header = input_frame.render_header_line(
-                width=width,
-                right_text=title,
-                right_style="bold fg:#c084fc",
-            )
-        else:
-            header = input_frame.render_top_border_formatted(width)
-        parts.extend((fragment[0], fragment[1]) for fragment in header)
+            parts.extend([
+                ("bold fg:#c084fc", title),
+                ("", "\n"),
+            ])
         if lines:
-            parts.append(("", "\n"))
+            if parts:
+                parts.append(("", "\n"))
             for index, line in enumerate(lines):
                 parts.extend(PromptPermissionPanel._truncate_fragments(line, width))
                 if index != len(lines) - 1:

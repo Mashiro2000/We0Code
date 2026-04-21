@@ -8,7 +8,9 @@ from loguru import logger
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
+    from we0_agent.core.background.agent_manager import BackgroundAgent
     from we0_agent.core.storage.inbox_storage import InboxMessage
+    from we0_agent.core.team.teammate_loop import TeammateLoopConfig
 
 
 class TeamSessionInfo(BaseModel):
@@ -16,6 +18,7 @@ class TeamSessionInfo(BaseModel):
     team_name: str
     agent_name: str
     color: Optional[str] = None
+    hidden: bool = False
     is_lead: bool = False
 
 
@@ -75,6 +78,7 @@ class TeammateManager:
             agent_name: str,
             color: Optional[str] = None,
             plan_mode_required: bool = False,
+            hidden: bool = False,
     ) -> TeammateInfo:
         existing = self._by_name.get((team_name, agent_name))
         if existing is not None and existing.session_id != session_id:
@@ -93,6 +97,7 @@ class TeammateManager:
             team_name=team_name,
             agent_name=agent_name,
             color=color,
+            hidden=hidden,
             lead_session_id=lead_session_id,
             plan_mode_required=plan_mode_required,
         )
@@ -150,6 +155,15 @@ class TeammateManager:
             if isinstance(info, TeammateInfo) and info.team_name == team_name
         ]
 
+    def list_team_names(self) -> List[str]:
+        return sorted(
+            {
+                info.team_name
+                for info in self._by_session.values()
+                if info.team_name
+            }
+        )
+
     def is_teammate(self, session_id: str) -> bool:
         return isinstance(self._by_session.get(session_id), TeammateInfo)
 
@@ -159,6 +173,29 @@ class TeammateManager:
     def team_name_for_session(self, session_id: str) -> Optional[str]:
         info = self.get_by_session(session_id)
         return info.team_name if info else None
+
+    def is_hidden_session(self, session_id: str) -> bool:
+        info = self.get_by_session(session_id)
+        return bool(info.hidden) if info is not None else False
+
+    def is_hidden_identity(self, team_name: str, agent_name: str) -> bool:
+        info = self.get_by_name(team_name, agent_name)
+        return bool(info.hidden) if info is not None else False
+
+    def set_hidden(self, session_id: str, hidden: bool) -> bool:
+        info = self.get_teammate(session_id)
+        if info is None:
+            return False
+        info.hidden = hidden
+        self._by_session[session_id] = info
+        self._by_name[(info.team_name, info.agent_name)] = info
+        return True
+
+    def set_hidden_by_name(self, team_name: str, agent_name: str, hidden: bool) -> bool:
+        info = self.get_by_name(team_name, agent_name)
+        if not isinstance(info, TeammateInfo):
+            return False
+        return self.set_hidden(info.session_id, hidden)
 
     def request_stop(self, session_id: str) -> None:
         self._stop_requests.add(session_id)
@@ -209,6 +246,56 @@ class TeammateManager:
             return False
         event.clear()
         return True
+
+    # ------------------------------------------------------------------
+    # Task 启动
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    async def _on_task_complete(agent: BackgroundAgent) -> None:
+        from we0_agent.core.background.agent_manager import agent_manager
+
+        agent_manager.remove(agent.id)
+
+    async def start_task(
+            self,
+            *,
+            parent_session_id: str,
+            description: str,
+            config: TeammateLoopConfig,
+    ) -> None:
+        from we0_agent.core.background.agent_manager import agent_manager
+        from we0_agent.core.team.teammate_loop import TeammateLoopRunner
+
+        agent_manager.register(
+            agent_id=config.session_id,
+            session_id=config.session_id,
+            parent_session_id=parent_session_id,
+            agent_type="teammate",
+            description=description,
+            on_complete=self._on_task_complete,
+            visible_in_task_panel=True,
+            persistent=True,
+            team_name=config.team_name,
+            teammate_name=config.agent_name,
+        )
+
+        start_result = await agent_manager.start(
+            config.session_id,
+            TeammateLoopRunner.run(config),
+            enforce_limit=False,
+        )
+        if not start_result.success:
+            agent_manager.remove(config.session_id)
+            raise RuntimeError(start_result.error or "Failed to start teammate task")
+
+        background_agent = agent_manager.get(config.session_id)
+        if background_agent is None:
+            raise RuntimeError(f"Teammate task {config.session_id} disappeared after start")
+        loop_task = background_agent.get_task()
+        if loop_task is None:
+            raise RuntimeError(f"Teammate task {config.session_id} has no running loop task")
+        self.set_loop_task(config.session_id, loop_task)
 
 
 teammate_manager = TeammateManager()

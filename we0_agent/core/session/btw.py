@@ -15,11 +15,13 @@ from dataclasses import dataclass
 from loguru import logger
 
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
+from we0_agent.common.domain.entities.runtime_context import RuntimeLabel
 from we0_agent.core.provider.transform import message as transform_message
-from we0_agent.core.session.helper.loop_helper import messages_to_model
+from we0_agent.core.session.helper.loop_helper import CompactionModelHistoryBuilder, messages_to_model
 from we0_agent.core.session.llm import EventError, EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage, UserMessage
-from we0_agent.core.session.session import MessageWithParts
+from we0_agent.core.session.runtime_lane import RuntimeGate, RuntimeLaneRegistry
+from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.tool_resolver import ToolResolver
 from we0_agent.core.team.message_visibility import TeamMessageVisibility
 
@@ -136,12 +138,24 @@ async def ask_btw(
     """
     if abort is None:
         abort = asyncio.Event()
+    decision = await RuntimeGate.main_agent_only_decision(
+        session_id,
+        action="/btw",
+    )
+    if decision is not None:
+        return BtwResult(error=decision.message)
 
-    stable_history = _stable_history_for_btw(history)
-    if len(stable_history) != len(history):
+    session_history = await Session.stream_messages(session_id)
+    compaction_history = CompactionModelHistoryBuilder.build(
+        current_messages=history,
+        session_messages=session_history,
+    )
+
+    stable_history = _stable_history_for_btw(compaction_history)
+    if len(stable_history) != len(compaction_history):
         logger.debug(
             "[btw] trimmed {} trailing unfinished history item(s) session_id={}",
-            len(history) - len(stable_history),
+            len(compaction_history) - len(stable_history),
             session_id,
         )
 
@@ -149,59 +163,60 @@ async def ask_btw(
 
     resolved_model = _resolve_btw_model(model_history, model_history)
     if resolved_model is None:
-        resolved_model = _resolve_btw_model(history, stable_history)
+        resolved_model = _resolve_btw_model(compaction_history, stable_history)
     if resolved_model is None:
         logger.debug("[btw] no model context in history, skipping session_id={}", session_id)
         return BtwResult(error="No conversation context yet. Try /btw again in a moment.")
     provider_id, model_id = resolved_model
 
-    # 构建 cached_history（复用主线程 cache）
-    model_messages = messages_to_model(model_history)
+    with RuntimeLaneRegistry.enter(label=RuntimeLabel.BTW):
+        # 构建 cached_history（复用主线程 cache）
+        model_messages = messages_to_model(model_history)
 
-    cached_history = transform_message(
-        model_messages,
-        provider_id,
-        model_id,
-        cache_strategy="last_user_only",
-    )
+        cached_history = transform_message(
+            model_messages,
+            provider_id,
+            model_id,
+            cache_strategy="last_user_only",
+        )
 
-    request_messages = [
-        *cached_history,
-        {"role": "user", "content": f"{_BTW_SYSTEM_REMINDER}\n\n{question}"},
-    ]
-    side_request_tools = await ToolResolver.resolve_side_request_tools(
-        session_id=session_id,
-        provider_id=provider_id,
-        model_id=model_id,
-        messages=model_history,
-    )
+        request_messages = [
+            *cached_history,
+            {"role": "user", "content": f"{_BTW_SYSTEM_REMINDER}\n\n{question}"},
+        ]
+        side_request_tools = await ToolResolver.resolve_side_request_tools(
+            session_id=session_id,
+            provider_id=provider_id,
+            model_id=model_id,
+            messages=model_history,
+        )
 
-    stream_input = StreamInput(
-        provider_id=provider_id,
-        model_id=model_id,
-        messages=request_messages,
-        session_id=session_id,
-        abort=abort,
-        max_tokens=2048,
-        cache_strategy="off",  # 不新建缓存点
-        tools=side_request_tools,
-        tool_choice="none" if side_request_tools else None,
-    )
+        stream_input = StreamInput(
+            provider_id=provider_id,
+            model_id=model_id,
+            messages=request_messages,
+            session_id=session_id,
+            abort=abort,
+            max_tokens=2048,
+            cache_strategy="off",  # 不新建缓存点
+            tools=side_request_tools,
+            tool_choice="none" if side_request_tools else None,
+        )
 
-    response_text = ""
-    try:
-        async for event in full_stream(stream_input):
-            if abort.is_set():
-                return BtwResult(error="Cancelled.")
-            if isinstance(event, EventError):
-                raise event.error
-            if isinstance(event, EventTextDelta):
-                response_text += event.text
-    except InferenceAbortedError:
-        return BtwResult(error="Cancelled.")
-    except Exception as exc:
-        logger.debug("[btw] request failed session_id={} error={} {}", session_id, type(exc).__name__, exc)
-        return BtwResult(error=_format_btw_error(exc, provider_id=provider_id))
+        response_text = ""
+        try:
+            async for event in full_stream(stream_input):
+                if abort.is_set():
+                    return BtwResult(error="Cancelled.")
+                if isinstance(event, EventError):
+                    raise event.error
+                if isinstance(event, EventTextDelta):
+                    response_text += event.text
+        except InferenceAbortedError:
+            return BtwResult(error="Cancelled.")
+        except Exception as exc:
+            logger.debug("[btw] request failed session_id={} error={} {}", session_id, type(exc).__name__, exc)
+            return BtwResult(error=_format_btw_error(exc, provider_id=provider_id))
 
     answer = response_text.strip()
     if not answer:

@@ -7,7 +7,7 @@ from enum import Enum
 from pydantic import BaseModel
 from rich.text import Text
 
-from we0_agent.core.log import current_log_file
+from we0_agent.core.log.log import current_log_file
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.ui.console import console
 from we0_agent.ui.layout import WelcomeCardModel, WelcomeCardRenderer

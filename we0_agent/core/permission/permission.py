@@ -272,6 +272,7 @@ class PermissionNext:
                 if resolved_scope is None:
                     resolved_scope = await PermissionScopeResolver.resolve(session_id)
                     _metadata = PermissionScopeResolver.inject_metadata(_metadata, resolved_scope)
+                _metadata = PermissionNext._event_metadata(session_id, _metadata)
 
                 pid = request_id or ascending_id("permission")
 
@@ -300,7 +301,7 @@ class PermissionNext:
                     session_id=resolved_scope.scope_session_id,
                     permission=info.permission,
                     patterns=info.patterns,
-                    metadata=PermissionNext._event_metadata(info.session_id, info.metadata),
+                    metadata=info.metadata,
                     message=info.message,
                     always=info.always,
                     tool=info.tool,

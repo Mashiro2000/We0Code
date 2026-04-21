@@ -40,6 +40,7 @@ from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.btw import ask_btw
 from we0_agent.core.session.foreground_session import foreground_session_store
+from we0_agent.core.session.compaction import ManualCompactionGate
 from we0_agent.core.session.helper.loop_helper import PromptInput, extract_markers, resolve_prompt_parts
 from we0_agent.core.session.message import AssistantMessage, CompactionPart, FilePart, MessageModel, TextPart, \
     UserMessage
@@ -47,6 +48,7 @@ from we0_agent.core.session.prompt import SessionPrompt
 from we0_agent.core.session.session import Session
 from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.storage import db as storage_db
+from we0_agent.core.storage.cron_storage import CronStorageState
 from we0_agent.core.team.runtime import TeamRuntimeRecovery
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.ui.activity_status import ActivityStatus
@@ -155,6 +157,7 @@ class Shell:
         self._notification_watcher_attached: bool = False
         self._pending_background_watch_sessions: set[str] = set()
         self._team_recovery_attempted: set[str] = set()
+        self._cron_recovery_attempted: set[str] = set()
         self._pending_prompt_spacing: int = 0
         self._runtime_init_task: asyncio.Task[None] | None = None
         self._runtime_init_error: str | None = None
@@ -278,11 +281,24 @@ class Shell:
         except LookupError:
             return str(Path.cwd().resolve())
 
-    @staticmethod
-    def _default_model() -> MessageModel:
+    def _default_model(self) -> MessageModel:
+        project_root = self._command_root()
         mgr = model_card_manager
-        mc = mgr.find_model(mgr.default_model, mgr.default_provider)
-        return MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        try:
+            provider_id = mgr.default_provider_for_project(project_root)
+            model_id = mgr.default_model_for_project(project_root)
+            mc = mgr.find_model(
+                model_id,
+                provider_id,
+                project_root=project_root,
+            )
+            return MessageModel(provider_id=mc.provider_id or "", model_id=mc.id)
+        except Exception:
+            fallback_models = mgr.get_all_models(kind="chat", project_root=project_root)
+            for model in fallback_models:
+                if model.provider_id:
+                    return MessageModel(provider_id=model.provider_id, model_id=model.id)
+        raise KeyError("no enabled chat models available")
 
     async def _session_model_or_default(self, session_id: str) -> MessageModel:
         try:
@@ -468,6 +484,7 @@ class Shell:
             foreground_session_store.clear(previous_session_id)
         foreground_session_store.set(session_id)
         await self._recover_team_runtime(session_id)
+        await self._restore_session_cron_runtime(session_id)
         if repaint:
             await repaint_session_transcript(session_id, show_welcome=True, app_name=self.name)
             await self._suppress_prompt_team_notices_just_repainted(session_id)
@@ -525,6 +542,7 @@ class Shell:
     async def _ensure_session(self) -> tuple[str, bool]:
         if self._session_id is not None:
             await self._recover_team_runtime(self._session_id)
+            await self._restore_session_cron_runtime(self._session_id)
             await self._sync_session_runtime_preferences(self._session_id)
             return self._session_id, False
         row = await Session.create()
@@ -539,6 +557,8 @@ class Shell:
                 config = await Session.get_config(sid)
                 set_current_model_label(f"{config.model.provider_id}/{config.model.model_id}")
                 set_thinking_stream_enabled(config.thinking_enabled)
+                if self._prompt_session is not None:
+                    self._prompt_session.refresh_runtime_preferences()
                 return
             except Exception:
                 pass
@@ -549,10 +569,14 @@ class Shell:
             provider_id = model_card_manager.default_provider_for_project(project_root)
             model_id = model_card_manager.default_model_for_project(project_root)
             set_current_model_label(f"{provider_id}/{model_id}")
-            set_thinking_stream_enabled(bool(settings.chat.reasoning.enabled))
+            set_thinking_stream_enabled(bool(settings.common.chat.reasoning.enabled))
+            if self._prompt_session is not None:
+                self._prompt_session.refresh_runtime_preferences()
         except Exception:
             set_current_model_label("")
             set_thinking_stream_enabled(False)
+            if self._prompt_session is not None:
+                self._prompt_session.refresh_runtime_preferences()
 
     async def _recover_team_runtime(self, session_id: str) -> None:
         if session_id in self._team_recovery_attempted:
@@ -562,6 +586,28 @@ class Shell:
             await TeamRuntimeRecovery.recover_for_session(session_id)
         except Exception:
             logger.exception("[TUI] failed to recover team runtime for session={}", session_id)
+
+    async def _restore_session_cron_runtime(self, session_id: str) -> None:
+        if session_id in self._cron_recovery_attempted:
+            return
+
+        try:
+            has_tasks = bool(await CronStorageState.get_all_tasks(session_id))
+        except Exception:
+            logger.exception("[TUI] failed to inspect cron storage for session={}", session_id)
+            return
+
+        if not has_tasks:
+            self._cron_recovery_attempted.add(session_id)
+            return
+
+        try:
+            CronSchedulerManager.get_or_create(session_id).start()
+        except Exception:
+            logger.exception("[TUI] failed to restore cron scheduler for session={}", session_id)
+            return
+
+        self._cron_recovery_attempted.add(session_id)
 
     async def _build_prompt_input(
             self,
@@ -593,6 +639,10 @@ class Shell:
             console.print("[yellow]No active session to summarize.[/yellow]")
             return False
         if not await self._await_runtime_initialization():
+            return False
+        decision = await ManualCompactionGate.decision(session_id)
+        if decision is not None:
+            console.print(f"[yellow]{decision.message}[/yellow]")
             return False
 
         messages = await Session.stream_messages(session_id)

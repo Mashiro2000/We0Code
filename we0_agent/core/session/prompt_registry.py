@@ -50,7 +50,7 @@ class PromptRegistry:
         if self._initialized:
             return
         self._initialized = True
-        from we0_agent.core.session.prompts import register_all_prompts
+        from we0_agent.core.session.prompts.register import register_all_prompts
         register_all_prompts()
 
     # ------------------------------------------------------------------

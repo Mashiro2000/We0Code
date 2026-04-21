@@ -8,17 +8,20 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from we0_agent.common.constants.constants import Constants as _C
+from we0_agent.common.domain.entities.runtime_context import RuntimeLabel
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.transform import message as transform_message
 from we0_agent.core.question.question import Question
-from we0_agent.core.session.helper.loop_helper import messages_to_model
+from we0_agent.core.session.helper.loop_helper import CompactionModelHistoryBuilder, messages_to_model
+from we0_agent.core.session.language_preference import LanguagePreferencePrompt
 from we0_agent.core.session.llm import EventError, EventTextDelta, StreamInput, full_stream
 from we0_agent.core.session.message import AssistantMessage
 from we0_agent.core.session.message_access import TokenUsageReader
 from we0_agent.core.session.prompt_registry import prompts
+from we0_agent.core.session.runtime_lane import RuntimeGate, RuntimeLaneRegistry
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.session.tool_resolver import ToolResolver
@@ -147,7 +150,7 @@ _state = Instance.state(
 
 
 def init_prompt_suggestion_enabled() -> bool:
-    return bool(SettingsStore.current().runtime.prompt_suggestions)
+    return bool(SettingsStore.current().code.runtime.prompt_suggestions)
 
 
 def get_prompt_suggestion(session_id: str | None) -> PromptSuggestionState | None:
@@ -294,6 +297,12 @@ def _check_suggestion_state(
 
 
 async def _check_session_support(session_id: str) -> str | None:
+    decision = await RuntimeGate.main_agent_only_decision(
+        session_id,
+        action="Prompt suggestions",
+    )
+    if decision is not None:
+        return str(decision.code)
     if teammate_manager.get_teammate(session_id) is not None:
         return "teammate_session"
 
@@ -334,7 +343,12 @@ async def fetch_prompt_suggestion(
         logger.debug("[prompt_suggestion] suppressed {} session_id={}", session_reason, session_id)
         return None
 
-    prompt_history = _filter_history_for_prompt_suggestion(history)
+    session_history = await Session.stream_messages(session_id)
+    prompt_history = CompactionModelHistoryBuilder.build(
+        current_messages=history,
+        session_messages=session_history,
+    )
+    prompt_history = _filter_history_for_prompt_suggestion(prompt_history)
 
     assistant_messages = [
         mwp.info for mwp in prompt_history if isinstance(mwp.info, AssistantMessage)
@@ -356,57 +370,59 @@ async def fetch_prompt_suggestion(
         logger.debug("[prompt_suggestion] suppressed {} session_id={}", state_reason, session_id)
         return None
 
-    model_messages = messages_to_model(prompt_history)
-    if not model_messages:
-        return None
+    with RuntimeLaneRegistry.enter(label=RuntimeLabel.PROMPT_SUGGESTION):
+        model_messages = messages_to_model(prompt_history)
+        if not model_messages:
+            return None
 
-    cached_history = transform_message(
-        model_messages,
-        last_assistant.provider_id,
-        last_assistant.model_id,
-        cache_strategy="last_user_only",
-    )
+        cached_history = transform_message(
+            model_messages,
+            last_assistant.provider_id,
+            last_assistant.model_id,
+            cache_strategy="last_user_only",
+        )
 
-    request_messages = [
-        *cached_history,
-        {"role": "user", "content": SUGGESTION_SYSTEM_PROMPT},
-    ]
-    side_request_tools = await ToolResolver.resolve_side_request_tools(
-        session_id=session_id,
-        provider_id=last_assistant.provider_id,
-        model_id=last_assistant.model_id,
-        messages=prompt_history,
-    )
+        request_messages = [
+            *cached_history,
+            {"role": "user", "content": LanguagePreferencePrompt.render_for_current()},
+            {"role": "user", "content": SUGGESTION_SYSTEM_PROMPT},
+        ]
+        side_request_tools = await ToolResolver.resolve_side_request_tools(
+            session_id=session_id,
+            provider_id=last_assistant.provider_id,
+            model_id=last_assistant.model_id,
+            messages=prompt_history,
+        )
 
-    stream_input = StreamInput(
-        provider_id=last_assistant.provider_id,
-        model_id=last_assistant.model_id,
-        messages=request_messages,
-        session_id=session_id,
-        abort=abort,
-        max_tokens=64,
-        cache_strategy="off",
-        tools=side_request_tools,
-        tool_choice="none" if side_request_tools else None,
-    )
+        stream_input = StreamInput(
+            provider_id=last_assistant.provider_id,
+            model_id=last_assistant.model_id,
+            messages=request_messages,
+            session_id=session_id,
+            abort=abort,
+            max_tokens=64,
+            cache_strategy="off",
+            tools=side_request_tools,
+            tool_choice="none" if side_request_tools else None,
+        )
 
-    logger.debug(
-        "[prompt_suggestion] requesting session_id={} provider={} model={} history_msgs={}",
-        session_id,
-        last_assistant.provider_id,
-        last_assistant.model_id,
-        len(request_messages),
-    )
+        logger.debug(
+            "[prompt_suggestion] requesting session_id={} provider={} model={} history_msgs={}",
+            session_id,
+            last_assistant.provider_id,
+            last_assistant.model_id,
+            len(request_messages),
+        )
 
-    response_text = ""
-    generation_request_id: str | None = None
-    async for event in full_stream(stream_input):
-        if isinstance(event, EventError):
-            raise event.error
-        if isinstance(event, EventTextDelta):
-            if generation_request_id is None:
-                generation_request_id = event.id
-            response_text += event.text
+        response_text = ""
+        generation_request_id: str | None = None
+        async for event in full_stream(stream_input):
+            if isinstance(event, EventError):
+                raise event.error
+            if isinstance(event, EventTextDelta):
+                if generation_request_id is None:
+                    generation_request_id = event.id
+                response_text += event.text
 
     suggestion = response_text.strip()
     logger.debug(

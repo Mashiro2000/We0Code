@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.lsp.lsp import Lsp
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.builtins.utils.diff_helpers import generate_diff
 from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_error
 from we0_agent.core.mcp.builtins.utils.replacers import replace
@@ -28,6 +29,7 @@ MAX_DIAGNOSTICS_PER_FILE = 20
 description = dedent(f"""Performs exact string replacements in files.
 
 Usage:
+- Use the `file_path` parameter for the target file path.
 - You must use your `Read` tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file.
 - When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: spaces + line number + tab. Everything after that tab is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
@@ -38,7 +40,7 @@ Usage:
 
 
 class EditInputSchema(BaseModel):
-    filepath: str = Field(..., description="The absolute path to the file to modify")
+    file_path: str = Field(..., description="The absolute path to the file to modify")
     old_string: str = Field(..., description="The text to replace")
     new_string: str = Field(..., description="The text to replace it with (must be different from old_string)")
     replace_all: Optional[bool] = Field(
@@ -49,7 +51,7 @@ class EditInputSchema(BaseModel):
 
 @mcp.tool(name=Constants.ToolNames.EDIT, description=description)
 async def edit(
-        filepath: str,
+        file_path: str,
         old_string: str,
         new_string: str,
         ctx: ToolContext,
@@ -59,10 +61,10 @@ async def edit(
     if old_string == new_string:
         raise ToolError("old_string and new_string must be different")
 
-    if Path(filepath).is_absolute():
-        file_path_obj = Path(filepath).resolve()
+    if Path(file_path).is_absolute():
+        file_path_obj = Path(file_path).resolve()
     else:
-        file_path_obj = (Path(Instance.directory()) / filepath).resolve()
+        file_path_obj = (Path(Instance.directory()) / file_path).resolve()
 
     # 目标路径是目录的处理逻辑
     if file_path_obj.is_dir():
@@ -89,7 +91,10 @@ async def edit(
         # 生成 diff
         diff = generate_diff(content_old, content_new, file_path_obj)
 
-        if not PermissionPatternResolver.is_project_path(file_path_obj):
+        if (
+                not PermissionPatternResolver.is_project_path(file_path_obj)
+                and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, file_path_obj)
+        ):
             permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
             await ctx.tool_ask(
                 permission=Constants.PermissionNames.EDIT,
@@ -158,7 +163,10 @@ async def edit(
         # 生成 diff
         diff = generate_diff(content_old, content_new, file_path_obj)
 
-        if not PermissionPatternResolver.is_project_path(file_path_obj):
+        if (
+                not PermissionPatternResolver.is_project_path(file_path_obj)
+                and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, file_path_obj)
+        ):
             permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
             await ctx.tool_ask(
                 permission=Constants.PermissionNames.EDIT,

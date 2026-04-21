@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, ClassVar, Dict, List, Optional, Type
+from typing import Any, ClassVar, Dict, List, Optional, Type, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import delete as sa_delete
@@ -101,7 +101,7 @@ def _parse_part(row: PartRow) -> Optional[Part]:
     raw["message_id"] = row.message_id
     raw["session_id"] = row.session_id
     if cls := _PART_TYPE_MAP.get(raw.get("type")):
-        return cls.model_validate(raw)  # type: ignore[return-value]
+        return cast(Part, cls.model_validate(raw))
     return None
 
 
@@ -854,6 +854,7 @@ class Session:
             parent_id: Optional[str] = None,
             title: Optional[str] = None,
             permission: Ruleset | None = None,
+            is_incognito: bool = False,
     ) -> SessionRow:
         """Create new session and publish events."""
         from we0_agent.core.session.processor import ascending_id
@@ -872,6 +873,7 @@ class Session:
             version="1.0.0",
             time_created=now,
             time_updated=now,
+            is_incognito=is_incognito,
         )
 
         stmt = sqlite_insert(SessionRow).values(
@@ -884,6 +886,7 @@ class Session:
             version=row.version,
             time_created=row.time_created,
             time_updated=row.time_updated,
+            is_incognito=row.is_incognito,
         )
         async for db in get_session():
             await db.execute(stmt)
@@ -1089,18 +1092,21 @@ class Session:
 
     @staticmethod
     async def delete(session_id: str) -> None:
-        """Delete session and publish SessionDeleted event."""
+        """Delete a session and all session-scoped rows."""
         row = await Session.get(session_id)
-        if not row:
-            return
-        info = Session.from_row(row)
-        stmt = sa_delete(SessionRow).where(col(SessionRow.id) == session_id)
+        info = Session.from_row(row) if row else None
+        delete_parts = sa_delete(PartRow).where(col(PartRow.session_id) == session_id)
+        delete_messages = sa_delete(MessageRow).where(col(MessageRow.session_id) == session_id)
+        delete_session = sa_delete(SessionRow).where(col(SessionRow.id) == session_id)
         async for db in get_session():
-            await db.execute(stmt)
+            await db.execute(delete_parts)
+            await db.execute(delete_messages)
+            await db.execute(delete_session)
             await db.commit()
         Session._invalidate_last_user_message_cache(session_id)
         SessionRuntimePermissionStore.clear(session_id)
-        await Bus.publish(BusEvents.SessionDeleted, SessionInfoPayload(info=info))
+        if info is not None:
+            await Bus.publish(BusEvents.SessionDeleted, SessionInfoPayload(info=info))
 
     @staticmethod
     def plan(session: SessionRow) -> str:

@@ -459,5 +459,11 @@ async def send_message(
                     ensure_ascii=False,
                 ),
             )
-        ]
+        ],
+        structured_content={
+            "success": True,
+            "message": f"Message sent to {', '.join(sent_to)}.",
+            "request_id": request_id or last_message_id,
+            "target": normalized_to,
+        },
     )

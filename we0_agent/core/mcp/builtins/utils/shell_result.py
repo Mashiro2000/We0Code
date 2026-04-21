@@ -8,6 +8,7 @@ def build_shell_result(
         *,
         transport: str | None = None,
         output_file: str | None = None,
+        no_output_expected: bool = False,
         timed_out: bool = False,
         timeout_seconds: int | None = None,
         exit_code: int | None = None,
@@ -20,6 +21,8 @@ def build_shell_result(
         metadata["transport"] = transport
     if output_file:
         metadata["output_file"] = output_file
+    if no_output_expected:
+        metadata["no_output_expected"] = True
     if timed_out:
         metadata["timed_out"] = True
         if timeout_seconds is not None:

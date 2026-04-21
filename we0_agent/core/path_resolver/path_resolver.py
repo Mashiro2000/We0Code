@@ -86,6 +86,14 @@ class PathResolver:
         return Path(base_dir) / str(namespace)
 
     @staticmethod
+    def user_profiles_dir(base_dir: str | Path) -> Path:
+        return Path(base_dir) / "profiles"
+
+    @staticmethod
+    def user_profile_dir(base_dir: str | Path, profile: str) -> Path:
+        return PathResolver.user_profiles_dir(base_dir) / str(profile)
+
+    @staticmethod
     def user_file(
             base_dir: str | Path,
             name: str,

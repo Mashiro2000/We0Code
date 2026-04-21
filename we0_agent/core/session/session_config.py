@@ -79,9 +79,9 @@ class SessionConfigResolver:
                 fallback_model=fallback_model,
             ),
             thinking_enabled=get_thinking_enabled(project_root),
-            permission_mode=settings.runtime.acp.permission_mode,
-            reasoning_visibility=settings.runtime.acp.reasoning_visibility,
-            usage_updates=settings.runtime.acp.usage_updates,
+            permission_mode=settings.code.acp.permission_mode,
+            reasoning_visibility=settings.code.acp.reasoning_visibility,
+            usage_updates=settings.code.acp.usage_updates,
         )
 
     @staticmethod
@@ -95,9 +95,9 @@ class SessionConfigResolver:
             if project_root is None
             else SettingsStore.current(project_root)
         )
-        if settings.chat.default is not None:
-            provider_id = (settings.chat.default.provider or "").strip()
-            model_id = (settings.chat.default.model or "").strip()
+        if settings.common.chat.default is not None:
+            provider_id = (settings.common.chat.default.provider or "").strip()
+            model_id = (settings.common.chat.default.model or "").strip()
             if provider_id and model_id:
                 return MessageModel(provider_id=provider_id, model_id=model_id)
         if fallback_model is not None:

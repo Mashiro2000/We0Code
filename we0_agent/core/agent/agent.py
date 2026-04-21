@@ -439,7 +439,7 @@ class Agent:
         """
         按 default_agent 优先排序（desc），无配置时默认 build 排第一。
         """
-        cfg_default = SettingsStore.current().agent.default_agent
+        cfg_default = SettingsStore.current().code.agent.default_agent
         result = list(Agent._state().values())
         result.sort(
             key=lambda agent: not (agent.name == cfg_default if cfg_default else agent.name == "build"),
@@ -448,7 +448,7 @@ class Agent:
 
     @staticmethod
     async def default_agent() -> str:
-        cfg_default = SettingsStore.current().agent.default_agent
+        cfg_default = SettingsStore.current().code.agent.default_agent
         agents = Agent._state()
 
         if cfg_default is not None:

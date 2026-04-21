@@ -10,13 +10,13 @@ from typing import Optional, ParamSpec
 
 import click
 
-from we0_agent.core.config.alma_init import ensure_alma_config
+from we0_agent.core.we0.config.we0_init import ensure_we0_config
 
 P = ParamSpec("P")
 
 
-class AlmaCliRuntime:
-    """Shared runtime helpers for Alma-style CLI commands."""
+class We0CliRuntime:
+    """Shared runtime helpers for we0 CLI commands."""
 
     @staticmethod
     def run(coro: Coroutine[object, object, None]) -> None:
@@ -24,7 +24,7 @@ class AlmaCliRuntime:
 
     @staticmethod
     def ensure_ready() -> None:
-        ensure_alma_config()
+        ensure_we0_config()
 
     @staticmethod
     def format_lines(pairs: Sequence[tuple[str, object]]) -> str:
@@ -68,14 +68,14 @@ class AlmaCliRuntime:
         cls.run(_run())
 
 
-def alma_async_command(*, ensure_config: bool = True) -> Callable[
+def we0_async_command(*, ensure_config: bool = True) -> Callable[
     [Callable[P, Awaitable[Optional[str]]]], Callable[P, None]]:
-    """Wrap async click handlers with shared Alma config bootstrap."""
+    """Wrap async click handlers with shared we0 config bootstrap."""
 
     def decorator(func: Callable[P, Awaitable[Optional[str]]]) -> Callable[P, None]:
         @wraps(func)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
-            AlmaCliRuntime.invoke(lambda: func(*args, **kwargs), ensure_config=ensure_config)
+            We0CliRuntime.invoke(lambda: func(*args, **kwargs), ensure_config=ensure_config)
 
         return wrapper
 

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+from rich.segment import Segment
+from rich.style import Style as RichStyle
 from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.utils import get_cwidth
 
 from we0_agent.common.domain.entities.question import QuestionAskedPayload
+from we0_agent.ui.console import console, render_markdown
 from we0_agent.ui.keyboard import KeyInput
 from we0_agent.ui.layout import InputFrameRenderer
+from we0_agent.ui.theme_tokens import remap_rich_color_name, style as themed_style
 from we0_agent.ui.question_ui import (
     NextOption,
     QuestionSelectionUI,
@@ -16,6 +21,84 @@ from we0_agent.ui.question_ui import (
 )
 
 _Fragment = tuple[str, str]
+
+
+class _MarkdownPromptFormatter:
+    @staticmethod
+    def render_lines(
+        text: str,
+        *,
+        width: int,
+        fallback_style: str,
+    ) -> list[list[_Fragment]]:
+        stripped = text.strip()
+        if not stripped:
+            return []
+        rendered_lines = console.render_lines(
+            render_markdown(stripped),
+            console.options.update(width=max(width, 1)),
+            pad=False,
+            new_lines=False,
+        )
+        lines: list[list[_Fragment]] = []
+        for segments in rendered_lines:
+            line: list[_Fragment] = []
+            for segment in segments:
+                if not segment.text:
+                    continue
+                line.append(
+                    (
+                        _MarkdownPromptFormatter._to_prompt_toolkit_style(
+                            segment.style,
+                            fallback_style=fallback_style,
+                        ),
+                        segment.text,
+                    )
+                )
+            lines.append(line or [(fallback_style, "")])
+        return lines
+
+    @staticmethod
+    def _to_prompt_toolkit_style(
+        style: RichStyle | None,
+        *,
+        fallback_style: str,
+    ) -> str:
+        style_parts: list[str] = [fallback_style]
+        if style is None:
+            return fallback_style
+
+        foreground = _MarkdownPromptFormatter._color_token(style.color, prefix="fg")
+        if foreground:
+            style_parts.append(foreground)
+
+        background = _MarkdownPromptFormatter._color_token(style.bgcolor, prefix="bg")
+        if background:
+            style_parts.append(background)
+
+        if style.bold:
+            style_parts.append("bold")
+        if style.italic:
+            style_parts.append("italic")
+        if style.underline:
+            style_parts.append("underline")
+        if style.strike:
+            style_parts.append("strike")
+        if style.dim:
+            style_parts.append("dim")
+        if style.reverse:
+            style_parts.append("reverse")
+
+        return " ".join(style_parts)
+
+    @staticmethod
+    def _color_token(color: object | None, *, prefix: str) -> str:
+        if color is None:
+            return ""
+        name = getattr(color, "name", None)
+        if not isinstance(name, str) or not name or name == "default":
+            return ""
+        return f"{prefix}:{remap_rich_color_name(name)}"
 
 
 class PromptQuestionPanel:
@@ -74,18 +157,15 @@ class PromptQuestionPanel:
         parts: list[_Fragment] = []
         title = self._border_title()
         if title:
-            header = input_frame.render_header_line(
-                width=width,
-                right_text=title,
-                right_style="bold fg:#38bdf8",
-            )
-        else:
-            header = input_frame.render_top_border_formatted(width)
-        parts.extend((fragment[0], fragment[1]) for fragment in header)
+            parts.extend([
+                ("", title),
+                ("", "\n"),
+            ])
 
-        lines = self._render_lines()
+        lines = self._render_lines(width=width)
         if lines:
-            parts.append(("", "\n"))
+            if parts:
+                parts.append(("", "\n"))
             for index, line in enumerate(lines):
                 parts.extend(self._truncate_fragments(line, width))
                 if index != len(lines) - 1:
@@ -93,65 +173,129 @@ class PromptQuestionPanel:
 
         return FormattedText(parts)
 
+    def line_count(self, *, width: int) -> int:
+        title_height = 1 if self._border_title() else 0
+        return title_height + len(self._render_lines(width=width))
+
     def _border_title(self) -> str | None:
         requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
         if not isinstance(requesting_agent_name, str) or not requesting_agent_name.strip():
             return None
         return f"@{requesting_agent_name.strip()}"
 
-    def _render_lines(self) -> list[list[_Fragment]]:
+    def _render_lines(self, *, width: int) -> list[list[_Fragment]]:
         lines: list[list[_Fragment]] = []
         is_review = self._ui._page >= len(self._ui._states)
         state = self._ui._review_state if is_review else self._ui._states[self._ui._page]
 
         lines.append(self._tab_bar_fragments(is_review=is_review))
         lines.append([])
-        lines.append([("bold fg:#38bdf8", state.question)])
+        question_lines = _MarkdownPromptFormatter.render_lines(
+            state.question,
+            width=width,
+            fallback_style=themed_style("accent", bold=True),
+        )
+        lines.extend(question_lines or [[(themed_style("accent", bold=True), state.question)]])
         lines.append([])
 
         if is_review:
-            lines.extend(self._review_lines())
+            lines.extend(self._review_lines(width=width))
             if self._ui._review_error:
                 lines.append([])
-                lines.append([("bold fg:#f87171", self._ui._review_error)])
+                lines.append([(themed_style("error", bold=True), self._ui._review_error)])
             lines.append([])
-
-        lines.extend(self._option_lines(state))
-
-        preview_lines = self._preview_lines(state, is_review=is_review)
-        if preview_lines:
+            lines.append([(themed_style("subtle"), "Ready to submit your answers?")])
             lines.append([])
-            lines.extend(preview_lines)
+            lines.extend(self._option_lines(state, width=width))
+        else:
+            split_widths = self._split_widths(width)
+            option_lines = self._option_lines(state, width=split_widths[0])
+            preview_lines = self._preview_lines(
+                state,
+                is_review=is_review,
+                width=split_widths[1],
+            )
+            if preview_lines and width >= 90:
+                lines.extend(
+                    self._render_split_section(
+                        left_lines=option_lines,
+                        right_lines=preview_lines,
+                        width=width,
+                        left_width=split_widths[0],
+                        right_width=split_widths[1],
+                    )
+                )
+            else:
+                lines.extend(option_lines)
+                if preview_lines:
+                    lines.append([])
+                    lines.extend(preview_lines)
 
         lines.append([])
-        lines.append([("fg:#6b7280", self._hint_text(state.multi_select, editing=self._ui.is_editing_type_option()))])
+        lines.append([
+            (themed_style("subtle"), self._hint_text(
+                state.multi_select,
+                editing=self._ui.is_editing_type_option(),
+                is_review=is_review,
+            ))
+        ])
         return lines
 
     def _tab_bar_fragments(self, *, is_review: bool) -> list[_Fragment]:
-        parts: list[_Fragment] = [("fg:#6b7280", "← ")]
+        parts: list[_Fragment] = [(themed_style("subtle"), "← ")]
         for index, state in enumerate(self._ui._states):
             if index < self._ui._page:
-                parts.append(("fg:#9ca3af", f"☒ {state.header}  "))
+                parts.append((themed_style("inactive"), f"☒ {state.header}  "))
             elif index == self._ui._page and not is_review:
-                parts.append(("bold fg:#ffffff", f"☐ {state.header}  "))
+                parts.append((themed_style("text", bold=True), f"☐ {state.header}  "))
             else:
-                parts.append(("fg:#6b7280", f"☐ {state.header}  "))
-        submit_style = "bold fg:#4ade80" if is_review else "fg:#6b7280"
+                parts.append((themed_style("subtle"), f"☐ {state.header}  "))
+        submit_style = themed_style("success", bold=True) if is_review else themed_style("subtle")
         parts.append((submit_style, "✔ Submit"))
-        parts.append(("fg:#6b7280", " →"))
+        parts.append((themed_style("subtle"), " →"))
         return parts
 
-    def _review_lines(self) -> list[list[_Fragment]]:
+    def _review_lines(self, *, width: int) -> list[list[_Fragment]]:
         lines: list[list[_Fragment]] = []
         for state in self._ui._states:
-            lines.append([("fg:#9ca3af", f" ● {state.question}")])
+            lines.extend(
+                self._indented_markdown_lines(
+                    state.question,
+                    width=max(width - 3, 16),
+                    first_prefix=" ● ",
+                    next_prefix="   ",
+                    fallback_style=themed_style("inactive"),
+                )
+            )
             if state.selected:
-                lines.append([("fg:#4ade80", f"   → {self._ui._format_answers(state)}")])
+                lines.append([(themed_style("success"), f"   → {self._ui._format_answers(state)}")])
             else:
-                lines.append([("fg:#f87171", "   → Required")])
+                lines.append([(themed_style("error"), "   → Required")])
         return lines
 
-    def _option_lines(self, state: QuestionState) -> list[list[_Fragment]]:
+    @staticmethod
+    def _indented_markdown_lines(
+        text: str,
+        *,
+        width: int,
+        first_prefix: str,
+        next_prefix: str,
+        fallback_style: str,
+    ) -> list[list[_Fragment]]:
+        rendered = _MarkdownPromptFormatter.render_lines(
+            text,
+            width=max(width, 1),
+            fallback_style=fallback_style,
+        )
+        if not rendered:
+            rendered = [[(fallback_style, text)]]
+        lines: list[list[_Fragment]] = []
+        for index, line in enumerate(rendered):
+            prefix = first_prefix if index == 0 else next_prefix
+            lines.append([(themed_style("inactive"), prefix), *line])
+        return lines
+
+    def _option_lines(self, state: QuestionState, *, width: int) -> list[list[_Fragment]]:
         lines: list[list[_Fragment]] = []
         for index, option in enumerate(state.options):
             focused = index == state.focused
@@ -159,7 +303,7 @@ class PromptQuestionPanel:
             cursor = "❯" if focused else " "
 
             if isinstance(option, ReviewOption):
-                style = "bold fg:#ffffff" if focused else "fg:#9ca3af"
+                style = themed_style("text", bold=True) if focused else themed_style("inactive")
                 lines.append([
                     ("", f"  {cursor} {index + 1}. "),
                     (style, option.label),
@@ -168,14 +312,18 @@ class PromptQuestionPanel:
 
             if isinstance(option, TypeSomethingOption):
                 display_label = option.label
-                label_style = "fg:#9ca3af"
+                label_style = themed_style("inactive")
                 editing = focused and self._ui.is_editing_type_option()
                 if editing:
-                    label_style = "bold fg:#ffffff"
+                    label_style = themed_style("text", bold=True)
                 elif focused:
-                    label_style = "bold fg:#ffffff" if display_label != TYPE_SOMETHING_PLACEHOLDER else "fg:#9ca3af"
+                    label_style = (
+                        themed_style("text", bold=True)
+                        if display_label != TYPE_SOMETHING_PLACEHOLDER
+                        else themed_style("inactive")
+                    )
                 elif display_label != TYPE_SOMETHING_PLACEHOLDER:
-                    label_style = "fg:#4ade80" if selected else "fg:#d1d5db"
+                    label_style = themed_style("success") if selected else themed_style("inactive")
 
                 line: list[_Fragment] = [("", f"  {cursor} {index + 1}. ")]
                 if state.multi_select:
@@ -192,7 +340,7 @@ class PromptQuestionPanel:
                 continue
 
             if isinstance(option, NextOption):
-                style = "bold fg:#ffffff" if focused else "fg:#9ca3af"
+                style = themed_style("text", bold=True) if focused else themed_style("inactive")
                 lines.append([
                     ("", f"  {cursor} {index + 1}. "),
                     (style, option.label),
@@ -203,33 +351,92 @@ class PromptQuestionPanel:
             line = [("", f"  {cursor} {index + 1}. ")]
             if state.multi_select:
                 line.append(("", "[✔] " if selected else "[ ] "))
-                label_style = "fg:#4ade80" if selected else ("bold fg:#ffffff" if focused else "fg:#d1d5db")
+                label_style = (
+                    themed_style("success")
+                    if selected
+                    else (
+                        themed_style("text", bold=True)
+                        if focused
+                        else themed_style("inactive")
+                    )
+                )
                 line.append((label_style, option.label))
             else:
-                label_style = "bold fg:#ffffff" if focused else "fg:#d1d5db"
+                label_style = themed_style("text", bold=True) if focused else themed_style("inactive")
                 suffix = " ✔" if selected else ""
                 line.append((label_style, f"{option.label}{suffix}"))
             lines.append(line)
             if option.description and focused:
-                lines.append([("fg:#6b7280", f"     {option.description}")])
+                description_lines = _MarkdownPromptFormatter.render_lines(
+                    option.description,
+                    width=max(width - 5, 16),
+                    fallback_style=themed_style("subtle"),
+                )
+                if description_lines:
+                    for description_line in description_lines:
+                        lines.append([(themed_style("subtle"), "     "), *description_line])
         return lines
 
     @staticmethod
-    def _preview_lines(state: QuestionState, *, is_review: bool) -> list[list[_Fragment]]:
+    def _preview_lines(
+        state: QuestionState,
+        *,
+        is_review: bool,
+        width: int,
+    ) -> list[list[_Fragment]]:
         if is_review:
             return []
         option = state.options[state.focused]
         if not isinstance(option, TextOption) or not option.preview:
             return []
-        lines: list[list[_Fragment]] = [[("fg:#6b7280", "Preview:")]]
-        for line in option.preview.strip().splitlines():
-            lines.append([("fg:#9ca3af", f"  {line}")])
+        lines: list[list[_Fragment]] = [[(themed_style("subtle"), "Preview:")]]
+        markdown_lines = _MarkdownPromptFormatter.render_lines(
+            option.preview,
+            width=max(width - 2, 16),
+            fallback_style=themed_style("inactive"),
+        )
+        for line in markdown_lines:
+            lines.append([(themed_style("inactive"), "  "), *line])
         return lines
 
     @staticmethod
-    def _hint_text(multi_select: bool, *, editing: bool) -> str:
+    def _render_split_section(
+        *,
+        left_lines: list[list[_Fragment]],
+        right_lines: list[list[_Fragment]],
+        width: int,
+        left_width: int,
+        right_width: int,
+    ) -> list[list[_Fragment]]:
+        gap = 4
+        row_count = max(len(left_lines), len(right_lines))
+        rows: list[list[_Fragment]] = []
+        for index in range(row_count):
+            left = left_lines[index] if index < len(left_lines) else [("", "")]
+            right = right_lines[index] if index < len(right_lines) else [("", "")]
+            left_rendered = PromptQuestionPanel._truncate_fragments(left, left_width)
+            right_rendered = PromptQuestionPanel._truncate_fragments(right, right_width)
+            padding = max(left_width - PromptQuestionPanel._fragments_width(left_rendered), 0)
+            rows.append([
+                *left_rendered,
+                ("", " " * (padding + gap)),
+                *right_rendered,
+            ])
+        return rows
+
+    @staticmethod
+    def _split_widths(width: int) -> tuple[int, int]:
+        gap = 3
+        left_width = min(24, max(20, width // 5))
+        right_width = max(width - left_width - gap, 30)
+        return left_width, right_width
+
+    @staticmethod
+    def _hint_text(multi_select: bool, *, editing: bool, is_review: bool) -> str:
         if editing:
-            return "Type answer · Enter finish editing · Esc back · Ctrl-E full editor"
+            return "Type answer · Enter finish editing · Esc back"
+        if is_review:
+            return "Enter to select · Tab next option · ↑/↓ navigate · Esc to cancel"
         if multi_select:
             return (
                 "Enter to toggle · Tab edit 'Type something' · Next goes to next page · "
@@ -262,8 +469,12 @@ class PromptQuestionPanel:
         return rendered
 
     @staticmethod
+    def _fragments_width(fragments: list[_Fragment]) -> int:
+        return sum(get_cwidth(text) for _style, text in fragments)
+
+    @staticmethod
     def _type_option_fragments(value: str, *, label_style: str, editing: bool) -> list[_Fragment]:
         if not editing:
             return [(label_style, value)]
         display_value = "" if value == TYPE_SOMETHING_PLACEHOLDER else value
-        return [(label_style, f", {display_value}"), ("[SetCursorPosition]", "")]
+        return [(label_style, display_value), ("[SetCursorPosition]", "")]

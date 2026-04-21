@@ -4,7 +4,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from we0_agent.core.path_resolver.project_paths import ProjectPathResolver, ResolvedProjectPaths
+from we0_agent.core.path_resolver.project_paths import (
+    ProjectPathResolver,
+    ResolvedCompanionProfilePaths,
+    ResolvedProjectPaths,
+    ResolvedWe0Paths,
+)
 
 
 class classproperty(property):
@@ -226,35 +231,36 @@ class Constants:
         LOOP_BUILD_SWITCH = "loop.build_switch"
         COMPACTION_SUMMARY = "compaction.summary"
         SUGGESTION_SYSTEM = "suggestion.system"
-        # alma.* — Alma personality & systems
-        ALMA_CORE_PERSONALITY = "alma.core_personality"
-        ALMA_CORE_BEHAVIOR = "alma.core_behavior"
-        ALMA_SKILLS_AGENT = "alma.skills_agent"
-        ALMA_EMOTION = "alma.emotion"
-        ALMA_SELFIE_ALBUM = "alma.selfie_album"
-        ALMA_FATIGUE_SLEEPING = "alma.fatigue_sleeping"
-        ALMA_FATIGUE_SLEEPY = "alma.fatigue_sleepy"
-        ALMA_FATIGUE_TIRED = "alma.fatigue_tired"
-        ALMA_FATIGUE_AWAKE = "alma.fatigue_awake"
-        ALMA_SOUL_EVOLUTION = "alma.soul_evolution"
-        ALMA_MEMORY_FILE = "alma.memory_file"
-        ALMA_MEMORY_EXTRACTION = "alma.memory_extraction"
-        ALMA_MEMORY_QUERY_REWRITE = "alma.memory_query_rewrite"
-        ALMA_MEMORY_CLEANUP = "alma.memory_cleanup"
-        ALMA_TELEGRAM_CHANNEL = "alma.telegram_channel"
-        ALMA_GROUP_CHAT = "alma.group_chat"
-        ALMA_TRAVEL = "alma.travel"
-        ALMA_GLOBAL_CONFIG = "alma.global_config"
-        ALMA_PARENT_THREAD = "alma.parent_thread"
-        ALMA_COMPACTION_SUMMARY = "alma.compaction_summary"
-        ALMA_PRIVATE_CHAT = "alma.private_chat"
-        ALMA_GROUP_RULES = "alma.group_rules"
-        ALMA_SOUL_WRAPPER = "alma.soul_wrapper"
-        ALMA_USER_PROFILE = "alma.user_profile"
-        ALMA_OWNER_IDENTITY = "alma.owner_identity"
-        ALMA_USER_ONBOARDING = "alma.user_onboarding"
-        ALMA_TOOL_SELECTION = "alma.tool_selection"
-        ALMA_SKILL_SELECTION = "alma.skill_selection"
+        # we0.* — we0 personality & systems
+        WE0_CORE_PERSONALITY = "we0.core_personality"
+        WE0_CORE_BEHAVIOR = "we0.core_behavior"
+        WE0_DATE_AWARENESS = "we0.date_awareness"
+        WE0_SKILLS_AGENT = "we0.skills_agent"
+        WE0_EMOTION = "we0.emotion"
+        WE0_SELFIE_ALBUM = "we0.selfie_album"
+        WE0_FATIGUE_SLEEPING = "we0.fatigue_sleeping"
+        WE0_FATIGUE_SLEEPY = "we0.fatigue_sleepy"
+        WE0_FATIGUE_TIRED = "we0.fatigue_tired"
+        WE0_FATIGUE_AWAKE = "we0.fatigue_awake"
+        WE0_SOUL_EVOLUTION = "we0.soul_evolution"
+        WE0_MEMORY_FILE = "we0.memory_file"
+        WE0_MEMORY_EXTRACTION = "we0.memory_extraction"
+        WE0_MEMORY_QUERY_REWRITE = "we0.memory_query_rewrite"
+        WE0_MEMORY_CLEANUP = "we0.memory_cleanup"
+        WE0_TELEGRAM_CHANNEL = "we0.telegram_channel"
+        WE0_GROUP_CHAT = "we0.group_chat"
+        WE0_TRAVEL = "we0.travel"
+        WE0_GLOBAL_CONFIG = "we0.global_config"
+        WE0_PARENT_THREAD = "we0.parent_thread"
+        WE0_COMPACTION_SUMMARY = "we0.compaction_summary"
+        WE0_PRIVATE_CHAT = "we0.private_chat"
+        WE0_GROUP_RULES = "we0.group_rules"
+        WE0_SOUL_WRAPPER = "we0.soul_wrapper"
+        WE0_USER_PROFILE = "we0.user_profile"
+        WE0_OWNER_IDENTITY = "we0.owner_identity"
+        WE0_USER_ONBOARDING = "we0.user_onboarding"
+        WE0_TOOL_SELECTION = "we0.tool_selection"
+        WE0_SKILL_SELECTION = "we0.skill_selection"
         # agent.* — Built-in agent prompts
         AGENT_TITLE = "agent.title"
         AGENT_SUMMARY = "agent.summary"
@@ -266,11 +272,14 @@ class Constants:
 
     class PathConstants:
         SettingsFileName: str = "settings.json"
-        ProvidersSectionName: str = "providers"
-        MCPServersSectionName: str = "mcpServers"
-        PluginsSectionName: str = "plugins"
-        LSPSectionName: str = "lsp"
-        LSPServersSectionName: str = "lspServers"
+        ProvidersSectionName: str = "common.providers"
+        MCPServersSectionName: str = "common.mcpServers"
+        PluginsSectionName: str = "common.plugins"
+        LSPSectionName: str = "code.lsp"
+        LSPServersSectionName: str = "common.lspServers"
+        We0ProfilesDirName: str = "profiles"
+        We0DefaultProfileName: str = "main"
+        We0ResourcesDirName: str = "we0"
 
         RootPath: str = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -360,57 +369,151 @@ class Constants:
         def LogsPath(cls) -> str:
             return os.path.join(cls.We0clawDir, "logs")
 
-        @classproperty
-        def AlmaConfigPath(cls) -> str:
-            return ProjectPathResolver.alma_dir(cls.We0clawDir).as_posix()
+        @staticmethod
+        def active_we0_profile() -> str:
+            from we0_agent.core.we0.config.profile_context import We0ProfileContext
+
+            return We0ProfileContext.get()
 
         @classproperty
-        def AlmaSoulPath(cls) -> str:
-            return ProjectPathResolver.alma_file(cls.We0clawDir, "SOUL.md").as_posix()
+        def ProfilesPath(cls) -> str:
+            return ProjectPathResolver.profiles_root(cls.We0clawDir).as_posix()
 
         @classproperty
-        def AlmaUserPath(cls) -> str:
-            return ProjectPathResolver.alma_file(cls.We0clawDir, "USER.md").as_posix()
+        def We0ProfileName(cls) -> str:
+            return cls.active_we0_profile()
 
         @classproperty
-        def AlmaMemoryPath(cls) -> str:
-            return ProjectPathResolver.alma_file(cls.We0clawDir, "MEMORY.md").as_posix()
+        def We0ProfileRelativePath(cls) -> str:
+            return f"{cls.We0ProfilesDirName}/{cls.We0ProfileName}"
+
+        @staticmethod
+        def we0_paths(profile: str | None = None) -> ResolvedWe0Paths:
+            resolved_profile = profile or Constants.PathConstants.active_we0_profile()
+            return ProjectPathResolver.we0_paths(
+                Constants.PathConstants.We0clawDir,
+                resolved_profile,
+            )
+
+        @staticmethod
+        def companion_profile_paths(profile: str | None = None) -> ResolvedCompanionProfilePaths:
+            resolved_profile = profile or Constants.PathConstants.active_we0_profile()
+            return ProjectPathResolver.companion_profile_paths(
+                Constants.PathConstants.We0clawDir,
+                resolved_profile,
+            )
 
         @classproperty
-        def AlmaDailyMemoryPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "memory").as_posix()
+        def We0ConfigPath(cls) -> str:
+            return cls.we0_paths().config_dir.as_posix()
 
         @classproperty
-        def AlmaEmotionsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "emotions").as_posix()
+        def We0SettingsPath(cls) -> str:
+            return (cls.we0_paths().config_dir / cls.SettingsFileName).as_posix()
 
         @classproperty
-        def AlmaTravelsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "travels").as_posix()
+        def We0CronPath(cls) -> str:
+            return cls.we0_paths().cron_dir.as_posix()
 
         @classproperty
-        def AlmaPeoplePath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "people").as_posix()
+        def We0CronJobsPath(cls) -> str:
+            return cls.we0_paths().cron_jobs_path.as_posix()
 
         @classproperty
-        def AlmaGroupsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "groups").as_posix()
+        def We0CronRunsPath(cls) -> str:
+            return cls.we0_paths().cron_runs_path.as_posix()
 
         @classproperty
-        def AlmaChatsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "chats").as_posix()
+        def We0CronRuntimePath(cls) -> str:
+            return cls.we0_paths().cron_runtime_path.as_posix()
 
         @classproperty
-        def AlmaSelfiesPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "selfies").as_posix()
+        def We0SoulPath(cls) -> str:
+            return cls.we0_paths().soul_path.as_posix()
 
         @classproperty
-        def AlmaReportsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "reports").as_posix()
+        def We0UserPath(cls) -> str:
+            return cls.we0_paths().user_path.as_posix()
 
         @classproperty
-        def AlmaMissionsPath(cls) -> str:
-            return ProjectPathResolver.alma_namespace_dir(cls.We0clawDir, "missions").as_posix()
+        def We0MemoryPath(cls) -> str:
+            return cls.we0_paths().memory_path.as_posix()
+
+        @classproperty
+        def We0DailyMemoryPath(cls) -> str:
+            return cls.we0_paths().daily_memory_dir.as_posix()
+
+        @classproperty
+        def We0EmotionsPath(cls) -> str:
+            return cls.we0_paths().emotions_dir.as_posix()
+
+        @classproperty
+        def We0TravelsPath(cls) -> str:
+            return cls.we0_paths().travels_dir.as_posix()
+
+        @classproperty
+        def We0PeoplePath(cls) -> str:
+            return cls.we0_paths().people_dir.as_posix()
+
+        @classproperty
+        def We0GroupsPath(cls) -> str:
+            return cls.we0_paths().groups_dir.as_posix()
+
+        @classproperty
+        def We0ChatsPath(cls) -> str:
+            return cls.we0_paths().chats_dir.as_posix()
+
+        @classproperty
+        def We0SelfiesPath(cls) -> str:
+            return cls.we0_paths().selfies_dir.as_posix()
+
+        @classproperty
+        def We0SelfieCanonicalRefsPath(cls) -> str:
+            return cls.we0_paths().selfie_canonical_refs_dir.as_posix()
+
+        @classproperty
+        def We0MusicPath(cls) -> str:
+            return cls.we0_paths().music_dir.as_posix()
+
+        @classproperty
+        def We0SkillsPath(cls) -> str:
+            return cls.we0_paths().namespace_dir("skills").as_posix()
+
+        @classproperty
+        def We0ReportsPath(cls) -> str:
+            return cls.we0_paths().reports_dir.as_posix()
+
+        @classproperty
+        def We0MissionsPath(cls) -> str:
+            return cls.we0_paths().missions_dir.as_posix()
+
+        @classproperty
+        def We0ImPath(cls) -> str:
+            return cls.we0_paths().im_dir.as_posix()
+
+        @classproperty
+        def We0ImBindingsPath(cls) -> str:
+            return cls.we0_paths().im_bindings_path.as_posix()
+
+        @classproperty
+        def We0TelegramPath(cls) -> str:
+            return cls.we0_paths().telegram_dir.as_posix()
+
+        @classproperty
+        def We0TelegramSessionsPath(cls) -> str:
+            return cls.we0_paths().telegram_sessions_path.as_posix()
+
+        @classproperty
+        def We0TelegramStickersPath(cls) -> str:
+            return cls.we0_paths().telegram_stickers_path.as_posix()
+
+        @classproperty
+        def We0TelegramMediaPath(cls) -> str:
+            return cls.we0_paths().telegram_media_dir.as_posix()
+
+        @classproperty
+        def We0TasksPath(cls) -> str:
+            return cls.we0_paths().tasks_path.as_posix()
 
         @classproperty
         def SnapshotPath(cls) -> str:

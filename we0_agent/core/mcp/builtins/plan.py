@@ -9,9 +9,12 @@ from mcp.types import TextContent
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.bus_message import AgentRuntimeModeChangedPayload
+from we0_agent.common.domain.entities.question import QuestionInfo, QuestionOption
+from we0_agent.common.exceptions.exceptions import QuestionRejectedError
 from we0_agent.core.bus.runtime_events import RuntimeEventPublisher
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.question.question import Question
 from we0_agent.core.session.message import (
     TextPart,
     TimeCreated,
@@ -19,8 +22,6 @@ from we0_agent.core.session.message import (
 )
 from we0_agent.core.session.processor import ascending_id, _now
 from we0_agent.core.session.session import Session
-from we0_agent.core.storage.inbox_storage import InboxMessage, InboxStorage
-from we0_agent.core.team.dispatcher import TeamMessageNotification, team_message_dispatcher
 from we0_agent.core.team.mailbox import TeamMailbox
 from we0_agent.core.team.teammate_manager import teammate_manager
 
@@ -144,41 +145,103 @@ async def plan_exit(ctx: ToolContext) -> ToolResult:
             raise ToolError(f"Plan file not found: {plan_path}")
 
         plan_content = await TeamMailbox.read_plan_file(plan_path)
-        payload, request_id = TeamMailbox.build_plan_approval_request(
-            from_agent=teammate.agent_name,
-            plan_file_path=plan_path,
-            plan_content=plan_content,
-        )
-        await InboxStorage.append(
-            lead.agent_name,
-            teammate.team_name,
-            InboxMessage(
-                from_agent=teammate.agent_name,
-                text=payload,
-                color=teammate.color,
-            ),
-        )
-        await team_message_dispatcher.push_or_resume(
-            lead.session_id,
-            TeamMessageNotification(
-                sender=teammate.agent_name,
-                team_name=teammate.team_name,
-            ),
-        )
+        request_id = ascending_id("plan-approval")
+        try:
+            answers = await Question.ask(
+                session_id=lead.session_id,
+                questions=[
+                    QuestionInfo(
+                        header="Plan review",
+                        question=f"Approve @{teammate.agent_name}'s plan and switch them to build mode?",
+                        options=[
+                            QuestionOption(
+                                label="Approve",
+                                description="Switch to build mode and start implementing the approved plan.",
+                                preview=plan_content.strip() or None,
+                            ),
+                            QuestionOption(
+                                label="Reject",
+                                description="Stay in plan mode and revise the plan before coding.",
+                            ),
+                        ],
+                    )
+                ],
+                metadata={
+                    "requesting_agent_name": teammate.agent_name,
+                    "requesting_agent_color": teammate.color or "",
+                    "team_name": teammate.team_name,
+                    "plan_approval_request_id": request_id,
+                    "plan_file_path": plan_path,
+                    "plan_request_kind": "teammate_plan_approval",
+                },
+            )
+        except QuestionRejectedError:
+            answers = []
 
-        await ctx.tool_metadata(title="Requested plan approval")
+        approved = bool(answers and answers[0] and answers[0][0] == "Approve")
+        if approved:
+            next_rules = TeamMailbox.build_permission_rules_for_plan_approval(None)
+            await Session.set_runtime_permission(ctx.tool_session_id, next_rules)
+            await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+                AgentRuntimeModeChangedPayload(
+                    session_id=ctx.tool_session_id,
+                    parent_session_id=teammate.lead_session_id,
+                    mode="build",
+                    agent="build",
+                    trigger="plan_approval_response",
+                    team_name=teammate.team_name,
+                    teammate_name=teammate.agent_name,
+                    request_id=request_id,
+                )
+            )
+            await ctx.tool_metadata(title="Plan approved")
+            logger.info(
+                "[PlanExit] teammate={} approved via bubbled question owner team={} request_id={}",
+                teammate.agent_name,
+                teammate.team_name,
+                request_id,
+            )
+            return ToolResult(
+                content=[TextContent(type="text", text=(
+                    "Plan approved. Switching to build mode and continuing implementation."
+                ))],
+                structured_content={
+                    "title": "Plan approved",
+                    "metadata": {
+                        "requestId": request_id,
+                        "teamName": teammate.team_name,
+                        "planFilePath": Instance.display_path(plan_path),
+                    },
+                },
+            )
+
+        next_rules = TeamMailbox.build_plan_mode_permission_rules()
+        await Session.set_runtime_permission(ctx.tool_session_id, next_rules)
+        await RuntimeEventPublisher.publish_agent_runtime_mode_changed(
+            AgentRuntimeModeChangedPayload(
+                session_id=ctx.tool_session_id,
+                parent_session_id=teammate.lead_session_id,
+                mode="plan",
+                agent="plan",
+                trigger="plan_approval_response",
+                team_name=teammate.team_name,
+                teammate_name=teammate.agent_name,
+                request_id=request_id,
+            )
+        )
+        await ctx.tool_metadata(title="Plan approval rejected")
         logger.info(
-            "[PlanExit] teammate={} requested plan approval team={} request_id={}",
+            "[PlanExit] teammate={} rejected via bubbled question owner team={} request_id={}",
             teammate.agent_name,
             teammate.team_name,
             request_id,
         )
         return ToolResult(
             content=[TextContent(type="text", text=(
-                "Plan approval requested from the team lead. Wait for a teammate response before proceeding."
+                "Plan approval rejected. Stay in plan mode and revise the plan."
             ))],
             structured_content={
-                "title": "Requested plan approval",
+                "title": "Plan approval rejected",
                 "metadata": {
                     "requestId": request_id,
                     "teamName": teammate.team_name,

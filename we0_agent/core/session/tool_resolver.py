@@ -67,6 +67,69 @@ class ToolResolver:
     _SELECTION_DESC_MAX_LEN = 200
 
     @staticmethod
+    def _extract_text_and_attachments(
+            content_items: list[object] | None,
+            *,
+            session_id: str,
+            message_id: str,
+    ) -> tuple[str, list[dict]]:
+        text_parts: list[str] = []
+        attachments: list[dict] = []
+        if not content_items:
+            return "", attachments
+
+        from we0_agent.core.session.processor import ascending_id
+
+        for item in content_items:
+            if hasattr(item, "text"):
+                text_parts.append(str(item.text))
+                continue
+            if hasattr(item, "data") and hasattr(item, "mimeType"):
+                attachments.append({
+                    "id": ascending_id("part"),
+                    "session_id": session_id,
+                    "message_id": message_id,
+                    "type": "file",
+                    "mime": item.mimeType,
+                    "url": f"data:{item.mimeType};base64,{item.data}",
+                })
+                continue
+            if hasattr(item, "resource"):
+                resource = item.resource
+                if hasattr(resource, "text") and resource.text:
+                    text_parts.append(str(resource.text))
+                if hasattr(resource, "blob") and resource.blob:
+                    mime = getattr(resource, "mimeType", "application/octet-stream") or "application/octet-stream"
+                    attachments.append({
+                        "id": ascending_id("part"),
+                        "session_id": session_id,
+                        "message_id": message_id,
+                        "type": "file",
+                        "mime": mime,
+                        "url": f"data:{mime};base64,{resource.blob}",
+                        "filename": getattr(resource, "uri", None),
+                    })
+
+        return "\n\n".join(text_parts), attachments
+
+    @staticmethod
+    def _tool_name(tool: Any) -> str:
+        return str(getattr(tool, "name", "") or "").strip()
+
+    @staticmethod
+    def _stable_tool_order(tools: List[Any]) -> List[Any]:
+        latest_by_name: Dict[str, Any] = {}
+        for tool in tools:
+            name = ToolResolver._tool_name(tool)
+            if not name:
+                continue
+            latest_by_name[name] = tool
+        return [
+            latest_by_name[name]
+            for name in sorted(latest_by_name, key=str.casefold)
+        ]
+
+    @staticmethod
     def filter_tools_for_context(
             tools: List[Any],
             *,
@@ -98,11 +161,12 @@ class ToolResolver:
             mode: AgentMode,
             source: Optional[ChannelSource] = None,
     ) -> List[Any]:
-        return ToolResolver.filter_tools_for_mode(
+        filtered = ToolResolver.filter_tools_for_mode(
             await MCPServerManager.get_tools(session_id=session_id),
             mode=mode,
             source=source,
         )
+        return ToolResolver._stable_tool_order(filtered)
 
     @staticmethod
     def selection_description(tool: Any) -> str:
@@ -279,7 +343,8 @@ class ToolResolver:
             mode=mode,
             source=source,
         )
-        tool_map: Dict[str, Any] = {t.name: t for t in all_tools}
+        ordered_tools = ToolResolver._stable_tool_order(all_tools)
+        tool_map: Dict[str, Any] = {ToolResolver._tool_name(t): t for t in ordered_tools}
 
         supports_defer = ToolResolver.supports_feature(provider_id, model_id, "defer_loading")
         lazy_names = (
@@ -303,7 +368,8 @@ class ToolResolver:
         )
 
         litellm_tools: Optional[List[Dict[str, Any]]] = []
-        for t in tool_map.values():
+        for tool_name in sorted(tool_map, key=str.casefold):
+            t = tool_map[tool_name]
             if not (
                     supports_defer and (
                     t.name == Constants.ToolNames.TOOL_SEARCH
@@ -391,6 +457,21 @@ class ToolResolver:
             if tool_info is None:
                 raise ValueError(f"Unknown tool: {tool_name}")
 
+            # ── canUseTool runtime interceptor (1:1 with CC's qc_) ──
+            _overlay = MCPServerManager.get_session_overlay(session_id)
+            _can_use = getattr(_overlay, "can_use_tool", None) if _overlay else None
+            if _can_use is not None:
+                decision = await _can_use(tool_name, tool_input)
+                if decision.behavior == "deny":
+                    deny_msg = decision.message or f"Tool {tool_name} is not allowed in this context"
+                    return ToolExecutionResult(
+                        output=f"Error: {deny_msg}",
+                        title=tool_name,
+                        metadata={"denied": True},
+                    )
+                if decision.updated_input is not None:
+                    tool_input = decision.updated_input
+
             before = await PluginManager.trigger(
                 "tool.execute.before",
                 ToolExecuteBeforeHookInput(
@@ -421,11 +502,11 @@ class ToolResolver:
                 with set_context(ctx):
                     tool_result = await race_abort(tool_info.run(tool_input), abort)
 
-                output_text = ""
-                if tool_result.content:
-                    output_text = "".join(
-                        c.text for c in tool_result.content if hasattr(c, "text")
-                    )
+                output_text, attachments = ToolResolver._extract_text_and_attachments(
+                    cast(list[object] | None, tool_result.content),
+                    session_id=session_id,
+                    message_id=message_id,
+                )
                 sc = tool_result.structured_content if isinstance(
                     tool_result.structured_content, dict
                 ) else None
@@ -440,6 +521,7 @@ class ToolResolver:
                     output=output_text,
                     title="",
                     metadata=sc or {},
+                    attachments=attachments or None,
                     permission_feedbacks=ctx.tool_drain_permission_feedbacks(),
                     tool_references=tool_references,
                 )
@@ -475,45 +557,14 @@ class ToolResolver:
                     )
                 )
                 tool_result = await race_abort(tool_info.run(tool_input), abort)
-
-                text_parts: List[str] = []
-                attachments: List[dict] = []
-
-                if tool_result.content:
-                    for item in tool_result.content:
-                        if hasattr(item, "text"):
-                            text_parts.append(item.text)
-                        elif hasattr(item, "data") and hasattr(item, "mimeType"):
-                            attachments.append({
-                                "type": "file",
-                                "mime": item.mimeType,
-                                "url": f"data:{item.mimeType};base64,{item.data}",
-                            })
-                        elif hasattr(item, "resource"):
-                            resource = item.resource
-                            if hasattr(resource, "text") and resource.text:
-                                text_parts.append(resource.text)
-                            if hasattr(resource, "blob") and resource.blob:
-                                mime = getattr(resource, "mimeType",
-                                               "application/octet-stream") or "application/octet-stream"
-                                attachments.append({
-                                    "type": "file",
-                                    "mime": mime,
-                                    "url": f"data:{mime};base64,{resource.blob}",
-                                    "filename": getattr(resource, "uri", None),
-                                })
-
-                raw_text = "\n\n".join(text_parts)
+                raw_text, attachments = ToolResolver._extract_text_and_attachments(
+                    cast(list[object] | None, tool_result.content),
+                    session_id=session_id,
+                    message_id=message_id,
+                )
                 meta: dict = {}
                 if isinstance(tool_result.structured_content, dict):
                     meta = dict(tool_result.structured_content)
-
-                from we0_agent.core.session.processor import ascending_id
-
-                for att in attachments:
-                    att["id"] = ascending_id("part")
-                    att["session_id"] = session_id
-                    att["message_id"] = message_id
 
                 result = ToolExecutionResult(
                     output=raw_text,

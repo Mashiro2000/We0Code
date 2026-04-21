@@ -66,6 +66,7 @@ class TextPart(PartBase):
     text: str = ""
     synthetic: Optional[bool] = None
     ignored: Optional[bool] = None
+    display_only: Optional[bool] = None
     time: Optional[TimeStart] = None
     metadata: Optional[Dict[str, Any]] = None
 
@@ -130,6 +131,7 @@ class FilePart(PartBase):
     type: Literal["file"] = "file"
     mime: str
     filename: Optional[str] = None
+    display_ref_id: Optional[int] = None
     url: str
     source: Optional[FilePartSource] = None
 
@@ -345,6 +347,47 @@ class UserSummary(BaseModel):
     title: Optional[str] = None
     body: Optional[str] = None
     diffs: List[FileDiff] = Field(default_factory=list)
+
+
+FILE_ATTACHMENT_READ_CALL_SOURCE = "file_attachment_read_call"
+FILE_ATTACHMENT_CONTENT_SOURCE = "file_attachment_content"
+
+
+class CompactionPreservedTail(BaseModel):
+    message_ids: List[str] = Field(default_factory=list)
+
+
+class CompactionPreservedSegment(BaseModel):
+    head_message_id: str
+    anchor_message_id: str
+    tail_message_id: str
+    message_ids: List[str] = Field(default_factory=list)
+
+
+class CompactionSummaryMetadata(BaseModel):
+    preserved_tail: Optional[CompactionPreservedTail] = None
+    preserved_segment: Optional[CompactionPreservedSegment] = None
+    pre_compact_discovered_tools: Optional[List[str]] = None
+    messages_summarized: Optional[int] = None
+    true_post_compact_token_count: Optional[int] = None
+
+
+class MicrocompactBoundaryMetadata(BaseModel):
+    trigger: Literal["auto"] = "auto"
+    pre_tokens: int = 0
+    tokens_saved: int = 0
+    compacted_tool_ids: List[str] = Field(default_factory=list)
+    cleared_attachment_ids: List[str] = Field(default_factory=list)
+
+
+class PostCompactTaskStatusMetadata(BaseModel):
+    source: Literal["post_compact_task_status"] = "post_compact_task_status"
+    task_id: str
+    agent_type: str
+    status: Literal["running", "completed", "failed", "cancelled"]
+    output_file: Optional[str] = None
+    team_name: Optional[str] = None
+    teammate_name: Optional[str] = None
 
 
 # --- Path ---

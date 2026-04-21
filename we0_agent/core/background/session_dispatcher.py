@@ -34,6 +34,9 @@ class BaseSessionDispatcher[T]:
     def pending_sessions(self) -> List[str]:
         return [sid for sid, payloads in self._pending.items() if payloads]
 
+    def pending_payloads(self, session_id: str) -> List[T]:
+        return list(self._pending.get(session_id, []))
+
     async def drain_to_session(self, session_id: str) -> None:
         payloads = self.drain(session_id)
         for payload in payloads:

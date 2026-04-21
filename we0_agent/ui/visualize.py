@@ -26,6 +26,7 @@ from we0_agent.common.domain.entities.permission import Reply
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.permission.permission_scope import PermissionScopeResolver
+from we0_agent.core.permission.web_permission_scope import WebPermissionScope
 from we0_agent.core.session.message import (
     AssistantMessage,
     ReasoningPart, StepFinishPart, StepStartPart, TextPart, Tokens,
@@ -304,7 +305,12 @@ class _ToolCallBlock:
     def update(self, part: ToolPart) -> None:
         self._part = part
 
-    def finish(self, result: str, *, is_error: bool = False) -> None:
+    def finish(
+            self,
+            result: str,
+            *,
+            is_error: bool = False,
+    ) -> None:
         self._result = result
         self._is_error = is_error
 
@@ -373,12 +379,14 @@ class _PermissionPanel:
             call_id: str,
             permission: str,
             patterns: list[str],
+            always: list[str] | None = None,
             metadata: dict[str, Any] | None = None,
             message: str | None = None,
     ) -> None:
         self.call_id = call_id
         self.permission = permission
         self.patterns = patterns
+        self.always = list(always or patterns)
         self.metadata = metadata or {}
         metadata_message = self.metadata.get("message")
         if isinstance(metadata_message, str) and metadata_message.strip():
@@ -400,6 +408,10 @@ class _PermissionPanel:
         return "this target"
 
     def _scope_label(self) -> str:
+        web_scope = WebPermissionScope.scope_label(self.always)
+        if web_scope:
+            return web_scope
+
         filepath = self.metadata.get("filepath")
         if isinstance(filepath, str) and filepath.strip():
             parent = Path(filepath).parent.name
@@ -407,7 +419,8 @@ class _PermissionPanel:
                 return f"{parent}/"
 
         if self.patterns:
-            first = self.patterns[0].strip().lstrip("./")
+            first = self.patterns[0].strip()
+            first = first.lstrip("./")
             if first and first != "*":
                 if "/" in first:
                     return f"{first.split('/', 1)[0]}/"
@@ -1413,6 +1426,7 @@ class LiveView:
             call_id=p.id,
             permission=p.permission,
             patterns=list(p.patterns),
+            always=list(p.always),
             metadata=dict(p.metadata or {}),
             message=p.message,
         )
@@ -1944,6 +1958,7 @@ class LiveView:
         if (
                 not self._interactive_keyboard
                 or self._task_summary_snapshot.total_count <= 0
+                or not get_processing_snapshot().active
                 or self._permission_panel is not None
                 or self._question_panel is not None
         ):

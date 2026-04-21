@@ -51,6 +51,28 @@ def _xml_attr(value: str) -> str:
     return escape(value, {'"': "&quot;", "'": "&apos;"})
 
 
+def _render_we0_skill_paths(body: str) -> str:
+    """Expand we0 path placeholders inside skill markdown bodies."""
+
+    replacements = {
+        "{{WE0_CONFIG_DIR}}": Constants.PathConstants.We0ConfigPath,
+        "{{WE0_SOUL_PATH}}": Constants.PathConstants.We0SoulPath,
+        "{{WE0_USER_PATH}}": Constants.PathConstants.We0UserPath,
+        "{{WE0_MEMORY_PATH}}": Constants.PathConstants.We0MemoryPath,
+        "{{WE0_MEMORY_DIR}}": Constants.PathConstants.We0DailyMemoryPath,
+        "{{WE0_EMOTIONS_DIR}}": Constants.PathConstants.We0EmotionsPath,
+        "{{WE0_GROUPS_DIR}}": Constants.PathConstants.We0GroupsPath,
+        "{{WE0_CHATS_DIR}}": Constants.PathConstants.We0ChatsPath,
+        "{{WE0_SELFIES_DIR}}": Constants.PathConstants.We0SelfiesPath,
+        "{{WE0_REPORTS_DIR}}": Constants.PathConstants.We0ReportsPath,
+        "{{WE0_TASKS_PATH}}": Constants.PathConstants.We0TasksPath,
+    }
+    rendered = body
+    for token, value in replacements.items():
+        rendered = rendered.replace(token, value)
+    return rendered
+
+
 @mcp.tool(
     name=Constants.ToolNames.SKILL,
     description=description
@@ -73,6 +95,7 @@ async def skill_tool(
         )
 
     resolved_name = skill_card.name
+    resolved_args = args if isinstance(args, str) and args.strip() else None
     # 权限检查
     await ctx.tool_ask(
         permission=Constants.PermissionNames.SKILL,
@@ -95,15 +118,17 @@ async def skill_tool(
 
     async with aiofiles.open(skill_md, mode="r") as f:
         content = await f.read()
-    body = MarkdownFrontmatterParser.parse(content, require_frontmatter=True).body
+    body = _render_we0_skill_paths(
+        MarkdownFrontmatterParser.parse(content, require_frontmatter=True).body
+    )
     text = (
         f'<skill name="{_xml_attr(skill_card.name)}" '
         f'location="{_xml_attr(skill_card.location)}"'
     )
     if skill_card.allowed_tools:
         text += f' allowed_tools="{_xml_attr(",".join(skill_card.allowed_tools))}"'
-    if args:
-        text += f' args="{_xml_attr(args)}"'
+    if resolved_args:
+        text += f' args="{_xml_attr(resolved_args)}"'
     text += f">\n{body}\n</skill>"
     return ToolResult(
         content=[

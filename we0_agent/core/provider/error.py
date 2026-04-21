@@ -7,21 +7,50 @@ from typing import Optional, TypedDict, Any
 
 from loguru import logger
 
-_OVERFLOW_PATTERNS = [
-    re.compile(r"prompt is too long", re.IGNORECASE),  # Anthropic
-    re.compile(r"input is too long for requested model", re.IGNORECASE),  # Amazon Bedrock
-    re.compile(r"exceeds the context window", re.IGNORECASE),  # OpenAI
-    re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),  # Google Gemini
-    re.compile(r"maximum prompt length is \d+", re.IGNORECASE),  # xAI Grok
-    re.compile(r"reduce the length of the messages", re.IGNORECASE),  # Groq
-    re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),  # OpenRouter, DeepSeek
-    re.compile(r"exceeds the limit of \d+", re.IGNORECASE),  # GitHub Copilot
-    re.compile(r"exceeds the available context size", re.IGNORECASE),  # llama.cpp
-    re.compile(r"greater than the context length", re.IGNORECASE),  # LM Studio
-    re.compile(r"context window exceeds limit", re.IGNORECASE),  # MiniMax
-    re.compile(r"exceeded model token limit", re.IGNORECASE),  # Kimi/Moonshot
-    re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),  # Generic fallback
-]
+
+class ContextOverflowClassifier:
+    _PATTERNS = [
+        re.compile(r"prompt is too long", re.IGNORECASE),  # Anthropic
+        re.compile(r"input is too long for requested model", re.IGNORECASE),  # Amazon Bedrock
+        re.compile(r"exceeds the context window", re.IGNORECASE),  # OpenAI
+        re.compile(r"input token count.*exceeds the maximum", re.IGNORECASE),  # Google Gemini
+        re.compile(r"maximum prompt length is \d+", re.IGNORECASE),  # xAI Grok
+        re.compile(r"reduce the length of the messages", re.IGNORECASE),  # Groq
+        re.compile(r"maximum context length is \d+ tokens", re.IGNORECASE),  # OpenRouter, DeepSeek
+        re.compile(r"exceeds the limit of \d+", re.IGNORECASE),  # GitHub Copilot
+        re.compile(r"exceeds the available context size", re.IGNORECASE),  # llama.cpp
+        re.compile(r"greater than the context length", re.IGNORECASE),  # LM Studio
+        re.compile(r"context window exceeds limit", re.IGNORECASE),  # MiniMax
+        re.compile(r"exceeded model token limit", re.IGNORECASE),  # Kimi/Moonshot
+        re.compile(r"context[_ ]length[_ ]exceeded", re.IGNORECASE),  # Generic fallback
+    ]
+    _MARKERS = (
+        "context length exceeded",
+        "maximum context length",
+        "max_tokens",
+        "token limit",
+        "tokens exceed",
+        "input is too long",
+        "request too large",
+        "exceeds the model",
+        "reduce your prompt",
+        "too many tokens",
+        "content_too_large",
+        "request_too_large",
+        "max_context_length",
+        "input_too_long",
+        "string too long",
+        "maximum length",
+    )
+
+    @staticmethod
+    def matches(message: str) -> bool:
+        if any(pattern.search(message) for pattern in ContextOverflowClassifier._PATTERNS):
+            return True
+        normalized = message.lower()
+        if any(marker in normalized for marker in ContextOverflowClassifier._MARKERS):
+            return True
+        return bool(re.match(r"^4(00|13)\s*(status code)?\s*\(no body\)", message, re.IGNORECASE))
 
 
 class APICallError:
@@ -105,9 +134,7 @@ class ParsedAPIError(TypedDict):
 
 
 def _is_overflow(message: str) -> bool:
-    if any(p.search(message) for p in _OVERFLOW_PATTERNS):
-        return True
-    return bool(re.match(r"^4(00|13)\s*(status code)?\s*\(no body\)", message, re.IGNORECASE))
+    return ContextOverflowClassifier.matches(message)
 
 
 def _is_openai_retryable(e: APICallError) -> bool:
@@ -179,10 +206,20 @@ def parse_stream_error(_input: Any) -> Optional[dict]:
 
     response_body = json.dumps(body)
     code = (body.get("error") or {}).get("code")
+    err_msg = (body.get("error") or {}).get("message")
 
-    if code == "context_length_exceeded":
-        return {"type": "context_overflow", "message": "Input exceeds context window of this model",
-                "response_body": response_body}
+    if isinstance(code, str) and ContextOverflowClassifier.matches(code):
+        return {
+            "type": "context_overflow",
+            "message": err_msg if isinstance(err_msg, str) and err_msg else "Input exceeds context window of this model",
+            "response_body": response_body,
+        }
+    if isinstance(err_msg, str) and ContextOverflowClassifier.matches(err_msg):
+        return {
+            "type": "context_overflow",
+            "message": err_msg,
+            "response_body": response_body,
+        }
     if code == "insufficient_quota":
         return {"type": "api_error", "message": "Quota exceeded. Check your plan and billing details.",
                 "is_retryable": False, "response_body": response_body}
@@ -191,7 +228,6 @@ def parse_stream_error(_input: Any) -> Optional[dict]:
                 "message": "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.",
                 "is_retryable": False, "response_body": response_body}
     if code == "invalid_prompt":
-        err_msg = (body.get("error") or {}).get("message")
         return {"type": "api_error", "message": err_msg if isinstance(err_msg, str) else "Invalid prompt.",
                 "is_retryable": False, "response_body": response_body}
 

@@ -147,6 +147,16 @@ def read_clipboard_image(*, max_edge: int = MAX_IMAGE_EDGE) -> ImagePayload | No
     return None
 
 
+def read_clipboard_text() -> str | None:
+    if sys.platform == "darwin":
+        return _read_clipboard_text_macos()
+    if sys.platform == "win32":
+        return _read_clipboard_text_windows()
+    if sys.platform.startswith("linux"):
+        return _read_clipboard_text_linux()
+    return None
+
+
 def read_image_file(path: str, *, max_edge: int = MAX_IMAGE_EDGE) -> ImagePayload | None:
     resolved = _coerce_path(path)
     if resolved is None or not resolved.is_file():
@@ -251,6 +261,71 @@ def _read_clipboard_image_linux(*, max_edge: int) -> ImagePayload | None:
         )
         raise ClipboardDependencyError(combined)
     return None
+
+
+def _read_clipboard_text_macos() -> str | None:
+    return _read_clipboard_text_command(["pbpaste"], backend="macos-pbpaste")
+
+
+def _read_clipboard_text_windows() -> str | None:
+    return _read_clipboard_text_command(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Clipboard -Raw",
+        ],
+        backend="windows-powershell",
+    )
+
+
+def _read_clipboard_text_linux() -> str | None:
+    candidates: list[tuple[list[str], str]] = []
+    if os.environ.get("WAYLAND_DISPLAY"):
+        candidates.append((["wl-paste", "--no-newline"], "linux-wl-paste"))
+    if os.environ.get("DISPLAY"):
+        candidates.append((["xclip", "-selection", "clipboard", "-o"], "linux-xclip"))
+    if not candidates:
+        candidates = [
+            (["wl-paste", "--no-newline"], "linux-wl-paste"),
+            (["xclip", "-selection", "clipboard", "-o"], "linux-xclip"),
+        ]
+    for command, backend in candidates:
+        if shutil.which(command[0]) is None:
+            continue
+        text = _read_clipboard_text_command(command, backend=backend)
+        if text is not None:
+            return text
+    return None
+
+
+def _read_clipboard_text_command(command: list[str], *, backend: str) -> str | None:
+    try:
+        result = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            text=True,
+        )
+    except OSError as exc:
+        logger.debug("clipboard text backend={} failed to start: {}", backend, exc)
+        return None
+
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        logger.debug(
+            "clipboard text backend={} returned rc={} stderr={}",
+            backend,
+            result.returncode,
+            stderr or None,
+        )
+        return None
+
+    text = result.stdout or ""
+    logger.debug("clipboard text backend={} len={}", backend, len(text))
+    return text
 
 
 def _read_clipboard_image_pillow(*, max_edge: int) -> ImagePayload | None:

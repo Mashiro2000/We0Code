@@ -20,6 +20,13 @@ from we0_agent.ui.panel_search import (
     PanelSearchRenderer,
     PanelSearchState,
 )
+from we0_agent.ui.theme_tokens import style as themed_style
+from we0_agent.ui.prompt_local_panel import (
+    PanelChromeMode,
+    PromptLocalInputFrameRenderer,
+    PromptLocalPanelFormatter,
+    PromptLocalPanelSpec,
+)
 
 McpView = Literal["list", "detail", "tools"]
 McpTransportKind = Literal["builtin", "stdio", "sse", "http"]
@@ -86,6 +93,7 @@ class McpPanelActions:
     @staticmethod
     async def set_enabled(server_name: str, enabled: bool) -> str:
         McpPanelActions._require_server(server_name)
+        # MCP toggles remain project overrides by design.
         MCPProjectConfigStore.set_server_enabled(server_name, enabled)
         clear_mcp_config_loader_cache()
         await MCPServerManager.reload()
@@ -107,10 +115,14 @@ class McpPanel:
             *,
             notify: Callable[[str], None],
             input_frame: InputFrameRenderer | None = None,
+            chrome_mode: PanelChromeMode = "legacy",
     ) -> None:
         self._controller = controller
         self._notify = notify
-        self._input_frame = input_frame or InputFrameRenderer()
+        if chrome_mode == "prompt_local" and input_frame is None:
+            self._input_frame = PromptLocalInputFrameRenderer()
+        else:
+            self._input_frame = input_frame or InputFrameRenderer()
         self._snapshot = McpPanelSnapshot()
         self._list_search = PanelSearchState()
         self._selected_key: str | None = None
@@ -333,7 +345,7 @@ class McpPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         PanelSearchRenderer.append_search_box(
             lines,
@@ -341,9 +353,9 @@ class McpPanel:
             state=self._list_search,
             placeholder="servers",
         )
-        lines.append(("bold fg:#ffffff", "  Manage MCP servers"))
+        lines.append((themed_style("text", bold=True), "  Manage MCP servers"))
         lines.append(
-            ("fg:#d1d5db", f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
+            (themed_style("inactive"), f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
         visible_items = self._visible_items()
         visible_keys = {item.key for item in visible_items}
         remote_sections = [section for section in self._snapshot.sections if section.title in {"stdio", "sse", "http"}]
@@ -351,16 +363,16 @@ class McpPanel:
 
         if remote_sections:
             lines.append(("", ""))
-            lines.append(("bold fg:#d1d5db", "  mcp"))
+            lines.append((themed_style("inactive", bold=True), "  mcp"))
             for section in remote_sections:
                 section_items = tuple(item for item in section.items if item.key in visible_keys)
                 if not section_items:
                     continue
                 lines.append(("", ""))
-                lines.append(("fg:#9ca3af", f"    {section.title}"))
+                lines.append((themed_style("subtle"), f"    {section.title}"))
                 for item in section_items:
                     prefix = "❯ " if item.key == self._selected_key else "  "
-                    style = "bold fg:#4fc3f7" if item.key == self._selected_key else item.status_style
+                    style = themed_style("accent", bold=True) if item.key == self._selected_key else item.status_style
                     lines.append((style, f"  {prefix}{item.name} · {item.status_text}"))
                     if item.key == self._selected_key:
                         focus_line = len(lines) - 1
@@ -370,19 +382,19 @@ class McpPanel:
             if not section_items:
                 continue
             lines.append(("", ""))
-            lines.append(("bold fg:#d1d5db", "  builtin"))
+            lines.append((themed_style("inactive", bold=True), "  builtin"))
             for item in section_items:
                 prefix = "❯ " if item.key == self._selected_key else "  "
-                style = "bold fg:#4fc3f7" if item.key == self._selected_key else item.status_style
+                style = themed_style("accent", bold=True) if item.key == self._selected_key else item.status_style
                 lines.append((style, f"  {prefix}{item.name} · {item.status_text}"))
                 if item.key == self._selected_key:
                     focus_line = len(lines) - 1
         if not self._snapshot.items:
             lines.append(("", ""))
-            lines.append(("fg:#9ca3af", "  No MCP servers configured"))
+            lines.append((themed_style("subtle"), "  No MCP servers configured"))
         elif not visible_items:
             lines.append(("", ""))
-            lines.append(("fg:#9ca3af", "  No matching MCP servers"))
+            lines.append((themed_style("subtle"), "  No matching MCP servers"))
         return _compose_panel(
             width=width,
             height=height,
@@ -412,10 +424,10 @@ class McpPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No MCP server selected"))
+            lines.append((themed_style("subtle"), "  No MCP server selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -425,28 +437,28 @@ class McpPanel:
             )
 
         title = f"{item.name} MCP Server" if not item.is_builtin else item.name
-        lines.append(("bold fg:#ffffff", f"  {title}"))
+        lines.append((themed_style("text", bold=True), f"  {title}"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", f"  Status: {item.status_text}"))
-        lines.append(("fg:#d1d5db", f"  Type: {item.transport_kind}"))
+        lines.append((themed_style("inactive"), f"  Status: {item.status_text}"))
+        lines.append((themed_style("inactive"), f"  Type: {item.transport_kind}"))
         if item.command:
-            lines.append(("fg:#d1d5db", f"  Command: {item.command}"))
+            lines.append((themed_style("inactive"), f"  Command: {item.command}"))
         if item.args:
-            lines.append(("fg:#d1d5db", f"  Args: {' '.join(item.args)}"))
+            lines.append((themed_style("inactive"), f"  Args: {' '.join(item.args)}"))
         if item.url:
-            lines.append(("fg:#d1d5db", f"  URL: {item.url}"))
+            lines.append((themed_style("inactive"), f"  URL: {item.url}"))
         lines.append((
-            "fg:#d1d5db",
+            themed_style("inactive"),
             f"  Tools: {item.active_tool_count if item.active_tool_count else len(item.tools)}"
             + (" tools" if (item.active_tool_count if item.active_tool_count else len(item.tools)) != 1 else " tool"),
         ))
         if item.error:
-            lines.append(("fg:#fca5a5", f"  Error: {item.error}"))
+            lines.append((themed_style("error"), f"  Error: {item.error}"))
         lines.append(("", ""))
         for index, (_action, label) in enumerate(self._detail_actions(), start=1):
             focused = self._selected_action_index == index - 1
             prefix = "❯" if focused else " "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             lines.append((style, f"  {prefix} {index}. {label}"))
             if focused:
                 focus_line = len(lines) - 1
@@ -464,10 +476,10 @@ class McpPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No MCP server selected"))
+            lines.append((themed_style("subtle"), "  No MCP server selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -475,16 +487,16 @@ class McpPanel:
                 lines=lines,
                 hint="Esc to back",
             )
-        lines.append(("bold fg:#ffffff", f"  Tools for {item.name}"))
-        lines.append(("fg:#d1d5db", f"  {len(item.tools)} tool" + ("s" if len(item.tools) != 1 else "")))
+        lines.append((themed_style("text", bold=True), f"  Tools for {item.name}"))
+        lines.append((themed_style("inactive"), f"  {len(item.tools)} tool" + ("s" if len(item.tools) != 1 else "")))
         lines.append(("", ""))
         if not item.tools:
-            lines.append(("fg:#9ca3af", "  No tool metadata available"))
+            lines.append((themed_style("subtle"), "  No tool metadata available"))
         else:
             for index, tool_name in enumerate(item.tools, start=1):
                 focused = self._selected_tool_index == index - 1
                 prefix = "❯" if focused else "·"
-                style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+                style = themed_style("accent", bold=True) if focused else themed_style("inactive")
                 lines.append((style, f"  {prefix} {index}. {tool_name}"))
                 if focused:
                     focus_line = len(lines) - 1
@@ -516,27 +528,27 @@ async def build_mcp_snapshot() -> McpPanelSnapshot:
         if not enabled:
             status = "disabled"
             status_text = "○ disabled"
-            status_style = "fg:#9ca3af"
+            status_style = themed_style("subtle")
         elif runtime is None:
             status = "unknown"
             status_text = "… unknown"
-            status_style = "fg:#fbbf24"
+            status_style = themed_style("warning")
         elif runtime.state == "connecting":
             status = "connecting"
             status_text = "◌ connecting…"
-            status_style = "fg:#fbbf24"
+            status_style = themed_style("warning")
         elif runtime.state == "connected":
             status = "connected"
             status_text = "✔ connected"
-            status_style = "fg:#34d399"
+            status_style = themed_style("success")
         elif runtime.state == "failed":
             status = "failed"
             status_text = "✖ failed"
-            status_style = "fg:#fca5a5"
+            status_style = themed_style("error")
         else:
             status = runtime.state
             status_text = runtime.state
-            status_style = "fg:#d1d5db"
+            status_style = themed_style("inactive")
 
         if isinstance(server_config, BuiltinMCPServer):
             item = McpServerItem(
@@ -639,72 +651,14 @@ def _compose_panel(
         focus_line: int | None = None,
         pinned_top_line_count: int = 0,
 ) -> FormattedText:
-    visible_lines = _scroll_lines(
-        lines=lines,
-        max_lines=_panel_body_window_size(height),
-        focus_line=focus_line,
-        pinned_top_line_count=pinned_top_line_count,
+    return PromptLocalPanelFormatter.compose(
+        spec=PromptLocalPanelSpec(
+            width=width,
+            height=height,
+            lines=lines,
+            hint=hint,
+            focus_line=focus_line,
+            pinned_top_line_count=pinned_top_line_count,
+        ),
+        input_frame=input_frame,
     )
-    parts: list[tuple[str, str]] = []
-    parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
-    if visible_lines:
-        parts.append(("", "\n"))
-        for index, (style, line) in enumerate(visible_lines):
-            parts.append((style, _truncate(line, width)))
-            if index != len(visible_lines) - 1:
-                parts.append(("", "\n"))
-    parts.append(("", "\n\n"))
-    parts.append(("fg:#6b7280", _truncate(f"  {hint}", width)))
-    return FormattedText(parts)
-
-
-def _panel_body_window_size(height: int) -> int:
-    return min(18, max(height - 6, 3))
-
-
-def _scroll_lines(
-        *,
-        lines: list[tuple[str, str]],
-        max_lines: int,
-        focus_line: int | None,
-        pinned_top_line_count: int = 0,
-) -> list[tuple[str, str]]:
-    if len(lines) <= max_lines:
-        return lines
-
-    if 0 < pinned_top_line_count < max_lines:
-        pinned = lines[:pinned_top_line_count]
-        body_lines = lines[pinned_top_line_count:]
-        if not body_lines:
-            return pinned[:max_lines]
-        body_window = max_lines - pinned_top_line_count
-        body_focus = None
-        if focus_line is not None and focus_line >= pinned_top_line_count:
-            body_focus = focus_line - pinned_top_line_count
-        body_visible = _scroll_lines(
-            lines=body_lines,
-            max_lines=body_window,
-            focus_line=body_focus,
-            pinned_top_line_count=0,
-        )
-        return list(pinned) + body_visible
-
-    target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-    start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-    end = start + max_lines
-
-    visible = list(lines[start:end])
-    if start > 0 and visible:
-        visible[0] = ("fg:#6b7280", "  ↑")
-    if end < len(lines) and visible:
-        visible[-1] = ("fg:#6b7280", "  ↓")
-    return visible
-
-
-def _truncate(text: str, width: int) -> str:
-    limit = max(width, 1)
-    if len(text) <= limit:
-        return text
-    if limit <= 1:
-        return text[:1]
-    return text[: limit - 1] + "…"

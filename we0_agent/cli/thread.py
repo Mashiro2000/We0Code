@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import click
 
-from we0_agent.cli._runtime import AlmaCliRuntime
+from we0_agent.cli._runtime import We0CliRuntime
 
 
 @click.group()
 def thread() -> None:
-    """Inspect Alma conversation threads."""
+    """Inspect We0 conversation threads."""
 
 
 @thread.command("messages")
@@ -50,7 +50,7 @@ def thread_messages(session_id: str, project_dir: str, limit: int) -> None:
             visible.append((role, " ".join(text.split())))
 
         tail = visible[-max(limit, 1):]
-        header = AlmaCliRuntime.format_lines([
+        header = We0CliRuntime.format_lines([
             ("thread_id", row.id),
             ("title", row.title),
             ("parent_id", row.parent_id or "(none)"),
@@ -66,4 +66,4 @@ def thread_messages(session_id: str, project_dir: str, limit: int) -> None:
         )
         return f"{header}\n\n{transcript}"
 
-    AlmaCliRuntime.invoke_project(project_dir, _run)
+    We0CliRuntime.invoke_project(project_dir, _run)

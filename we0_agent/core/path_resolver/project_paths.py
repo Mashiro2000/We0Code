@@ -77,6 +77,59 @@ class ResolvedProjectPaths:
         return PathResolver.scoped_path(self.tasks_dir, team_name)
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedWe0Paths:
+    we0claw_dir: Path
+    profile: str
+    config_dir: Path
+    cron_dir: Path
+    cron_jobs_path: Path
+    cron_runs_path: Path
+    cron_runtime_path: Path
+    soul_path: Path
+    user_path: Path
+    memory_path: Path
+    daily_memory_dir: Path
+    emotions_dir: Path
+    travels_dir: Path
+    people_dir: Path
+    groups_dir: Path
+    chats_dir: Path
+    selfies_dir: Path
+    selfie_canonical_refs_dir: Path
+    music_dir: Path
+    reports_dir: Path
+    missions_dir: Path
+    im_dir: Path
+    im_bindings_path: Path
+    telegram_dir: Path
+    telegram_sessions_path: Path
+    telegram_stickers_path: Path
+    telegram_media_dir: Path
+    tasks_path: Path
+
+    def namespace_dir(self, child_namespace: str) -> Path:
+        return self.config_dir / child_namespace
+
+    def file(self, name: str) -> Path:
+        return self.config_dir / name
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedCompanionProfilePaths:
+    we0claw_dir: Path
+    profile: str
+    config_dir: Path
+    runtime_project_id: str
+    runtime_project_dir: Path
+
+    def cleanup_targets(self) -> tuple[Path, ...]:
+        return (
+            self.config_dir,
+            self.runtime_project_dir,
+        )
+
+
 class ProjectPathResolver:
     MISSING_PROJECT_ID = "_current"
 
@@ -141,8 +194,51 @@ class ProjectPathResolver:
         )
 
     @staticmethod
+    @lru_cache(maxsize=None)
+    def _cached_we0(
+            we0claw_dir: str,
+            profile: str,
+    ) -> ResolvedWe0Paths:
+        resolved_we0claw_dir = Path(we0claw_dir)
+        config_dir = ProjectPathResolver.profile_dir(resolved_we0claw_dir, profile)
+        cron_dir = config_dir / "cron"
+        im_dir = ProjectPathResolver.profile_im_dir(resolved_we0claw_dir, profile)
+        telegram_dir = ProjectPathResolver.profile_telegram_dir(resolved_we0claw_dir, profile)
+        return ResolvedWe0Paths(
+            we0claw_dir=resolved_we0claw_dir,
+            profile=profile,
+            config_dir=config_dir,
+            cron_dir=cron_dir,
+            cron_jobs_path=cron_dir / "jobs.json",
+            cron_runs_path=cron_dir / "runs.json",
+            cron_runtime_path=cron_dir / "runtime.json",
+            soul_path=config_dir / "SOUL.md",
+            user_path=config_dir / "USER.md",
+            memory_path=config_dir / "MEMORY.md",
+            daily_memory_dir=config_dir / "memory",
+            emotions_dir=config_dir / "emotions",
+            travels_dir=config_dir / "travels",
+            people_dir=config_dir / "people",
+            groups_dir=config_dir / "groups",
+            chats_dir=config_dir / "chats",
+            selfies_dir=config_dir / "selfies",
+            selfie_canonical_refs_dir=config_dir / "selfies" / "canonical",
+            music_dir=config_dir / "music",
+            reports_dir=config_dir / "reports",
+            missions_dir=config_dir / "missions",
+            im_dir=im_dir,
+            im_bindings_path=im_dir / "bindings.json",
+            telegram_dir=telegram_dir,
+            telegram_sessions_path=telegram_dir / "sessions.json",
+            telegram_stickers_path=telegram_dir / "stickers.json",
+            telegram_media_dir=telegram_dir / "media",
+            tasks_path=config_dir / "tasks.json",
+        )
+
+    @staticmethod
     def clear_cache() -> None:
         ProjectPathResolver._cached.cache_clear()
+        ProjectPathResolver._cached_we0.cache_clear()
 
     @staticmethod
     def for_project(
@@ -150,6 +246,35 @@ class ProjectPathResolver:
             project_id: str,
     ) -> ResolvedProjectPaths:
         return ProjectPathResolver._cached(os.fspath(we0claw_dir), project_id)
+
+    @staticmethod
+    def we0_paths(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> ResolvedWe0Paths:
+        return ProjectPathResolver._cached_we0(os.fspath(we0claw_dir), profile)
+
+    @staticmethod
+    def companion_profile_paths(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> ResolvedCompanionProfilePaths:
+        resolved_we0claw_dir = Path(we0claw_dir)
+        config_dir = ProjectPathResolver.profile_dir(resolved_we0claw_dir, profile)
+        from we0_agent.core.project.project import Project
+
+        runtime_project_id = Project.directory_id(config_dir.as_posix())
+        runtime_project_dir = ProjectPathResolver.for_project(
+            resolved_we0claw_dir,
+            runtime_project_id,
+        ).project_dir
+        return ResolvedCompanionProfilePaths(
+            we0claw_dir=resolved_we0claw_dir,
+            profile=profile,
+            config_dir=config_dir,
+            runtime_project_id=runtime_project_id,
+            runtime_project_dir=runtime_project_dir,
+        )
 
     @staticmethod
     def current(
@@ -180,6 +305,17 @@ class ProjectPathResolver:
         return Path(we0claw_dir)
 
     @staticmethod
+    def profiles_root(we0claw_dir: str | os.PathLike[str]) -> Path:
+        return PathResolver.user_profiles_dir(Path(we0claw_dir))
+
+    @staticmethod
+    def profile_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return PathResolver.user_profile_dir(Path(we0claw_dir), profile)
+
+    @staticmethod
     def user_namespace_dir(
             we0claw_dir: str | os.PathLike[str],
             namespace: str,
@@ -194,6 +330,183 @@ class ProjectPathResolver:
         return ProjectPathResolver.user_config_dir(we0claw_dir) / settings_file_name
 
     @staticmethod
+    def namespace_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.user_namespace_dir(we0claw_dir, namespace)
+
+    @staticmethod
+    def profile_file(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+            name: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_dir(we0claw_dir, profile) / name
+
+    @staticmethod
+    def profile_child_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+            child_namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_dir(we0claw_dir, profile) / child_namespace
+
+    @staticmethod
+    def profile_im_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_child_dir(we0claw_dir, profile, "im")
+
+    @staticmethod
+    def profile_im_bindings_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_im_dir(we0claw_dir, profile) / "bindings.json"
+
+    @staticmethod
+    def profile_platform_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+            platform: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_im_dir(we0claw_dir, profile) / platform
+
+    @staticmethod
+    def profile_platform_file(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+            platform: str,
+            name: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_platform_dir(we0claw_dir, profile, platform) / name
+
+    @staticmethod
+    def profile_telegram_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_platform_dir(we0claw_dir, profile, "telegram")
+
+    @staticmethod
+    def profile_telegram_stickers_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_platform_file(
+            we0claw_dir,
+            profile,
+            "telegram",
+            "stickers.json",
+        )
+
+    @staticmethod
+    def profile_telegram_sessions_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_platform_file(
+            we0claw_dir,
+            profile,
+            "telegram",
+            "sessions.json",
+        )
+
+    @staticmethod
+    def profile_telegram_media_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str,
+    ) -> Path:
+        return ProjectPathResolver.profile_telegram_dir(we0claw_dir, profile) / "media"
+
+    @staticmethod
+    def namespace_file(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+            name: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_dir(we0claw_dir, namespace) / name
+
+    @staticmethod
+    def namespace_child_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+            child_namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_dir(we0claw_dir, namespace) / child_namespace
+
+    @staticmethod
+    def namespace_im_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_child_dir(we0claw_dir, namespace, "im")
+
+    @staticmethod
+    def namespace_im_bindings_path(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_im_dir(we0claw_dir, namespace) / "bindings.json"
+
+    @staticmethod
+    def namespace_platform_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+            platform: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_im_dir(we0claw_dir, namespace) / platform
+
+    @staticmethod
+    def namespace_platform_file(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+            platform: str,
+            name: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_platform_dir(we0claw_dir, namespace, platform) / name
+
+    @staticmethod
+    def namespace_telegram_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_platform_dir(we0claw_dir, namespace, "telegram")
+
+    @staticmethod
+    def namespace_telegram_stickers_path(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_platform_file(
+            we0claw_dir,
+            namespace,
+            "telegram",
+            "stickers.json",
+        )
+
+    @staticmethod
+    def namespace_telegram_sessions_path(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_platform_file(
+            we0claw_dir,
+            namespace,
+            "telegram",
+            "sessions.json",
+        )
+
+    @staticmethod
+    def namespace_telegram_media_dir(
+            we0claw_dir: str | os.PathLike[str],
+            namespace: str,
+    ) -> Path:
+        return ProjectPathResolver.namespace_telegram_dir(we0claw_dir, namespace) / "media"
+
+    @staticmethod
     def im_dir(we0claw_dir: str | os.PathLike[str]) -> Path:
         return ProjectPathResolver.user_namespace_dir(we0claw_dir, "im")
 
@@ -202,22 +515,64 @@ class ProjectPathResolver:
         return ProjectPathResolver.im_dir(we0claw_dir) / "bindings.json"
 
     @staticmethod
-    def alma_dir(we0claw_dir: str | os.PathLike[str]) -> Path:
-        return ProjectPathResolver.user_namespace_dir(we0claw_dir, "alma")
+    def we0_dir(we0claw_dir: str | os.PathLike[str]) -> Path:
+        return ProjectPathResolver.profile_dir(we0claw_dir, "main")
 
     @staticmethod
-    def alma_file(
+    def we0_file(
             we0claw_dir: str | os.PathLike[str],
             name: str,
     ) -> Path:
-        return ProjectPathResolver.alma_dir(we0claw_dir) / name
+        return ProjectPathResolver.profile_file(we0claw_dir, "main", name)
 
     @staticmethod
-    def alma_namespace_dir(
+    def we0_namespace_dir(
             we0claw_dir: str | os.PathLike[str],
             namespace: str,
     ) -> Path:
-        return ProjectPathResolver.alma_dir(we0claw_dir) / namespace
+        return ProjectPathResolver.profile_child_dir(we0claw_dir, "main", namespace)
+
+    @staticmethod
+    def we0_im_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_im_dir(we0claw_dir, profile)
+
+    @staticmethod
+    def we0_im_bindings_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_im_bindings_path(we0claw_dir, profile)
+
+    @staticmethod
+    def we0_telegram_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_telegram_dir(we0claw_dir, profile)
+
+    @staticmethod
+    def we0_telegram_stickers_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_telegram_stickers_path(we0claw_dir, profile)
+
+    @staticmethod
+    def we0_telegram_sessions_path(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_telegram_sessions_path(we0claw_dir, profile)
+
+    @staticmethod
+    def we0_telegram_media_dir(
+            we0claw_dir: str | os.PathLike[str],
+            profile: str = "main",
+    ) -> Path:
+        return ProjectPathResolver.profile_telegram_media_dir(we0claw_dir, profile)
 
     @staticmethod
     def telegram_dir(we0claw_dir: str | os.PathLike[str]) -> Path:
@@ -226,6 +581,10 @@ class ProjectPathResolver:
     @staticmethod
     def telegram_stickers_path(we0claw_dir: str | os.PathLike[str]) -> Path:
         return ProjectPathResolver.telegram_dir(we0claw_dir) / "stickers.json"
+
+    @staticmethod
+    def telegram_sessions_path(we0claw_dir: str | os.PathLike[str]) -> Path:
+        return ProjectPathResolver.telegram_dir(we0claw_dir) / "sessions.json"
 
     @staticmethod
     def telegram_media_dir(we0claw_dir: str | os.PathLike[str]) -> Path:

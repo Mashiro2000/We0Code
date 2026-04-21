@@ -24,8 +24,9 @@ from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.provider_config_service import ProviderConfigService
 from we0_agent.core.provider.model_provider import ModelCardManager, model_card_manager
 from we0_agent.core.session.message import FileDiff, MessageModel, TextPart, UserMessage
-from we0_agent.core.session.revert import SessionRevert, compute_diff
+from we0_agent.core.session.revert import SessionRevert
 from we0_agent.core.session.session import MessageWithParts, Session
+from we0_agent.ui.clipboard import read_clipboard_text
 from we0_agent.ui.console import console
 from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
 from we0_agent.ui.keyboard import KeyboardListener, KeyEvent, KeyInput
@@ -119,6 +120,23 @@ class ShellExit(Exception):
     pass
 
 
+_PROVIDER_PANEL_TEXT_KEY_EVENTS: dict[KeyEvent, str] = {
+    KeyEvent.NUM_1: "1",
+    KeyEvent.NUM_2: "2",
+    KeyEvent.NUM_3: "3",
+    KeyEvent.NUM_4: "4",
+    KeyEvent.NUM_5: "5",
+}
+
+
+def _provider_panel_event_text(event: KeyInput) -> str | None:
+    if isinstance(event, str) and len(event) == 1 and event.isprintable():
+        return event
+    if isinstance(event, KeyEvent):
+        return _PROVIDER_PANEL_TEXT_KEY_EVENTS.get(event)
+    return None
+
+
 def parse_slash_command_call(
         text: str,
         *,
@@ -160,6 +178,7 @@ class RewindChoice:
     additions: int = 0
     deletions: int = 0
     diffs: tuple[FileDiff, ...] = ()
+    summary_available: bool = False
 
 
 RewindMode = Literal["conversation", "both"]
@@ -654,8 +673,8 @@ async def _run_provider_panel(app: "Shell") -> None:
                             panel.search_input(" ")
                         elif event in (KeyEvent.ENTER, KeyEvent.DOWN):
                             panel.accept_search_selection()
-                        elif isinstance(event, str) and len(event) == 1 and event.isprintable():
-                            panel.search_input(event)
+                        elif (text_event := _provider_panel_event_text(event)) is not None:
+                            panel.search_input(text_event)
                         width, height = _panel_dimensions()
                         live.update(
                             _formatted_text_to_renderable(panel.render(width=width, height=height, toast_text=toast_text)),
@@ -668,9 +687,15 @@ async def _run_provider_panel(app: "Shell") -> None:
                         sync_runtime = getattr(app, "_sync_session_runtime_preferences", None)
                         if callable(sync_runtime):
                             await sync_runtime(getattr(app, "_session_id", None))
+                    elif event == KeyEvent.CTRL_V:
+                        pasted_text = read_clipboard_text() or ""
+                        if panel.is_provider_edit_open:
+                            panel.provider_edit_paste(pasted_text)
+                        elif panel.is_custom_provider_open:
+                            panel.custom_provider_paste(pasted_text)
                     elif event == KeyEvent.CTRL_Y:
                         if panel.is_provider_edit_open or panel.is_custom_provider_open:
-                            panel.reveal_custom_provider_api_key()
+                            panel.toggle_api_key_reveal()
                     elif event == KeyEvent.ESCAPE:
                         if panel.in_detail:
                             panel.go_back()
@@ -702,13 +727,13 @@ async def _run_provider_panel(app: "Shell") -> None:
                         panel.move(-1)
                     elif event == KeyEvent.DOWN or (isinstance(event, str) and event.lower() == "j"):
                         panel.move(1)
-                    elif isinstance(event, str):
-                        if event == "/" and panel.is_searchable and not panel.is_search_active:
+                    elif (text_event := _provider_panel_event_text(event)) is not None:
+                        if text_event == "/" and panel.is_searchable and not panel.is_search_active:
                             panel.start_search()
-                        elif panel.is_provider_edit_open and len(event) == 1 and event.isprintable():
-                            panel.provider_edit_input(event)
-                        elif panel.is_custom_provider_open and len(event) == 1 and event.isprintable():
-                            panel.custom_provider_input(event)
+                        elif panel.is_provider_edit_open:
+                            panel.provider_edit_input(text_event)
+                        elif panel.is_custom_provider_open:
+                            panel.custom_provider_input(text_event)
 
                     width, height = _panel_dimensions()
                     live.update(
@@ -1065,7 +1090,7 @@ def _messages_from_boundary(
 
 def _format_rewind_diff_summary(choice: RewindChoice) -> str:
     if not choice.diffs:
-        return "Conversation only"
+        return "No code changes"
 
     first = choice.diffs[0]
     name = Path(first.file).name or first.file
@@ -1078,16 +1103,24 @@ def _format_rewind_diff_summary(choice: RewindChoice) -> str:
 def _build_rewind_choices(
         messages: list[MessageWithParts],
 ) -> list[RewindChoice]:
-    rewind_messages = [
-        RewindChoice(
-            message_id=msg.info.id,
-            preview=_message_text_preview(msg),
-            input_text=_message_input_text(msg),
-            created_at_ms=int(msg.info.time.created or 0),
+    rewind_messages: list[RewindChoice] = []
+    for msg in messages:
+        if not _is_rewindable_user_message(msg):
+            continue
+        summary = msg.info.summary if isinstance(msg.info, UserMessage) else None
+        diffs = tuple(summary.diffs) if summary is not None else ()
+        rewind_messages.append(
+            RewindChoice(
+                message_id=msg.info.id,
+                preview=_message_text_preview(msg),
+                input_text=_message_input_text(msg),
+                created_at_ms=int(msg.info.time.created or 0),
+                additions=sum(item.additions for item in diffs),
+                deletions=sum(item.deletions for item in diffs),
+                diffs=diffs,
+                summary_available=summary is not None,
+            )
         )
-        for msg in messages
-        if _is_rewindable_user_message(msg)
-    ]
     rewind_messages.append(
         RewindChoice(
             message_id=None,
@@ -1100,36 +1133,21 @@ def _build_rewind_choices(
     return rewind_messages
 
 
-async def _hydrate_rewind_choice_summaries(
-        messages: list[MessageWithParts],
-        choices: list[RewindChoice],
-) -> list[RewindChoice]:
-    hydrated: list[RewindChoice] = []
-    for choice in choices:
-        if choice.current or choice.message_id is None:
-            hydrated.append(choice)
-            continue
-
-        diffs = await compute_diff(_messages_from_boundary(messages, choice.message_id))
-        hydrated.append(replace(
-            choice,
-            additions=sum(item.additions for item in diffs),
-            deletions=sum(item.deletions for item in diffs),
-            diffs=tuple(diffs),
-        ))
-    return hydrated
-
-
 async def list_rewind_choices(
         session_id: str,
+        *,
+        hydrate_summaries: bool = True,
+        message_ids: Iterable[str] | None = None,
 ) -> tuple[list[RewindChoice], str | None]:
+    _ = hydrate_summaries
+    _ = message_ids
     row = await Session.get(session_id)
     if row is None:
         return [], None
 
     info = Session.from_row(row)
     messages = await Session.stream_messages(session_id)
-    choices = await _hydrate_rewind_choice_summaries(messages, _build_rewind_choices(messages))
+    choices = _build_rewind_choices(messages)
     return choices, info.revert.message_id if info.revert else None
 
 
@@ -1189,7 +1207,7 @@ class _RewindSelector:
             detail.append("    ")
             if item.current:
                 detail.append("Current session state", style="grey60")
-            else:
+            elif item.summary_available:
                 detail.append(_format_rewind_diff_summary(item), style="grey60")
             lines.append(detail)
             if idx != end - 1:
@@ -1278,7 +1296,7 @@ class _RewindModeSelector:
             Text("The conversation will be forked.", style="grey70"),
         ])
 
-        if self._choice.diffs:
+        if self._choice.summary_available and self._choice.diffs:
             body.append(
                 Text(
                     f"The code will be restored +{self._choice.additions} -{self._choice.deletions} in "
@@ -1287,7 +1305,7 @@ class _RewindModeSelector:
                     style="grey70",
                 )
             )
-        else:
+        elif self._choice.summary_available:
             body.append(Text("No recorded code changes for this rewind point.", style="grey70"))
 
         body.append(Text(""))
@@ -1783,6 +1801,10 @@ async def resume(app: "Shell", args: str) -> None:
         if row.project_id != Instance.project().id:
             console.print("[red]Session belongs to a different project and cannot be resumed here[/red]")
             return
+        switch_session = getattr(app, "_switch_foreground_session", None)
+        if callable(switch_session):
+            await switch_session(row.id, repaint=True)
+            return
         app._session_id = row.id
         await repaint_session_transcript(row.id, show_welcome=True, app_name=getattr(app, "name", "we0"))
         sync_tokens = getattr(app, "sync_session_context_tokens", None)
@@ -1798,6 +1820,11 @@ async def resume(app: "Shell", args: str) -> None:
     selected = await _pick_session(choices, current_session_id=current_session_id)
     if selected is None:
         console.print("[grey50]Resume canceled[/grey50]")
+        return
+
+    switch_session = getattr(app, "_switch_foreground_session", None)
+    if callable(switch_session):
+        await switch_session(selected.session_id, repaint=True)
         return
 
     app._session_id = selected.session_id

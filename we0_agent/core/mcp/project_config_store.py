@@ -11,6 +11,13 @@ from we0_agent.core.project.instance import Instance
 
 
 class MCPProjectConfigStore:
+    """Project-scoped MCP override store used by the TUI MCP panel.
+
+    This intentionally stays project-level. Unlike the generic config panel,
+    MCP enable/disable changes here are workspace overrides rather than
+    user-global preferences.
+    """
+
     @staticmethod
     def project_config_path() -> Path:
         return LayeredConfigHelper.project_settings_path(Instance.worktree())

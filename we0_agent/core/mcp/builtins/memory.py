@@ -3,7 +3,7 @@
 Recall: LLM can actively search past conversations and stored knowledge.
 OperateMemory: LLM can explicitly store or delete memories on user request.
 
-1:1 with Alma's Recall and OperateMemory tools.
+1:1 with We0's Recall and OperateMemory tools.
 """
 from textwrap import dedent
 
@@ -13,9 +13,9 @@ from loguru import logger
 from mcp.types import TextContent
 
 from we0_agent.core.mcp.context import ToolContext
-from we0_agent.core.memory.reasoning import MemoryReasoningService
-from we0_agent.core.memory.retrieval import MemoryRetrieval
-from we0_agent.core.memory.service import MemoryService
+from we0_agent.core.we0.memory.reasoning import MemoryReasoningService
+from we0_agent.core.we0.memory.retrieval import MemoryRetrieval
+from we0_agent.core.we0.memory.service import MemoryService
 from we0_agent.core.session.session import Session
 
 mcp = FastMCP()
@@ -78,7 +78,7 @@ async def recall(
     if not MemoryService.is_initialized() or not MemoryService._is_memory_enabled():
         return ToolResult(
             content=[TextContent(type="text",
-                                 text="Memory system is not enabled. Set settings.memory.enabled=true in ~/.we0claw/settings.json.")],
+                                 text="Memory system is not enabled. Set we0.memory.enabled=true in ~/.we0claw/settings.json.")],
         )
 
     if limit is not None and limit < 1:
@@ -154,7 +154,7 @@ async def operate_memory(
     if not MemoryService.is_initialized() or not MemoryService._is_memory_enabled():
         return ToolResult(
             content=[TextContent(type="text",
-                                 text="Memory system is not enabled. Set settings.memory.enabled=true in ~/.we0claw/settings.json.")],
+                                 text="Memory system is not enabled. Set we0.memory.enabled=true in ~/.we0claw/settings.json.")],
         )
 
     content = content.strip()

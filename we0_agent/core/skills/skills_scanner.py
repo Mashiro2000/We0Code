@@ -4,16 +4,32 @@ from typing import Optional
 
 import aiofiles
 from loguru import logger
+from pydantic import BaseModel, ConfigDict
 
-from we0_agent.common.constants.constants import Constants
+from we0_agent.common.constants.constants import AgentMode, Constants
 from we0_agent.common.domain.entities.skill_card import SkillCard
+from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
+
+
+class SkillScannerProfile(BaseModel):
+    model_config = ConfigDict()
+
+    mode: AgentMode = AgentMode.TUI
+    cwd: str | None = None
 
 
 class SkillScanner:
     def __init__(self):
         self.skills: List[SkillCard] = []
+        self._profile = SkillScannerProfile()
+
+    @classmethod
+    def _skill_sort_key(cls, skill: SkillCard) -> tuple[str, str]:
+        normalized_name = cls.normalize_skill_query(skill.name).casefold()
+        normalized_location = str(skill.location or "").casefold()
+        return normalized_name, normalized_location
 
     @staticmethod
     def normalize_skill_query(skill_name: str) -> str:
@@ -22,6 +38,15 @@ class SkillScanner:
         while token.startswith("/"):
             token = token[1:]
         return token.strip()
+
+    def configure(
+            self,
+            *,
+            mode: AgentMode,
+            cwd: str | None = None,
+    ) -> None:
+        self._profile = SkillScannerProfile(mode=mode, cwd=cwd)
+        self.skills = []
 
     async def resolve_skill(self, skill_name: str) -> Optional[SkillCard]:
         """Resolve one skill by name."""
@@ -62,17 +87,21 @@ class SkillScanner:
             return None
 
         lines = ["The following skills are available for use with the Skill tool:\n"]
-        for skill in self.skills:
+        for skill in sorted(self.skills, key=self._skill_sort_key):
             lines.append(f"- {skill.name}: {skill.description}")
 
         return "\n".join(lines)
 
-    @staticmethod
-    def skill_dirs() -> List[Path]:
-        try:
-            cwd = Instance.worktree()
-        except LookupError:
-            cwd = None
+    def skill_dirs(self) -> List[Path]:
+        if self._profile.mode.is_im:
+            return [Path(Constants.PathConstants.We0SkillsPath)]
+
+        cwd = self._profile.cwd
+        if cwd is None:
+            try:
+                cwd = Instance.worktree()
+            except LookupError:
+                cwd = None
 
         return [
             path
@@ -80,13 +109,35 @@ class SkillScanner:
             if path.exists()
         ]
 
+    def disabled_skill_names(self) -> set[str]:
+        if self._profile.mode.is_im:
+            settings = SettingsStore.current_profile()
+            return {
+                self.normalize_skill_query(name)
+                for name in settings.we0.skills.disable
+                if self.normalize_skill_query(name)
+            }
+
+        cwd = self._profile.cwd
+        if cwd is None:
+            try:
+                cwd = Instance.worktree()
+            except LookupError:
+                cwd = None
+        settings = SettingsStore.current(cwd) if cwd is not None else SettingsStore.current_user()
+        return {
+            self.normalize_skill_query(name)
+            for name in settings.code.skills.disable
+            if self.normalize_skill_query(name)
+        }
+
     async def _scan_dir(self, skills_path: Path) -> List[SkillCard]:
         """扫描单个 skills 目录"""
         results: List[SkillCard] = []
         if not skills_path.exists():
             return results
 
-        for skill_dir in skills_path.iterdir():
+        for skill_dir in sorted(skills_path.iterdir(), key=lambda path: path.name.casefold()):
             if not skill_dir.is_dir():
                 continue
 
@@ -127,16 +178,20 @@ class SkillScanner:
         Project-level skills override global ones with the same name.
         """
         new_skills: List[SkillCard] = []
-        seen_names: set = set()
+        seen_names: set[str] = set()
+        disabled_names = self.disabled_skill_names()
 
         # 项目级优先（后扫描的覆盖先扫描的）
         for skills_dir in reversed(self.skill_dirs()):
             for skill in await self._scan_dir(skills_dir):
-                if skill.name not in seen_names:
+                normalized_name = self.normalize_skill_query(skill.name)
+                if normalized_name in disabled_names:
+                    continue
+                if normalized_name not in seen_names:
                     new_skills.append(skill)
-                    seen_names.add(skill.name)
+                    seen_names.add(normalized_name)
 
-        self.skills = new_skills
+        self.skills = sorted(new_skills, key=self._skill_sort_key)
         return self.skills
 
     async def list_skills(self) -> List[SkillCard]:

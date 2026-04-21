@@ -10,6 +10,7 @@ import re
 from typing import Dict, List
 
 from fastmcp import FastMCP
+from fastmcp.client import Client
 from loguru import logger
 
 from we0_agent.common.constants.constants import ToolAccess
@@ -19,7 +20,12 @@ from we0_agent.core.mcp.mcp_config_loader import (
     ToolFilterConfig,
     get_mcp_config_loader,
 )
-from we0_agent.core.mcp.models import MCPServerRuntimeStatus, SessionToolOverlay
+from we0_agent.core.mcp.models import (
+    MCPServerInstruction,
+    MCPServerRuntimeState,
+    MCPServerRuntimeStatus,
+    SessionToolOverlay,
+)
 
 
 class MCPServerManager:
@@ -111,19 +117,67 @@ class MCPServerManager:
         return dict(MCPServerManager._runtime_statuses)
 
     @staticmethod
+    def list_connected_server_instructions() -> list[MCPServerInstruction]:
+        instructions: list[MCPServerInstruction] = []
+        for server_name, status in MCPServerManager._runtime_statuses.items():
+            if status.state != "connected":
+                continue
+            instruction_text = (status.instructions or "").strip()
+            if not instruction_text:
+                continue
+            display_name = (
+                status.server_info.name.strip()
+                if status.server_info is not None and status.server_info.name.strip()
+                else server_name
+            )
+            instructions.append(MCPServerInstruction(
+                server_name=server_name,
+                display_name=display_name,
+                instructions=instruction_text,
+            ))
+        instructions.sort(key=lambda item: (item.display_name.casefold(), item.server_name.casefold()))
+        return instructions
+
+    @staticmethod
+    def build_server_instructions_reminder() -> str | None:
+        entries = MCPServerManager.list_connected_server_instructions()
+        if not entries:
+            return None
+
+        blocks = [
+            f"## {entry.display_name}\n{entry.instructions}"
+            for entry in entries
+        ]
+        return "\n".join([
+            "<system-reminder>",
+            "# MCP Server Instructions",
+            "",
+            "The following MCP servers have provided instructions for how to use their tools and resources:",
+            "",
+            "\n\n".join(blocks),
+            "</system-reminder>",
+        ])
+
+    @staticmethod
     def _set_runtime_status(
             server_name: str,
             *,
-            state: str,  # MCPServerRuntimeStatus.state literal
+            state: MCPServerRuntimeState,
             active_tool_count: int = 0,
             total_tool_count: int = 0,
             error: str | None = None,
+            protocol_version: str | int | None = None,
+            server_info: MCPServerRuntimeStatus.ServerInfo | None = None,
+            instructions: str | None = None,
     ) -> None:
         MCPServerManager._runtime_statuses[server_name] = MCPServerRuntimeStatus(
             state=state,
             active_tool_count=active_tool_count,
             total_tool_count=total_tool_count,
             error=error,
+            protocol_version=protocol_version,
+            server_info=server_info,
+            instructions=instructions,
         )
 
     @staticmethod
@@ -506,11 +560,24 @@ class MCPServerManager:
         if isinstance(config, BuiltinMCPServer):
             raise TypeError(f"load_server only supports external MCP servers: {server_name}")
         transport = config.to_transport()
+        client = Client(transport, name=server_name, init_timeout=MCPServerManager._external_server_timeout_seconds(config))
         try:
             from fastmcp.server import create_proxy
-            proxy = create_proxy(transport)
             timeout_seconds = MCPServerManager._external_server_timeout_seconds(config)
-            proxy_tools = await asyncio.wait_for(proxy.list_tools(), timeout=timeout_seconds)
+            async with client:
+                init_result = client.initialize_result
+                proxy_tools = await asyncio.wait_for(client.list_tools(), timeout=timeout_seconds)
+                runtime_server_info = (
+                    MCPServerRuntimeStatus.ServerInfo(
+                        name=init_result.serverInfo.name,
+                        version=init_result.serverInfo.version,
+                    )
+                    if init_result is not None
+                    else None
+                )
+                protocol_version = init_result.protocolVersion if init_result is not None else None
+                instructions = init_result.instructions if init_result is not None else None
+            proxy = create_proxy(client)
 
             disabled_names: set[str] = set()
             if config.tool_filters:
@@ -523,12 +590,15 @@ class MCPServerManager:
 
             target_mcp.mount(proxy, namespace=MCPServerManager.get_mount_prefix(server_name, config))
             active = len(proxy_tools) - len(disabled_names)
-            MCPServerManager._external_transports[server_name] = transport
+            MCPServerManager._external_transports[server_name] = client
             MCPServerManager._set_runtime_status(
                 server_name,
                 state="connected",
                 active_tool_count=active,
                 total_tool_count=len(proxy_tools),
+                protocol_version=protocol_version,
+                server_info=runtime_server_info,
+                instructions=instructions,
             )
             logger.info(f"  ✓ Loaded external: {server_name} ({active}/{len(proxy_tools)} tools)")
         except asyncio.TimeoutError:
@@ -544,7 +614,7 @@ class MCPServerManager:
             logger.error(f"  ✗ Failed to load '{server_name}': {e}")
         finally:
             if server_name not in MCPServerManager._external_transports:
-                close = getattr(transport, "close", None)
+                close = getattr(client, "close", None)
                 if callable(close):
                     try:
                         result = close()

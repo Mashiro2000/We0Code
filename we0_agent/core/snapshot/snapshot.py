@@ -97,7 +97,7 @@ class Snapshot:
         """Run git gc --prune=7.days on snapshot repo."""
         if Instance.project().vcs != "git":
             return
-        if not SettingsStore.current().runtime.snapshot:
+        if not SettingsStore.current().code.runtime.snapshot:
             return
 
         gitdir = get_gitdir()
@@ -121,7 +121,7 @@ class Snapshot:
         """Track current state and return tree hash."""
         if Instance.project().vcs != "git":
             return None
-        if not SettingsStore.current().runtime.snapshot:
+        if not SettingsStore.current().code.runtime.snapshot:
             return None
 
         gitdir = get_gitdir()

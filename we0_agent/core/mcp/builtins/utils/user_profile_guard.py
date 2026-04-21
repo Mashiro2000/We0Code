@@ -9,7 +9,7 @@ from fastmcp.exceptions import ToolError
 
 from we0_agent.common.constants.constants import AgentMode
 from we0_agent.core.mcp.context import ToolContext
-from we0_agent.core.storage.user_profile_storage import UserProfileStorage
+from we0_agent.core.we0.storage.user_profile_storage import UserProfileStorage
 
 
 def is_user_profile_path(path: Path | str) -> bool:
@@ -53,13 +53,19 @@ def bash_attempts_user_profile_write(
 ) -> bool:
     normalized = " ".join((command or "").split())
     if not _mentions_user_profile(normalized, cwd=cwd):
-        return _is_alma_user_set(parsed_command)
+        return _is_we0_user_set(parsed_command)
 
-    if _is_alma_user_set(parsed_command):
+    if _is_we0_user_set(parsed_command):
         return True
 
     write_markers = (">", ">>", "tee ", " tee", "sed -i", "sed -I", "--in-place")
     return any(marker in normalized for marker in write_markers)
+
+
+def resolve_user_profile_write_target_path(parsed_command: Iterable[str]) -> Path:
+    if _is_we0_user_set(parsed_command):
+        return UserProfileStorage.global_path()
+    return UserProfileStorage.path()
 
 
 def _mentions_user_profile(command: str, *, cwd: str | None = None) -> bool:
@@ -94,9 +100,9 @@ def _mentions_workspace_user_profile_relative(command: str, *, cwd: str | None) 
     return re.search(r"(^|[\s\"'=><])(./)?USER\.md(?=($|[\s\"'<]))", command) is not None
 
 
-def _is_alma_user_set(parsed_command: Iterable[str]) -> bool:
+def _is_we0_user_set(parsed_command: Iterable[str]) -> bool:
     parts = [part.strip("\"'") for part in parsed_command if part]
-    if len(parts) >= 3 and parts[:3] == ["alma", "user", "set"]:
+    if len(parts) >= 3 and parts[:3] == ["we0", "user", "set"]:
         return True
     if len(parts) >= 6 and parts[:6] == ["python", "-m", "we0_agent", "user", "set"]:
         return True

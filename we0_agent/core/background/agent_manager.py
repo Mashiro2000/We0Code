@@ -8,6 +8,7 @@
 """
 import asyncio
 import time
+import inspect
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Self
 
@@ -43,6 +44,10 @@ class BackgroundAgentInfo(BaseModel):
     result: Optional[str] = None
     error: Optional[str] = None
     progress: AgentProgress = Field(default_factory=AgentProgress)
+    visible_in_task_panel: bool = True
+    persistent: bool = False
+    team_name: Optional[str] = None
+    teammate_name: Optional[str] = None
 
 
 class BackgroundAgent(BaseModel):
@@ -61,11 +66,16 @@ class BackgroundAgent(BaseModel):
     result: Optional[str] = None
     error: Optional[str] = None
     progress: AgentProgress = Field(default_factory=AgentProgress)
+    visible_in_task_panel: bool = True
+    persistent: bool = False
+    team_name: Optional[str] = None
+    teammate_name: Optional[str] = None
 
     # 内部: asyncio.Task 引用，不序列化
     _task: Optional[asyncio.Task] = PrivateAttr(default=None)
     # 内部: 完成后的回调
     _on_complete: Optional[Callable[[Self], Awaitable[None]]] = PrivateAttr(default=None)
+    _uses_semaphore: bool = PrivateAttr(default=False)
 
     def get_task(self) -> Optional[asyncio.Task]:
         return self._task
@@ -78,6 +88,12 @@ class BackgroundAgent(BaseModel):
 
     def set_on_complete(self, cb: Callable[[Self], Awaitable[None]]) -> None:
         self._on_complete = cb
+
+    def uses_semaphore(self) -> bool:
+        return self._uses_semaphore
+
+    def set_uses_semaphore(self, value: bool) -> None:
+        self._uses_semaphore = value
 
     def get_duration(self) -> float:
         end = self.end_time or time.time()
@@ -101,6 +117,10 @@ class BackgroundAgent(BaseModel):
             result=self.result,
             error=self.error,
             progress=self.progress,
+            visible_in_task_panel=self.visible_in_task_panel,
+            persistent=self.persistent,
+            team_name=self.team_name,
+            teammate_name=self.teammate_name,
         )
 
 
@@ -128,6 +148,12 @@ class AgentStats(BaseModel):
 # ---------------------------------------------------------------------------
 # BackgroundAgentManager
 # ---------------------------------------------------------------------------
+
+def _close_coroutine(coro: Any) -> None:
+    """Safely close an unawaited coroutine to suppress RuntimeWarning."""
+    if inspect.iscoroutine(coro):
+        coro.close()
+
 
 class BackgroundAgentManager:
     """
@@ -159,6 +185,11 @@ class BackgroundAgentManager:
             agent_type: str,
             description: str,
             on_complete: Optional[Callable[[BackgroundAgent], Awaitable[None]]] = None,
+            *,
+            visible_in_task_panel: bool = True,
+            persistent: bool = False,
+            team_name: Optional[str] = None,
+            teammate_name: Optional[str] = None,
     ) -> BackgroundAgent:
         """
         注册一个后台 agent (还未执行)。
@@ -172,6 +203,10 @@ class BackgroundAgentManager:
             agent_type=agent_type,
             description=description,
             output_file=output_file,
+            visible_in_task_panel=visible_in_task_panel,
+            persistent=persistent,
+            team_name=team_name,
+            teammate_name=teammate_name,
         )
         if on_complete is not None:
             agent.set_on_complete(on_complete)
@@ -183,6 +218,8 @@ class BackgroundAgentManager:
             self,
             agent_id: str,
             coro: Awaitable[Any],
+            *,
+            enforce_limit: bool = True,
     ) -> CreateAgentResult:
         """
         启动后台 agent 执行。
@@ -192,16 +229,25 @@ class BackgroundAgentManager:
         """
         agent = self._agents.get(agent_id)
         if not agent:
+            _close_coroutine(coro)
             return CreateAgentResult(success=False, error=f"Agent {agent_id} not registered")
 
-        if self._semaphore.locked():
+        if enforce_limit and self._semaphore.locked():
             running = sum(1 for a in self._agents.values() if a.is_running())
+            agent.status = "failed"
+            agent.error = f"Maximum concurrent agents reached ({running}/{self.max_agents})"
+            agent.end_time = time.time()
+            _close_coroutine(coro)
             return CreateAgentResult(
                 success=False,
-                error=f"Maximum concurrent agents reached ({running}/{self.max_agents})",
+                error=agent.error,
             )
 
-        await self._semaphore.acquire()
+        if enforce_limit:
+            await self._semaphore.acquire()
+            agent.set_uses_semaphore(True)
+        else:
+            agent.set_uses_semaphore(False)
 
         def _update_progress(tool_use_count: int, token_count: int) -> None:
             agent.progress.tool_use_count = tool_use_count
@@ -267,7 +313,8 @@ class BackgroundAgentManager:
                 writer.stop()
                 await writer.flush()
 
-            self._semaphore.release()
+            if agent.uses_semaphore():
+                self._semaphore.release()
 
             # 触发完成回调 (通知机制的 hook 点)
             on_complete = agent.get_on_complete()
@@ -291,14 +338,24 @@ class BackgroundAgentManager:
                 return agent
         return None
 
-    def list_agents(self) -> List[BackgroundAgentInfo]:
-        return [a.to_info() for a in self._agents.values()]
+    def list_agents(self, *, include_hidden: bool = False) -> List[BackgroundAgentInfo]:
+        return [
+            a.to_info()
+            for a in self._agents.values()
+            if include_hidden or a.visible_in_task_panel
+        ]
 
-    def list_by_parent(self, parent_session_id: str) -> List[BackgroundAgentInfo]:
+    def list_by_parent(
+            self,
+            parent_session_id: str,
+            *,
+            include_hidden: bool = False,
+    ) -> List[BackgroundAgentInfo]:
         """列出某个父 session 的所有后台 agent"""
         return [
             a.to_info() for a in self._agents.values()
             if a.parent_session_id == parent_session_id
+            and (include_hidden or a.visible_in_task_panel)
         ]
 
     # ------------------------------------------------------------------
@@ -319,6 +376,16 @@ class BackgroundAgentManager:
         from we0_agent.core.session.prompt import SessionPrompt
         SessionPrompt.cancel(agent.session_id)
 
+        return True
+
+    def remove(self, agent_id: str) -> bool:
+        """从内存中移除 agent 记录。"""
+        agent = self._agents.get(agent_id)
+        if agent is None:
+            return False
+        if agent.is_running():
+            return False
+        del self._agents[agent_id]
         return True
 
     def cleanup_finished(self) -> int:

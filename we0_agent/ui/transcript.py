@@ -10,6 +10,7 @@ from we0_agent.common.domain.entities.bus_message import SessionRevert
 from we0_agent.core.session.message import (
     AssistantMessage,
     FilePart,
+    MicrocompactBoundaryMetadata,
     ReasoningPart,
     StepFinishPart,
     TextPart,
@@ -52,7 +53,11 @@ def _render_tool_part(part: ToolPart) -> RenderableType | None:
     header.append(format_tool_header(part.tool, label), style="bold white")
 
     if isinstance(state, ToolStateCompleted):
-        preview = ToolResultPreviewFormatter.build_preview(part.tool, state.output or "")
+        preview = ToolResultPreviewFormatter.build_preview(
+            part.tool,
+            state.output or "",
+            metadata=state.metadata,
+        )
         if not preview.lines:
             return Group(header, Text("  ⎿ Done", style="grey50"))
         rendered: list[RenderableType] = [header]
@@ -216,6 +221,24 @@ def _render_user_message_with_images(text: str, image_labels: list[str]) -> Rend
     return Group(*rendered)
 
 
+def _render_microcompact_boundary(part: TextPart) -> RenderableType | None:
+    metadata = part.metadata or {}
+    if metadata.get("source") != "microcompact_boundary":
+        return None
+
+    try:
+        boundary = MicrocompactBoundaryMetadata.model_validate(metadata.get("microcompact") or {})
+    except Exception:
+        boundary = MicrocompactBoundaryMetadata()
+
+    compacted = len(boundary.compacted_tool_ids)
+    saved = boundary.tokens_saved
+    summary = f"Context microcompacted · cleared {compacted} tool results"
+    if saved > 0:
+        summary += f" · saved ~{saved} tokens"
+    return Text(summary, style="grey50")
+
+
 def _should_render_transcript_team_messages(session_id: str | None) -> bool:
     del session_id
     return True
@@ -246,6 +269,16 @@ def render_session_transcript(
 
     for mwp in visible:
         if isinstance(mwp.info, UserMessage):
+            microcompact_parts = [
+                part
+                for part in mwp.parts
+                if (
+                    isinstance(part, TextPart)
+                    and part.synthetic
+                    and part.text.strip()
+                    and (part.metadata or {}).get("source") == "microcompact_boundary"
+                )
+            ]
             if render_team_messages:
                 teammate_parts = [
                     part
@@ -279,6 +312,10 @@ def render_session_transcript(
                     ),
                     kind="content",
                 )
+            for microcompact_part in microcompact_parts:
+                rendered_boundary = _render_microcompact_boundary(microcompact_part)
+                if rendered_boundary is not None:
+                    _append(rendered_boundary, kind="content")
             continue
 
         if not isinstance(mwp.info, AssistantMessage):

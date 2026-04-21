@@ -412,9 +412,32 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         hint="[fetch|add|remove|clear|enable|disable|create|delete|set ...]",
     ),
     CommandRegistry.builtin(
+        name="theme",
+        surfaces=("tui",),
+        description="Change the TUI theme.",
+    ),
+    CommandRegistry.builtin(
         name="thinking",
         surfaces=("acp",),
         description="Show or switch thinking mode.",
+        hint="[on|off]",
+    ),
+    CommandRegistry.builtin(
+        name="permission-mode",
+        surfaces=("acp",),
+        description="Show or switch ACP permission handling.",
+        hint="[ask|allow_once|bypass|reject]",
+    ),
+    CommandRegistry.builtin(
+        name="reasoning-visibility",
+        surfaces=("acp",),
+        description="Show or switch ACP reasoning visibility.",
+        hint="[show|hide]",
+    ),
+    CommandRegistry.builtin(
+        name="usage-updates",
+        surfaces=("acp",),
+        description="Show or switch ACP usage update streaming.",
         hint="[on|off]",
     ),
     CommandRegistry.builtin(
@@ -437,10 +460,5 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         name="config",
         surfaces=("tui",),
         description="Open config panel.",
-    ),
-    CommandRegistry.builtin(
-        name="vim",
-        surfaces=("tui", "shell"),
-        description="Toggle vim input mode.",
     ),
 )

@@ -33,6 +33,7 @@ from rich.text import Text
 from we0_agent.common.domain.entities.question import QuestionAskedPayload
 from we0_agent.ui.console import render_markdown
 from we0_agent.ui.keyboard import KeyEvent, KeyInput
+from we0_agent.ui.theme_tokens import current_palette, rich_style
 
 TYPE_SOMETHING_PLACEHOLDER = "Type something."
 TERMINAL_BLOCK_CURSOR = "█"
@@ -492,9 +493,9 @@ class SelectionUI(ABC):
             for st in self._states:
                 lines.append(Text.from_markup(f" [dim]●[/dim] {st.question}"))
                 if st.selected:
-                    lines.append(Text.from_markup(f"   [green]→ {self._format_answers(st)}[/green]"))
+                    lines.append(Text(f"   → {self._format_answers(st)}", style=rich_style("success")))
                 else:
-                    lines.append(Text.from_markup("   [red]→ Required[/red]"))
+                    lines.append(Text("   → Required", style=rich_style("error")))
             if self._review_error:
                 lines.append(Text(""))
                 lines.append(Text(self._review_error, style="bold red"))
@@ -520,7 +521,7 @@ class SelectionUI(ABC):
 
         # 帮助提示
         if not is_review and self.is_editing_type_option():
-            hint = "Type answer · Enter finish editing · Esc back · Ctrl-E full editor"
+            hint = "Type answer · Enter finish editing · Esc back"
         elif state.multi_select:
             hint = "Enter to toggle · Tab edit 'Type something' · Next goes to next page · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
         else:
@@ -529,14 +530,14 @@ class SelectionUI(ABC):
 
         return Panel(
             Group(*lines),
-            border_style="cyan",
+            border_style=rich_style("accent"),
             title=self._panel_title(),
             title_align="left",
             padding=(0, 1),
         )
 
     def _panel_title(self) -> str:
-        return "[cyan bold]Question[/cyan bold]"
+        return f"[{current_palette().suggestion} bold]Question[/]"
 
     @staticmethod
     def _state_has_preview(state: QuestionState) -> bool:
@@ -552,11 +553,11 @@ class SelectionUI(ABC):
         if preview:
             body = Padding(render_markdown(preview), (0, 0, 0, 0))
         else:
-            body = Text("No preview for this option.", style="grey50")
+            body = Text("No preview for this option.", style=rich_style("subtle"))
         return Panel(
             body,
-            border_style="grey50",
-            title="[bold]Preview[/bold]",
+            border_style=rich_style("subtle"),
+            title=f"[{current_palette().text} bold]Preview[/]",
             title_align="left",
             padding=(0, 1),
         )
@@ -565,15 +566,15 @@ class SelectionUI(ABC):
         parts: List[tuple[str, str]] = [("", "← ")]
         for i, st in enumerate(self._states):
             if i < self._page:
-                parts.append(("grey50", f"☒ {st.header}  "))
+                parts.append((rich_style("subtle"), f"☒ {st.header}  "))
             elif i == self._page:
-                parts.append(("bold white", f"☐ {st.header}  "))
+                parts.append((rich_style("text", bold=True), f"☐ {st.header}  "))
             else:
-                parts.append(("grey50", f"☐ {st.header}  "))
+                parts.append((rich_style("subtle"), f"☐ {st.header}  "))
         if self._page >= len(self._states):
-            parts.append(("bold green", "✔ Submit"))
+            parts.append((rich_style("success", bold=True), "✔ Submit"))
         else:
-            parts.append(("grey50", "✔ Submit"))
+            parts.append((rich_style("subtle"), "✔ Submit"))
         parts.append(("", " →"))
 
         t = Text()
@@ -592,7 +593,7 @@ class SelectionUI(ABC):
         cursor = "❯" if focused else " "
 
         if isinstance(opt, ReviewOption):
-            style = "bold white" if focused else "grey50"
+            style = rich_style("text", bold=True) if focused else rich_style("subtle")
             t = Text()
             t.append(f" {cursor} {idx + 1}. ", style="")
             t.append(opt.label, style=style)
@@ -601,18 +602,22 @@ class SelectionUI(ABC):
         if isinstance(opt, TypeSomethingOption):
             t = Text()
             display_label = opt.label
-            label_style = "grey50"
+            label_style = rich_style("subtle")
             editing = focused and self.is_editing_type_option()
             if editing:
                 if display_label == TYPE_SOMETHING_PLACEHOLDER:
                     display_label = blinking_terminal_cursor_text()
                 else:
                     display_label = blinking_terminal_cursor_text(display_label)
-                label_style = "bold white"
+                label_style = rich_style("text", bold=True)
             elif focused:
-                label_style = "bold white" if display_label != TYPE_SOMETHING_PLACEHOLDER else "grey50"
+                label_style = (
+                    rich_style("text", bold=True)
+                    if display_label != TYPE_SOMETHING_PLACEHOLDER
+                    else rich_style("subtle")
+                )
             elif display_label != TYPE_SOMETHING_PLACEHOLDER:
-                label_style = "bold white" if selected else ""
+                label_style = rich_style("text", bold=True) if selected else ""
             if multi_select:
                 check = "[✔]" if selected else "[ ]"
                 t.append(f" {cursor} {idx + 1}. {check} ", style="")
@@ -625,7 +630,7 @@ class SelectionUI(ABC):
 
         if isinstance(opt, NextOption):
             t = Text()
-            style = "bold white" if focused else "grey50"
+            style = rich_style("text", bold=True) if focused else rich_style("subtle")
             t.append(f" {cursor} {idx + 1}. ", style="")
             t.append(opt.label, style=style)
             return t
@@ -635,17 +640,19 @@ class SelectionUI(ABC):
         t = Text()
         if multi_select:
             check = "[✔]" if selected else "[ ]"
-            label_style = "green" if selected else ("bold white" if focused else "")
+            label_style = rich_style("success") if selected else (
+                rich_style("text", bold=True) if focused else ""
+            )
             t.append(f" {cursor} {idx + 1}. {check} ", style="")
             t.append(opt.label, style=label_style)
         else:
             check_mark = " ✔" if selected else ""
-            label_style = "bold white" if focused else ""
+            label_style = rich_style("text", bold=True) if focused else ""
             t.append(f" {cursor} {idx + 1}. ", style="")
             t.append(f"{opt.label}{check_mark}", style=label_style)
 
         if opt.description and focused:
-            t.append(f"\n     {opt.description}", style="grey50")
+            t.append(f"\n     {opt.description}", style=rich_style("subtle"))
 
         return t
 
@@ -709,5 +716,5 @@ class QuestionSelectionUI(SelectionUI):
     def _panel_title(self) -> str:
         requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
         if isinstance(requesting_agent_name, str) and requesting_agent_name.strip():
-            return f"[cyan bold]@{requesting_agent_name.strip()}[/cyan bold]"
-        return "[cyan bold]AskUserQuestion[/cyan bold]"
+            return f"[{current_palette().suggestion} bold]@{requesting_agent_name.strip()}[/]"
+        return f"[{current_palette().suggestion} bold]AskUserQuestion[/]"

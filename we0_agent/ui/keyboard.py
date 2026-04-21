@@ -22,6 +22,7 @@ class KeyEvent(Enum):
     CTRL_A = auto()
     CTRL_E = auto()
     CTRL_S = auto()
+    CTRL_V = auto()
     CTRL_Y = auto()
     NUM_1 = auto()
     NUM_2 = auto()
@@ -252,6 +253,8 @@ def _listen_for_keyboard_unix(
                 emit(KeyEvent.CTRL_E)
             elif c == b"\x13":  # Ctrl+S
                 emit(KeyEvent.CTRL_S)
+            elif c == b"\x16":  # Ctrl+V
+                emit(KeyEvent.CTRL_V)
             elif c == b"\x19":  # Ctrl+Y
                 emit(KeyEvent.CTRL_Y)
             elif c == b"\x03":  # Ctrl+C
@@ -357,6 +360,8 @@ def _listen_for_keyboard_windows(
                 emit(KeyEvent.CTRL_E)
             elif c == b"\x13":  # Ctrl+S
                 emit(KeyEvent.CTRL_S)
+            elif c == b"\x16":  # Ctrl+V
+                emit(KeyEvent.CTRL_V)
             elif c == b"\x19":  # Ctrl+Y
                 emit(KeyEvent.CTRL_Y)
             elif c == b"\x03":  # Ctrl+C

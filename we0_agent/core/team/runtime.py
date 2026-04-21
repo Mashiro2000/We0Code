@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Optional
@@ -23,6 +22,7 @@ class TeamRuntimeMember(BaseModel):
     session_id: str
     agent_name: str
     color: Optional[str] = None
+    hidden: bool = False
     plan_mode_required: bool = False
     initial_prompt: str = ""
     initial_agent: str = "build"
@@ -132,6 +132,32 @@ class TeamRuntimeStore:
             return await TeamRuntimeStore._write_path_unlocked(path, state)
 
     @staticmethod
+    async def set_teammate_hidden(
+            team_name: str,
+            agent_name: str,
+            hidden: bool,
+    ) -> Optional[TeamRuntimeState]:
+        path = TeamRuntimeStore.runtime_path(team_name)
+        async with await Lock.write(path.as_posix()):
+            state = await TeamRuntimeStore._read_path_unlocked(path)
+            if state is None:
+                return None
+
+            teammates: list[TeamRuntimeMember] = []
+            updated = False
+            for existing in state.teammates:
+                if existing.agent_name == agent_name:
+                    teammates.append(existing.model_copy(update={"hidden": hidden}))
+                    updated = True
+                else:
+                    teammates.append(existing)
+            if not updated:
+                return state
+
+            state = state.model_copy(update={"teammates": teammates})
+            return await TeamRuntimeStore._write_path_unlocked(path, state)
+
+    @staticmethod
     async def find_by_lead_session(lead_session_id: str) -> Optional[TeamRuntimeState]:
         base = Path(Constants.PathConstants.TeamsPath)
         if not base.exists():
@@ -238,8 +264,8 @@ class TeamRuntimeRecovery:
 
     @staticmethod
     async def recover_for_session(session_id: str) -> bool:
-        from we0_agent.core.team.teammate_loop import TeammateLoopConfig, TeammateLoopRunner
         from we0_agent.core.team.mailbox import TeamMailbox
+        from we0_agent.core.team.teammate_loop import TeammateLoopConfig
 
         if teammate_manager.get_by_session(session_id) is not None:
             return False
@@ -292,6 +318,7 @@ class TeamRuntimeRecovery:
                 agent_name=member.agent_name,
                 color=member.color,
                 plan_mode_required=member.plan_mode_required,
+                hidden=member.hidden,
             )
             await Session.set_runtime_permission(
                 member.session_id,
@@ -304,23 +331,21 @@ class TeamRuntimeRecovery:
             if member.initial_prompt.strip() and await TeamRuntimeRecovery._needs_initial_prompt(member.session_id):
                 initial_prompt = member.initial_prompt
 
-            loop_task = asyncio.create_task(
-                TeammateLoopRunner.run(
-                    TeammateLoopConfig(
-                        session_id=member.session_id,
-                        team_name=state.team_name,
-                        agent_name=member.agent_name,
-                        initial_prompt=initial_prompt,
-                        initial_agent=member.initial_agent,
-                        initial_model=await TeamRuntimeRecovery._resolve_model(member),
-                        mode=member.mode,
-                        source=member.source,
-                        user_id=member.user_id,
-                    )
+            await teammate_manager.start_task(
+                parent_session_id=session_id,
+                description=f"{member.agent_name}@{state.team_name} teammate",
+                config=TeammateLoopConfig(
+                    session_id=member.session_id,
+                    team_name=state.team_name,
+                    agent_name=member.agent_name,
+                    initial_prompt=initial_prompt,
+                    initial_agent=member.initial_agent,
+                    initial_model=await TeamRuntimeRecovery._resolve_model(member),
+                    mode=member.mode,
+                    source=member.source,
+                    user_id=member.user_id,
                 ),
-                name=f"teammate:{state.team_name}:{member.agent_name}",
             )
-            teammate_manager.set_loop_task(member.session_id, loop_task)
 
         await TeamRuntimeRecovery._enqueue_unread_lead_delivery(
             session_id,

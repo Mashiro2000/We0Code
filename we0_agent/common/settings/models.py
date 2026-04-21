@@ -9,10 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, RootModel, Secre
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.permission import PermissionName, PermissionRule, Ruleset
-from we0_agent.core.im.config import IMRoutingConfig, TelegramIMAppConfig
+from we0_agent.common.settings.ui_theme import ThemeSetting
+from we0_agent.core.we0.im.config import IMRoutingConfig
 
-class Settings(BaseModel):
-    language: str = Field(default="English")
 
 class ModelRef(BaseModel):
     provider: str
@@ -32,6 +31,13 @@ class ChatReasoningSettings(BaseModel):
     verbosity: Literal["low", "medium", "high"] | None = None
 
 
+class ChatSettings(BaseModel):
+    default: ModelRef | None = None
+    tiers: ChatTierSettings = Field(default_factory=ChatTierSettings)
+    on_missing: Literal["fallback", "error"] = "error"
+    reasoning: ChatReasoningSettings = Field(default_factory=ChatReasoningSettings)
+
+
 class EmbeddingSettings(BaseModel):
     provider_id: str | None = "openai"
     model_id: str = "text-embedding-3-small"
@@ -40,8 +46,14 @@ class EmbeddingSettings(BaseModel):
     api_base: str | None = None
 
 
+class SpeechSettings(BaseModel):
+    model: str | None = "tts-1-hd"
+    voice: str = "alloy"
+
+
 class MemorySettings(BaseModel):
-    """1:1 with Alma settings.memory."""
+    """IM-mode semantic memory (SQLite + vec0 embeddings)."""
+
     enabled: bool = False
     auto_summarize: bool = True
     auto_retrieve: bool = True
@@ -50,15 +62,69 @@ class MemorySettings(BaseModel):
     query_rewriting: bool = True
 
 
-class ChatSettings(BaseModel):
-    default: ModelRef | None = None
-    tiers: ChatTierSettings = Field(default_factory=ChatTierSettings)
-    on_missing: Literal["fallback", "error"] = "error"
-    reasoning: ChatReasoningSettings = Field(default_factory=ChatReasoningSettings)
+class AutoMemorySettings(BaseModel):
+    """CC-style file-based auto-memory for TUI/ACP mode."""
+
+    enabled: bool = False
+    extract_mode: bool = False
+    auto_dream: bool = False
+    dream_min_hours: int = 4
+    dream_min_sessions: int = 3
 
 
 class PathSettings(BaseModel):
     workdir: str | None = None
+
+
+class SkillModeSettings(BaseModel):
+    disable: list[str] = Field(default_factory=list)
+
+
+def _default_code_skill_disable_list() -> list[str]:
+    return [
+        "browser",
+        "coding-agent",
+        "discord",
+        "music-gen",
+        "plan-mode",
+        "reactions",
+        "scheduler",
+        "self-management",
+        "skill-hub",
+        "skill-search",
+        "thread-management",
+        "video-reader",
+        "voice",
+        "xiaohongshu-cli",
+    ]
+
+
+def _default_we0_skill_disable_list() -> list[str]:
+    return [
+        "browser",
+        "coding-agent",
+        "discord",
+        "file-manager",
+        "music-listener",
+        "notebook",
+        "plan-mode",
+        "reactions",
+        "scheduler",
+        "self-management",
+        "send-file",
+        "skill-creator",
+        "skill-hub",
+        "skill-search",
+        "system-info",
+        "telegram",
+        "thread-management",
+        "todo",
+        "twitter-media",
+        "voice",
+        "web-fetch",
+        "web-search",
+        "xiaohongshu-cli",
+    ]
 
 
 PermissionActionConfig = Literal["ask", "allow", "deny"]
@@ -118,16 +184,10 @@ class PermissionSettings(RootModel[dict[str, PermissionRuleConfig]]):
     @staticmethod
     def defaults() -> PermissionSettings:
         return PermissionSettings.model_validate({
-            # Default policy: all permission checks require confirmation.
             Constants.PermissionNames.ALL: "ask",
-            # Read/Glob/Grep skip tool_ask() for in-project paths (via
-            # is_project_path), so these rules only affect access outside the
-            # working directory.
             Constants.PermissionNames.READ: "ask",
             Constants.PermissionNames.GLOB: "ask",
             Constants.PermissionNames.GREP: "ask",
-            # Bash permission checks are only requested for out-of-project
-            # operations; in-project commands run without extra prompts.
             Constants.PermissionNames.BASH: "ask",
             Constants.PermissionNames.WRITE: "ask",
             Constants.PermissionNames.EDIT: "ask",
@@ -144,13 +204,7 @@ class PermissionSettings(RootModel[dict[str, PermissionRuleConfig]]):
                 continue
             typed_permission = cast(PermissionName, permission_name)
             if isinstance(raw_value, str):
-                rules.append(
-                    PermissionRule(
-                        permission=typed_permission,
-                        pattern="*",
-                        action=raw_value,
-                    )
-                )
+                rules.append(PermissionRule(permission=typed_permission, pattern="*", action=raw_value))
                 continue
             for pattern, action in raw_value.items():
                 rules.append(
@@ -192,22 +246,20 @@ class LspSettings(BaseModel):
 class HeartbeatGroupPatrolSettings(BaseModel):
     enabled: bool = True
     cooldown_minutes: int = 30
-    quiet_minutes: int = 5  # Alma L22780
+    quiet_minutes: int = 5
     max_groups_per_tick: int = 3
 
 
 class HeartbeatSettings(BaseModel):
-    """1:1 with Alma's heartbeat config (Bp, L22783)."""
     enabled: bool = False
     interval_minutes: int = 30
     active_hours_start: int = 8
     active_hours_end: int = 23
     timezone: str | None = None
     base_emotion_refresh_hours: int = 3
-    model: str | None = None  # override model for heartbeat; None = auto (tool model)
-    prompt: str | None = None  # override base prompt; None = default
-    target_chat_id: str | None = None  # Telegram chat ID for alert notifications
-    task_review_enabled: bool = False
+    model: str | None = None
+    prompt: str | None = None
+    target_chat_id: str | None = None
     group_patrol: HeartbeatGroupPatrolSettings = Field(default_factory=HeartbeatGroupPatrolSettings)
 
 
@@ -219,24 +271,37 @@ class RuntimeExperimentalSettings(BaseModel):
     continue_loop_on_deny: bool = True
 
 
+class RuntimeMicrocompactSettings(BaseModel):
+    enabled: bool = True
+    gap_threshold_minutes: int = 60
+    keep_recent: int = 5
+
+
 class RuntimeCompactionSettings(BaseModel):
     auto: bool = True
     prune: bool = True
     reserved: float | None = None
+    auto_buffer_tokens: int = 13_000
+    microcompact: RuntimeMicrocompactSettings = Field(default_factory=RuntimeMicrocompactSettings)
 
 
-class RuntimeACPSettings(BaseModel):
+class CodeRuntimeSettings(BaseModel):
+    snapshot: bool = True
+    prompt_suggestions: bool = True
+    experimental: RuntimeExperimentalSettings = Field(default_factory=RuntimeExperimentalSettings)
+    compaction: RuntimeCompactionSettings = Field(default_factory=RuntimeCompactionSettings)
+
+
+class ACPSettings(BaseModel):
     permission_mode: Literal["ask", "allow_once", "bypass", "reject"] = "ask"
     reasoning_visibility: Literal["show", "hide"] = "show"
     usage_updates: Literal["on", "off"] = "on"
 
 
-class RuntimeSettings(BaseModel):
-    snapshot: bool = True
-    prompt_suggestions: bool = True
-    experimental: RuntimeExperimentalSettings = Field(default_factory=RuntimeExperimentalSettings)
-    compaction: RuntimeCompactionSettings = Field(default_factory=RuntimeCompactionSettings)
-    acp: RuntimeACPSettings = Field(default_factory=RuntimeACPSettings)
+class ToolModelSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    model: str | None = None
 
 
 class JinaServiceSettings(BaseModel):
@@ -251,16 +316,44 @@ class ServicesSettings(BaseModel):
 
 class ChannelsSettings(BaseModel):
     routing: IMRoutingConfig = Field(default_factory=IMRoutingConfig)
-    telegram: TelegramIMAppConfig = Field(
-        default_factory=lambda: TelegramIMAppConfig(
-            enabled=False,
-            bot_token=SecretStr(""),
-            project_dir="",
-            session_id=None,
-            session_title="Telegram",
-            drop_pending_updates=True,
-            bindings=[],
-        )
+
+
+class CommonSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    language: str = Field(default="English")
+    theme: ThemeSetting = "dark"
+    syntax_highlighting_disabled: bool = False
+    chat: ChatSettings = Field(default_factory=ChatSettings)
+    permission: PermissionSettings = Field(default_factory=PermissionSettings.defaults)
+    tool_model: ToolModelSettings = Field(default_factory=ToolModelSettings, alias="toolModel")
+    services: ServicesSettings = Field(default_factory=ServicesSettings)
+    providers: dict[str, object] = Field(default_factory=dict)
+    mcp_servers: dict[str, object] = Field(default_factory=dict, alias="mcpServers")
+    lsp_servers: dict[str, object] | Literal[False] = Field(default_factory=dict, alias="lspServers")
+    plugins: dict[str, object] = Field(default_factory=dict)
+
+
+class CodeSettings(BaseModel):
+    memory: AutoMemorySettings = Field(default_factory=AutoMemorySettings)
+    paths: PathSettings = Field(default_factory=PathSettings)
+    lsp: LspSettings = Field(default_factory=LspSettings)
+    agent: AgentSettings = Field(default_factory=AgentSettings)
+    runtime: CodeRuntimeSettings = Field(default_factory=CodeRuntimeSettings)
+    acp: ACPSettings = Field(default_factory=ACPSettings)
+    skills: SkillModeSettings = Field(
+        default_factory=lambda: SkillModeSettings(disable=_default_code_skill_disable_list())
+    )
+
+
+class We0Settings(BaseModel):
+    embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
+    speech: SpeechSettings = Field(default_factory=SpeechSettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
+    channels: ChannelsSettings = Field(default_factory=ChannelsSettings)
+    heartbeat: HeartbeatSettings = Field(default_factory=HeartbeatSettings)
+    skills: SkillModeSettings = Field(
+        default_factory=lambda: SkillModeSettings(disable=_default_we0_skill_disable_list())
     )
 
 
@@ -275,20 +368,11 @@ def resolve_project_path(raw: str | None, *, project_root: Path, fallback: str) 
 
 
 class ProjectSettings(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
-    setting: Settings = Field(default_factory=Settings)
-    chat: ChatSettings = Field(default_factory=ChatSettings)
-    embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
-    memory: MemorySettings = Field(default_factory=MemorySettings)
-    permission: PermissionSettings = Field(default_factory=PermissionSettings.defaults)
-    paths: PathSettings = Field(default_factory=PathSettings)
-    lsp: LspSettings = Field(default_factory=LspSettings)
-    agent: AgentSettings = Field(default_factory=AgentSettings)
-    runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
-    services: ServicesSettings = Field(default_factory=ServicesSettings)
-    channels: ChannelsSettings = Field(default_factory=ChannelsSettings)
-    heartbeat: HeartbeatSettings = Field(default_factory=HeartbeatSettings)
+    common: CommonSettings = Field(default_factory=CommonSettings)
+    code: CodeSettings = Field(default_factory=CodeSettings)
+    we0: We0Settings = Field(default_factory=We0Settings)
 
     _project_root: Path = PrivateAttr(default=Path("."))
     _config_path: Path = PrivateAttr(default=Path("settings.json"))
@@ -296,12 +380,12 @@ class ProjectSettings(BaseModel):
     _project_payload: dict[str, object] = PrivateAttr(default_factory=dict)
 
     def bind_runtime_state(
-            self,
-            *,
-            project_root: Path,
-            config_path: Path,
-            baseline_payload: Mapping[str, object] | None = None,
-            project_payload: Mapping[str, object] | None = None,
+        self,
+        *,
+        project_root: Path,
+        config_path: Path,
+        baseline_payload: Mapping[str, object] | None = None,
+        project_payload: Mapping[str, object] | None = None,
     ) -> ProjectSettings:
         self._project_root = project_root.resolve()
         self._config_path = config_path.resolve()
@@ -328,22 +412,22 @@ class ProjectSettings(BaseModel):
     @property
     def workdir(self) -> str:
         return resolve_project_path(
-            self.paths.workdir,
+            self.code.paths.workdir,
             project_root=self._project_root,
-            fallback=str(self._project_root)
+            fallback=str(self._project_root),
         )
 
     @property
     def permission_rules(self) -> Ruleset:
-        return self.permission.to_ruleset()
+        return self.common.permission.to_ruleset()
 
     @property
     def lsp_disable_download(self) -> bool:
-        return self.lsp.disable_download
+        return self.code.lsp.disable_download
 
     @property
     def lsp_experimental_ty(self) -> bool:
-        return self.lsp.experimental_ty
+        return self.code.lsp.experimental_ty
 
 
 def _mapping_copy(value: Mapping[str, object] | None) -> dict[str, object]:

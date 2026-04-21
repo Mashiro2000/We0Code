@@ -59,7 +59,9 @@ class TaskStore:
         return tuple(lines[-_SHELL_OUTPUT_LINE_LIMIT:]), len(lines)
 
     def read_agent_detail(self, item: TaskItem) -> AgentDetail:
-        output_file = item.output_file
+        return self._read_agent_detail_by_output_file(item.output_file)
+
+    def _read_agent_detail_by_output_file(self, output_file: str) -> AgentDetail:
         if not output_file:
             return AgentDetail()
 
@@ -85,8 +87,7 @@ class TaskStore:
         self._prune_cache()
         return detail
 
-    @staticmethod
-    def _ordered_shells(shells: list[ShellInfo]) -> list[TaskItem]:
+    def _ordered_shells(self, shells: list[ShellInfo]) -> list[TaskItem]:
         ordered = list(reversed(shells))
         ordered.sort(key=lambda item: item.status != "running")
         return [
@@ -100,32 +101,119 @@ class TaskStore:
                 output_file=shell.output_file,
                 command=shell.command,
                 description=shell.description or "",
+                recent_activity=self._shell_recent_activity(shell),
             )
             for shell in ordered
         ]
 
-    @staticmethod
-    def _ordered_agents(agents: list[BackgroundAgentInfo]) -> list[TaskItem]:
+    def _ordered_agents(self, agents: list[BackgroundAgentInfo]) -> list[TaskItem]:
         ordered = list(reversed(agents))
         ordered.sort(key=lambda item: item.status != "running")
-        return [
-            TaskItem(
-                key=f"agent:{agent.id}",
-                kind="agent",
-                id=agent.id,
-                title=agent.description.strip() or agent.id,
-                status=agent.status,
-                duration=max((agent.end_time or time.time()) - agent.start_time, 0.0),
-                output_file=agent.output_file,
-                description=agent.description,
-                agent_type=agent.agent_type,
-                token_count=agent.progress.token_count,
-                tool_use_count=agent.progress.tool_use_count,
-                result=agent.result,
-                error=agent.error,
+        items: list[TaskItem] = []
+        for agent in ordered:
+            detail = self._read_agent_detail_by_output_file(agent.output_file)
+            items.append(
+                TaskItem(
+                    key=f"agent:{agent.id}",
+                    kind="agent",
+                    id=agent.id,
+                    title=agent.description.strip() or agent.id,
+                    status=agent.status,
+                    duration=max((agent.end_time or time.time()) - agent.start_time, 0.0),
+                    output_file=agent.output_file,
+                    session_id=agent.session_id,
+                    team_name=(agent.team_name or "").strip(),
+                    description=agent.description,
+                    agent_type=agent.agent_type,
+                    token_count=agent.progress.token_count,
+                    tool_use_count=agent.progress.tool_use_count,
+                    result=agent.result,
+                    error=agent.error,
+                    recent_activity=self._agent_recent_activity(detail),
+                    owner_name=(agent.teammate_name or "").strip(),
+                )
             )
-            for agent in ordered
-        ]
+        return items
+
+    @staticmethod
+    def _shell_recent_activity(shell: ShellInfo) -> str:
+        if shell.status != "running":
+            return ""
+        if shell.description and shell.description.strip():
+            return shell.description.strip()
+        command = shell.command.strip()
+        if not command:
+            return ""
+        first_line = first_command_line(command)
+        if command != first_line:
+            return command
+        return ""
+
+    @staticmethod
+    def _agent_recent_activity(detail: AgentDetail) -> str:
+        if detail.recent_tools:
+            summarized = TaskStore._summarize_recent_tools(detail.recent_tools)
+            if summarized:
+                return summarized
+            return detail.recent_tools[-1].title
+        if detail.prompt_lines:
+            return detail.prompt_lines[0]
+        return ""
+
+    @staticmethod
+    def _summarize_recent_tools(tools: tuple[AgentToolProgress, ...]) -> str:
+        if not tools:
+            return ""
+        if len(tools) == 1:
+            return tools[0].title
+        categories = {
+            "search": 0,
+            "read": 0,
+            "list": 0,
+            "bash": 0,
+            "memory": 0,
+        }
+        last_other = ""
+        for tool in tools:
+            lowered = tool.title.strip().lower()
+            if not lowered:
+                continue
+            if lowered.startswith("search") or lowered.startswith("grep"):
+                categories["search"] += 1
+                continue
+            if lowered.startswith("read"):
+                categories["read"] += 1
+                continue
+            if lowered.startswith("list"):
+                categories["list"] += 1
+                continue
+            if lowered.startswith("bash") or lowered.startswith("run"):
+                categories["bash"] += 1
+                continue
+            if lowered.startswith("memory") or lowered.startswith("recall"):
+                categories["memory"] += 1
+                continue
+            last_other = tool.title.strip()
+
+        parts: list[str] = []
+        if categories["search"] > 0:
+            noun = "search" if categories["search"] == 1 else "searches"
+            parts.append(f"{categories['search']} {noun}")
+        if categories["read"] > 0:
+            noun = "file" if categories["read"] == 1 else "files"
+            parts.append(f"read {categories['read']} {noun}")
+        if categories["list"] > 0:
+            noun = "listing" if categories["list"] == 1 else "listings"
+            parts.append(f"{categories['list']} {noun}")
+        if categories["bash"] > 0:
+            noun = "command" if categories["bash"] == 1 else "commands"
+            parts.append(f"ran {categories['bash']} {noun}")
+        if categories["memory"] > 0:
+            noun = "memory lookup" if categories["memory"] == 1 else "memory lookups"
+            parts.append(f"{categories['memory']} {noun}")
+        if parts:
+            return " · ".join(parts)
+        return last_other
 
     def _read_text(self, file_path: str) -> str:
         signature = self._file_signature(file_path)
@@ -187,9 +275,13 @@ def _parse_agent_detail(content: str) -> AgentDetail:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(entry, dict):
+            continue
 
         entry_type = str(entry.get("type") or "")
         data = entry.get("data") or {}
+        if not isinstance(data, dict):
+            continue
         if entry_type == "message":
             message_id = str(data.get("id") or "")
             role = str(data.get("role") or "")
@@ -246,10 +338,12 @@ def _safe_int(value: object) -> int:
         return int(value)
     if isinstance(value, (int, float)):
         return int(value)
-    try:
-        return int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            return 0
+    return 0
 
 
 def _token_total_from_dict(tokens: object) -> int:

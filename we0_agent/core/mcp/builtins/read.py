@@ -1,4 +1,5 @@
 import base64
+import json
 import mimetypes
 from pathlib import Path
 from textwrap import dedent
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.file.time import FileTime
 from we0_agent.core.lsp.lsp import Lsp
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.builtins.utils.file_helpers import build_file_not_found_error
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.patterns import PermissionPatternResolver
@@ -29,7 +31,7 @@ description = dedent(f"""Reads a file from the local filesystem. You can access 
 Assume this tool is able to read all files on the machine. If the User provides a path to a file assume that path is valid. It is okay to read a file that does not exist; an error will be returned.
 
 Usage:
-- The filePath parameter must be an absolute path, not a relative path
+- Use the `file_path` parameter. It must be an absolute path, not a relative path
 - By default, it reads up to 2000 lines starting from the beginning of the file
 - You can optionally specify a line offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters
 - Any lines longer than 2000 characters will be truncated
@@ -39,18 +41,58 @@ Usage:
 - You can read image files using this tool.""").strip()
 
 
+class ReadMetadataBuilder:
+    @staticmethod
+    def text_metadata(
+            *,
+            file_path: Path,
+            num_lines: int,
+            total_lines: int,
+            content: str | None = None,
+    ) -> dict[str, object]:
+        metadata: dict[str, object] = {
+            "read_output_type": "text",
+            "num_lines": num_lines,
+            "total_lines": total_lines,
+            "file_path": file_path.as_posix(),
+        }
+        notebook_cell_count = ReadMetadataBuilder._notebook_cell_count(
+            file_path=file_path,
+            content=content or "",
+        )
+        if notebook_cell_count is not None:
+            metadata["read_output_type"] = "notebook"
+            metadata["num_cells"] = notebook_cell_count
+        return metadata
+
+    @staticmethod
+    def _notebook_cell_count(*, file_path: Path, content: str) -> int | None:
+        if file_path.suffix.lower() != ".ipynb":
+            return None
+        try:
+            payload = json.loads(content)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        cells = payload.get("cells")
+        if not isinstance(cells, list):
+            return 0
+        return len(cells)
+
+
 class ReadInputSchema(BaseModel):
-    filepath: str = Field(..., description="Path to the file to read")
+    file_path: str = Field(..., description="Absolute path to the file to read")
     offset: Optional[int] = Field(default=None, description="The line number to start reading from (0-based)")
     limit: Optional[int] = Field(default=None, description="The number of lines to read (defaults to 2000)")
 
 
 @mcp.tool(name=Constants.ToolNames.READ, description=description)
-async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, limit: Optional[int] = None):
-    if Path(filepath).is_absolute():
-        file_path_obj = Path(filepath).resolve()
+async def read(file_path: str, ctx: ToolContext, offset: Optional[int] = None, limit: Optional[int] = None):
+    if Path(file_path).is_absolute():
+        file_path_obj = Path(file_path).resolve()
     else:
-        file_path_obj = (Path(Instance.directory()) / filepath).resolve()
+        file_path_obj = (Path(Instance.directory()) / file_path).resolve()
     # 目标路径是目录的处理逻辑
     if file_path_obj.is_dir():
         raise ToolError(f"Path is a directory, not a file: {file_path_obj}")
@@ -71,7 +113,10 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
     )
 
     # 项目内文件默认视为安全目录，不再单独询问路径权限。
-    if not PermissionPatternResolver.is_project_path(file_path_obj):
+    if (
+            not PermissionPatternResolver.is_project_path(file_path_obj)
+            and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, file_path_obj)
+    ):
         permission_pattern = PermissionPatternResolver.file_path(file_path_obj)
         await ctx.tool_ask(
             permission=Constants.PermissionNames.READ,
@@ -109,7 +154,12 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
                         data=base64_data,
                         mimeType=mime_type  # type: ignore
                     )
-                ]
+                ],
+                structured_content={
+                    "read_output_type": "image",
+                    "original_size": len(file_bytes),
+                    "file_path": file_path_obj.as_posix(),
+                },
             )
         else:
             # PDF 使用 EmbeddedResource
@@ -123,7 +173,12 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
                             blob=base64_data
                         )
                     )
-                ]
+                ],
+                structured_content={
+                    "read_output_type": "pdf",
+                    "original_size": len(file_bytes),
+                    "file_path": file_path_obj.as_posix(),
+                },
             )
     # 检测二进制文件（Git 风格：检查前 8000 字节是否包含 NUL）
     async with aiofiles.open(file_path_obj, 'rb') as f:
@@ -146,7 +201,13 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
                     type="text",
                     text=output
                 )
-            ]
+            ],
+            structured_content=ReadMetadataBuilder.text_metadata(
+                file_path=file_path_obj,
+                num_lines=0,
+                total_lines=0,
+                content="",
+            ),
         )
 
     lines = content.splitlines(keepends=True)
@@ -214,5 +275,11 @@ async def read(filepath: str, ctx: ToolContext, offset: Optional[int] = None, li
                 type="text",
                 text=output
             )
-        ]
+        ],
+        structured_content=ReadMetadataBuilder.text_metadata(
+            file_path=file_path_obj,
+            num_lines=len(raw_lines),
+            total_lines=total_lines,
+            content=content,
+        ),
     )

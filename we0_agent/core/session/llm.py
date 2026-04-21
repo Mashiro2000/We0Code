@@ -150,7 +150,7 @@ def _supports_responses_api(provider_family: str, model_id: str) -> bool:
 
 
 def _build_litellm_model(provider_family: str, model_card: ModelCard) -> str:
-    model_id = _normalize_model_id_for_provider(provider_family, model_card.id)
+    model_id = _normalize_model_id_for_provider(provider_family, model_card)
     if model_id.startswith("responses/"):
         return f"{provider_family}/{model_id}"
 
@@ -160,9 +160,17 @@ def _build_litellm_model(provider_family: str, model_card: ModelCard) -> str:
     return f"{provider_family}/{model_id}"
 
 
-def _normalize_model_id_for_provider(provider_family: str, model_id: str) -> str:
-    normalized = model_id.strip().lstrip("/")
+def _normalize_model_id_for_provider(provider_family: str, model_card: ModelCard) -> str:
+    normalized = model_card.id.strip().lstrip("/")
     provider_prefix = f"{provider_family.strip().lower()}/"
+    provider_id = str(model_card.provider_id or "").strip().lower()
+    if (
+        provider_family.strip().lower() == "anthropic"
+        and provider_id
+        and provider_id != "anthropic"
+        and normalized.lower().startswith(provider_prefix)
+    ):
+        return normalized
     if normalized.lower().startswith(provider_prefix):
         normalized = normalized[len(provider_prefix):]
     return normalized

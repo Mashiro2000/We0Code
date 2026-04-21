@@ -15,6 +15,7 @@ from we0_agent.common.domain.entities.bus_message import (
     AgentRuntimeSpawnedPayload,
 )
 from we0_agent.common.domain.entities.permission import PermissionRule
+from we0_agent.common.domain.entities.runtime_context import RuntimeLabel
 from we0_agent.core.agent.agent import Agent
 from we0_agent.core.background.agent_manager import agent_manager, BackgroundAgent
 from we0_agent.core.background.agent_output import AgentOutputWriter
@@ -26,13 +27,13 @@ from we0_agent.core.mcp.mcp_manager import MCPServerManager
 from we0_agent.core.mcp.models import SessionToolOverlay
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.provider.model_provider import model_card_manager
-from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts
 from we0_agent.core.session.message import MessageModel, TextPart
+from we0_agent.core.session.runtime_lane import RuntimeGate, RuntimeLaneRegistry
 from we0_agent.core.session.session import Session
 from we0_agent.core.team.mailbox import TeamMailbox
 from we0_agent.core.team.runtime import TeamRuntimeMember, TeamRuntimeStore
 from we0_agent.core.team.team_config import TeamConfigStore
-from we0_agent.core.team.teammate_loop import TeammateLoopConfig, TeammateLoopRunner
+from we0_agent.core.team.teammate_loop import TeammateLoopConfig
 from we0_agent.core.team.teammate_manager import teammate_manager
 
 mcp = FastMCP()
@@ -113,6 +114,12 @@ Since the user is greeting, use the greeting-responder agent to respond with a f
 </commentary>
 assistant: "I'm going to use the Agent tool to launch the with the greeting-responder agent"
 </example>"""
+
+
+async def resolve_prompt_parts(template: str):
+    from we0_agent.core.session.helper.loop_helper import resolve_prompt_parts as _resolve_prompt_parts
+
+    return await _resolve_prompt_parts(template)
 
 
 async def build_description(caller_agent: Optional[str] = None) -> str:
@@ -233,9 +240,15 @@ async def agent_tool(
         color: Optional[str] = None,
 ) -> ToolResult:
     from we0_agent.core.session.prompt import SessionPrompt
-    from we0_agent.core.session.helper.loop_helper import PromptInput
+    from we0_agent.core.session.helper.loop_helper import PromptInput, resolve_prompt_parts
 
     current_team = teammate_manager.get_by_session(ctx.tool_session_id)
+    decision = await RuntimeGate.main_agent_only_decision(
+        ctx.tool_session_id,
+        action="The Agent tool",
+    )
+    if decision is not None:
+        raise ToolError(decision.message)
     effective_team_name_input = team_name
     if name and not effective_team_name_input and current_team is not None:
         effective_team_name_input = current_team.team_name
@@ -372,27 +385,29 @@ async def agent_tool(
             )
 
             startup_barrier: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-            loop_task = asyncio.create_task(
-                TeammateLoopRunner.run(
-                    TeammateLoopConfig(
-                        session_id=session.id,
-                        team_name=normalized_team_name,
-                        agent_name=teammate_name,
-                        initial_prompt=prompt,
-                        initial_agent="plan" if effective_plan_mode_required else "build",
-                        initial_model=MessageModel(
-                            model_id=selected_model["model_id"],
-                            provider_id=selected_model["provider_id"],
-                        ),
-                        mode=ctx.tool_mode,
-                        source=ctx.tool_source,
-                        user_id=ctx.tool_user_id,
-                        startup_barrier=startup_barrier,
-                    )
+            config = TeammateLoopConfig(
+                session_id=session.id,
+                team_name=normalized_team_name,
+                agent_name=teammate_name,
+                initial_prompt=prompt,
+                initial_agent="plan" if effective_plan_mode_required else "build",
+                initial_model=MessageModel(
+                    model_id=selected_model["model_id"],
+                    provider_id=selected_model["provider_id"],
                 ),
-                name=f"teammate:{normalized_team_name}:{teammate_name}",
+                mode=ctx.tool_mode,
+                source=ctx.tool_source,
+                user_id=ctx.tool_user_id,
+                startup_barrier=startup_barrier,
             )
-            teammate_manager.set_loop_task(session.id, loop_task)
+            await teammate_manager.start_task(
+                parent_session_id=ctx.tool_session_id,
+                description=description,
+                config=config,
+            )
+            loop_task = teammate_manager.get_loop_task(session.id)
+            if loop_task is None:
+                raise RuntimeError(f"Teammate '{teammate_name}' has no running loop task")
             await _await_teammate_startup(
                 teammate_name=teammate_name,
                 team_name=normalized_team_name,
@@ -532,6 +547,7 @@ async def agent_tool(
         mode=ctx.tool_mode,
         source=ctx.tool_source,
         user_id=ctx.tool_user_id,
+        runtime_context=RuntimeLaneRegistry.for_label(RuntimeLabel.SUBAGENT),
     )
 
     if run_in_background:
@@ -688,6 +704,8 @@ async def agent_tool(
         background=False,
         result_text=text,
         output_file=fg_output_file,
+        tool_use_count=fg_writer.tool_use_count,
+        token_count=fg_writer.total_tokens,
     )
 
     logger.info(f"[Agent] task completed session_id={session.id} agent={agent_info.name}")

@@ -10,11 +10,13 @@ from fastmcp.tools.tool import ToolResult
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.mcp.context import ToolContext
+from we0_agent.core.session.runtime_lane import RuntimeGate
+from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.storage.inbox_storage import InboxStorage
 from we0_agent.core.team.runtime import TeamRuntimeRecovery
 from we0_agent.core.team.runtime import TeamRuntimeStore
 from we0_agent.core.team.team_config import TeamConfigStore
-from we0_agent.core.team.teammate_manager import teammate_manager
+from we0_agent.core.team.teammate_manager import TeammateInfo, teammate_manager
 
 mcp = FastMCP()
 
@@ -343,6 +345,48 @@ async def _cancel_team_loops(team_name: str) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _session_status_type(session_id: str) -> str:
+    try:
+        return SessionStatus.get(session_id).type
+    except LookupError:
+        return "idle"
+
+
+def _active_teammates(team_name: str) -> list[TeammateInfo]:
+    return [
+        teammate
+        for teammate in teammate_manager.list_team(team_name)
+        if _session_status_type(teammate.session_id) != "idle"
+    ]
+
+
+async def _shutdown_idle_team_loops(team_name: str) -> None:
+    tasks: list[asyncio.Task[None]] = []
+    for teammate in teammate_manager.list_team(team_name):
+        if _session_status_type(teammate.session_id) != "idle":
+            continue
+        teammate_manager.request_stop(teammate.session_id)
+        teammate_manager.notify_message(teammate.session_id)
+        task = teammate_manager.get_loop_task(teammate.session_id)
+        if task is None or task.done():
+            continue
+        tasks.append(task)
+
+    if not tasks:
+        return
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True),
+            timeout=2.0,
+        )
+    except asyncio.TimeoutError as exc:
+        raise ToolError(
+            f"Team '{team_name}' still has idle teammates that did not stop promptly. "
+            "Retry or use force=true."
+        ) from exc
+
+
 @mcp.tool(name=Constants.ToolNames.TEAM_CREATE, description=_TEAM_CREATE_DESCRIPTION)
 async def team_create(
         team_name: str,
@@ -350,6 +394,12 @@ async def team_create(
         description: str | None = None,
         agent_type: str | None = None,
 ) -> ToolResult:
+    decision = await RuntimeGate.main_agent_only_decision(
+        ctx.tool_session_id,
+        action="TeamCreate",
+    )
+    if decision is not None:
+        raise ToolError(decision.message)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TEAM,
         patterns=[Constants.ToolNames.TEAM_CREATE],
@@ -407,6 +457,12 @@ async def team_delete(
         force: bool = False,
         team_name: str | None = None,
 ) -> ToolResult:
+    decision = await RuntimeGate.main_agent_only_decision(
+        ctx.tool_session_id,
+        action="TeamDelete",
+    )
+    if decision is not None:
+        raise ToolError(decision.message)
     await ctx.tool_ask(
         permission=Constants.PermissionNames.TEAM,
         patterns=[Constants.ToolNames.TEAM_DELETE],
@@ -419,13 +475,18 @@ async def team_delete(
         explicit_team_name=team_name,
     )
 
-    active_teammates = teammate_manager.list_team(resolved_team_name)
-    if active_teammates and not force:
+    if not force:
+        active_teammates = _active_teammates(resolved_team_name)
+    else:
+        active_teammates = []
+    if active_teammates:
         names = ", ".join(sorted(info.agent_name for info in active_teammates))
         raise ToolError(
             f"Team '{resolved_team_name}' still has active teammates: {names}. "
             "Shut them down before deleting the team."
         )
+    if not force:
+        await _shutdown_idle_team_loops(resolved_team_name)
     if force:
         await _cancel_team_loops(resolved_team_name)
 

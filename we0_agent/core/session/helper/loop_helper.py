@@ -5,14 +5,15 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union, cast
 from urllib.parse import urlparse, unquote
 
 import aiofiles
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
+from we0_agent.common.domain.entities.runtime_context import RuntimeExecutionContext, RuntimeLabel
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent, AgentInfo
 from we0_agent.core.background.notification import notification_manager
@@ -21,12 +22,24 @@ from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import ChatMessageHookInput, ChatMessageHookOutput, RuntimeUserMessage
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.context_builders.base import ContextReminderBlock, EphemeralContextBlock
+from we0_agent.core.session.compaction import MICROCOMPACT_CLEARED_TOOL_RESULT
 from we0_agent.core.session.llm import StreamInput, stream as llm_stream
+from we0_agent.core.session.im_turn_state import IMTurnState, IMVolatileContextPayload, im_turn_state_registry
+from we0_agent.core.session.im_context_metadata import (
+    IMContextMetadataFactory,
+    IMContextOrdering,
+    IMMemorySnippetMetadata,
+)
 from we0_agent.core.session.message import (
     AgentPart,
     AssistantMessage,
+    CompactionPreservedSegment,
+    CompactionSummaryMetadata,
     CompactionPart,
     FilePart,
+    FILE_ATTACHMENT_CONTENT_SOURCE,
+    FILE_ATTACHMENT_READ_CALL_SOURCE,
     MessageModel,
     Part,
     PatchPart,
@@ -40,11 +53,13 @@ from we0_agent.core.session.message import (
     UserMessage,
 )
 from we0_agent.core.session.processor import ascending_id, _now
+from we0_agent.core.session.runtime_lane import RuntimeGate, RuntimeLaneRegistry
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.thinking_state import get_thinking_enabled
 from we0_agent.core.skills.skills_scanner import skill_scanner
 from we0_agent.core.skills.watcher import skill_watcher
 from we0_agent.core.snapshot.snapshot import Snapshot
+from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.core.utils.filesystem import Filesystem
 
 
@@ -87,12 +102,101 @@ class PromptInput(BaseModel):
     mode: AgentMode = Field(default=AgentMode.TUI)
     source: Optional[ChannelSource] = Field(default=None)
     user_id: Optional[str] = None  # e.g. "telegram:123456" for memory isolation
+    runtime_context: Optional[RuntimeExecutionContext] = Field(default=None)
 
 
 class TruncateResult(BaseModel):
     content: str
     truncated: bool
     output_path: Optional[str] = None
+
+
+class IMTurnPromptInjection:
+    @staticmethod
+    def build_volatile_payload(
+            onboarding_text: Optional[str],
+            reminder_blocks: List[ContextReminderBlock],
+            ephemeral_blocks: List[EphemeralContextBlock],
+    ) -> IMVolatileContextPayload:
+        return IMVolatileContextPayload(
+            onboarding_instruction=(onboarding_text or "").strip() or None,
+            context_reminder_blocks=tuple(reminder_blocks),
+            ephemeral_blocks=tuple(ephemeral_blocks),
+        )
+
+    @staticmethod
+    def source_priority(source: object) -> int:
+        return IMContextOrdering.source_priority(source)
+
+    @staticmethod
+    def _insert_synthetic_part(anchor: MessageWithParts, part: TextPart) -> None:
+        IMContextOrdering.insert_synthetic_part(
+            anchor.parts,
+            part,
+            preserve_compaction_marker=False,
+        )
+
+    @staticmethod
+    def has_source(parts: List[Any], source: str) -> bool:
+        return any(
+            isinstance(part, TextPart)
+            and (part.metadata or {}).get("source") == source
+            for part in parts
+        )
+
+    @staticmethod
+    def attach_payload(
+            *,
+            anchor: MessageWithParts,
+            session_id: str,
+            turn_state: IMTurnState,
+    ) -> None:
+        for source, text in turn_state.volatile_payload.render_layers():
+            if IMTurnPromptInjection.has_source(anchor.parts, source):
+                continue
+            IMTurnPromptInjection._insert_synthetic_part(anchor, TextPart(
+                id=ascending_id("part"),
+                session_id=session_id,
+                message_id=anchor.info.id,
+                text=text,
+                synthetic=True,
+                metadata=IMContextMetadataFactory.volatile_layer(source),
+            ))
+
+        if (
+                turn_state.semantic_memory is not None
+                and not IMTurnPromptInjection.has_source(anchor.parts, "semantic_memory")
+        ):
+            semantic_memories = [
+                IMMemorySnippetMetadata(id=memory.id, content=memory.content)
+                for memory in turn_state.semantic_memory.memories
+            ]
+            IMTurnPromptInjection._insert_synthetic_part(anchor, TextPart(
+                id=ascending_id("part"),
+                session_id=session_id,
+                message_id=anchor.info.id,
+                text=turn_state.semantic_memory.text,
+                synthetic=True,
+                metadata=IMContextMetadataFactory.semantic_memory(memories=semantic_memories),
+            ))
+
+        if (
+                turn_state.selected_skills_payload
+                and not IMTurnPromptInjection.has_source(anchor.parts, "selected_skills")
+        ):
+            selected_skills_metadata = [
+                skill_name
+                for skill_name in (turn_state.selected_skills or [])
+                if isinstance(skill_name, str) and skill_name.strip()
+            ]
+            IMTurnPromptInjection._insert_synthetic_part(anchor, TextPart(
+                id=ascending_id("part"),
+                session_id=session_id,
+                message_id=anchor.info.id,
+                text=turn_state.selected_skills_payload,
+                synthetic=True,
+                metadata=IMContextMetadataFactory.selected_skills(skills=selected_skills_metadata),
+            ))
 
 
 async def race_abort(coro, abort: asyncio.Event):
@@ -148,21 +252,93 @@ def _should_restart_after_mode_switch(
     return False
 
 
+def _has_tracked_input_usage(message: AssistantMessage | None) -> bool:
+    if message is None or message.error is not None or not message.finish:
+        return False
+    return int(message.tokens.input or 0) > 0
+
+
+def _last_tracked_usage_index(messages: List[MessageWithParts]) -> int:
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if isinstance(message.info, AssistantMessage) and _has_tracked_input_usage(message.info):
+            return index
+    return -1
+
+
+def _estimated_request_message_delta(
+        model_history: List[MessageWithParts],
+        model_messages: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    usage_index = _last_tracked_usage_index(model_history)
+    if usage_index < 0:
+        return list(model_messages)
+
+    # model_messages may carry non-persisted fork-context prefixes in front of the
+    # serialized session history. Preserve that prefix, then only estimate payload
+    # added after the last assistant response with tracked usage.
+    serialized_history = messages_to_model(model_history)
+    prefixed_messages = model_messages[:max(len(model_messages) - len(serialized_history), 0)]
+    return [
+        *prefixed_messages,
+        *messages_to_model(model_history[usage_index + 1:]),
+    ]
+
+
 async def _should_compact_after_tool_results(
         *,
+        session_messages: List[MessageWithParts],
+        model_history: List[MessageWithParts],
         model_messages: List[Dict[str, Any]],
         appended: List[Dict[str, Any]],
+        assistant_message: AssistantMessage,
         system_prompts: List[str],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        provider_id: str,
+        model_id: str,
+) -> bool:
+    from we0_agent.core.session.compaction import SessionCompaction
+
+    history_with_usage = session_messages
+    estimated_messages = [*_estimated_request_message_delta(model_history, model_messages), *appended]
+    if _has_tracked_input_usage(assistant_message):
+        history_with_usage = [
+            *session_messages,
+            MessageWithParts(info=assistant_message, parts=[]),
+        ]
+        # The latest assistant usage already includes the tool-call response itself,
+        # so only estimate the tool results and any follow-up user feedback.
+        estimated_messages = appended[1:] if appended and appended[0].get("role") == "assistant" else appended
+
+    return await SessionCompaction.is_input_overflow(
+        messages=estimated_messages,
+        provider_id=provider_id,
+        model_id=model_id,
+        system=system_prompts,
+        tools=tools,
+        session_messages=history_with_usage,
+    )
+
+
+async def _should_compact_before_request(
+        *,
+        session_messages: List[MessageWithParts],
+        model_history: List[MessageWithParts],
+        model_messages: List[Dict[str, Any]],
+        system_prompts: List[str],
+        tools: Optional[List[Dict[str, Any]]] = None,
         provider_id: str,
         model_id: str,
 ) -> bool:
     from we0_agent.core.session.compaction import SessionCompaction
 
     return await SessionCompaction.is_input_overflow(
-        messages=[*model_messages, *appended],
+        messages=_estimated_request_message_delta(model_history, model_messages),
         provider_id=provider_id,
         model_id=model_id,
         system=system_prompts,
+        tools=tools,
+        session_messages=session_messages,
     )
 
 
@@ -190,7 +366,7 @@ async def resolve_stream_reasoning_options(
     if not thinking_enabled:
         return {}
 
-    reasoning = SettingsStore.current().chat.reasoning
+    reasoning = SettingsStore.current().common.chat.reasoning
     resolved: Dict[str, Any] = {}
     if reasoning.reasoning_effort is not None:
         resolved["reasoning_effort"] = reasoning.reasoning_effort
@@ -367,9 +543,8 @@ def filter_compacted(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
         for mwp in msgs
         for info in [mwp.info]
         if (
-                isinstance(info, AssistantMessage)
-                and info.summary
-                and info.finish
+                CompactionModelHistoryBuilder.is_successful_summary_message(mwp)
+                and isinstance(info, AssistantMessage)
         )
     }
 
@@ -387,10 +562,194 @@ def filter_compacted(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
     return msgs
 
 
+class CompactionModelHistoryBuilder:
+    @staticmethod
+    def is_successful_summary_message(message: MessageWithParts) -> bool:
+        return (
+            isinstance(message.info, AssistantMessage)
+            and bool(message.info.summary)
+            and bool(message.info.finish)
+            and message.info.error is None
+        )
+
+    @staticmethod
+    def build(
+            *,
+            current_messages: List[MessageWithParts],
+            session_messages: List[MessageWithParts],
+    ) -> List[MessageWithParts]:
+        boundary = CompactionModelHistoryBuilder._latest_boundary(current_messages)
+        if boundary is None:
+            return current_messages
+
+        current_ids = {message.info.id for message in current_messages}
+        preserved_messages = CompactionModelHistoryBuilder._resolve_preserved_messages(
+            summary_message=current_messages[boundary.summary_index],
+            session_messages=session_messages,
+            current_ids=current_ids,
+        )
+        if not preserved_messages:
+            return current_messages
+
+        return [
+            *current_messages[:boundary.summary_index + 1],
+            *preserved_messages,
+            *current_messages[boundary.summary_index + 1:],
+        ]
+
+    @staticmethod
+    def _latest_boundary(messages: List[MessageWithParts]) -> "CompactionBoundaryState | None":
+        latest: CompactionBoundaryState | None = None
+        for index, message in enumerate(messages):
+            if not isinstance(message.info, UserMessage):
+                continue
+            if not any(isinstance(part, CompactionPart) for part in message.parts):
+                continue
+
+            summary_index = next(
+                (
+                    candidate_index
+                    for candidate_index in range(index + 1, len(messages))
+                    if CompactionModelHistoryBuilder._is_completed_summary(
+                        messages[candidate_index],
+                        parent_id=message.info.id,
+                    )
+                ),
+                -1,
+            )
+            if summary_index < 0:
+                continue
+
+            preserved_tail_ids = CompactionModelHistoryBuilder._preserved_tail_ids(
+                messages[summary_index]
+            )
+            latest = CompactionBoundaryState(
+                summary_index=summary_index,
+                preserved_tail_ids=preserved_tail_ids,
+            )
+        return latest
+
+    @staticmethod
+    def _is_completed_summary(
+            message: MessageWithParts,
+            *,
+            parent_id: str,
+    ) -> bool:
+        if not isinstance(message.info, AssistantMessage):
+            return False
+        return (
+            CompactionModelHistoryBuilder.is_successful_summary_message(message)
+            and message.info.parent_id == parent_id
+        )
+
+    @staticmethod
+    def _preserved_tail_ids(message: MessageWithParts) -> List[str]:
+        parsed = CompactionModelHistoryBuilder._parse_summary_metadata(message)
+        if parsed is None:
+            return []
+        segment = parsed.preserved_segment
+        if segment is not None and segment.message_ids:
+            return [
+                message_id
+                for message_id in segment.message_ids
+                if isinstance(message_id, str) and message_id
+            ]
+        preserved_tail = parsed.preserved_tail
+        if preserved_tail is None:
+            return []
+        return [
+            message_id
+            for message_id in preserved_tail.message_ids
+            if isinstance(message_id, str) and message_id
+        ]
+
+    @staticmethod
+    def _parse_summary_metadata(
+            message: MessageWithParts,
+    ) -> CompactionSummaryMetadata | None:
+        if not isinstance(message.info, AssistantMessage):
+            return None
+        metadata = message.info.metadata or {}
+        if not isinstance(metadata, dict):
+            return None
+        try:
+            return CompactionSummaryMetadata.model_validate(metadata)
+        except ValidationError:
+            return None
+
+    @staticmethod
+    def _resolve_preserved_messages(
+            *,
+            summary_message: MessageWithParts,
+            session_messages: List[MessageWithParts],
+            current_ids: set[str],
+    ) -> List[MessageWithParts]:
+        parsed = CompactionModelHistoryBuilder._parse_summary_metadata(summary_message)
+        if parsed is None:
+            return []
+
+        preserved_segment = parsed.preserved_segment
+        if preserved_segment is not None:
+            segment_messages = CompactionModelHistoryBuilder._segment_messages(
+                session_messages=session_messages,
+                segment=preserved_segment,
+                current_ids=current_ids,
+            )
+            if segment_messages:
+                return segment_messages
+
+        preserved_ids = CompactionModelHistoryBuilder._preserved_tail_ids(summary_message)
+        if not preserved_ids:
+            return []
+
+        source_by_id = {
+            message.info.id: message
+            for message in session_messages
+        }
+        resolved: List[MessageWithParts] = []
+        for message_id in preserved_ids:
+            source = source_by_id.get(message_id)
+            if source is None or message_id in current_ids:
+                continue
+            resolved.append(copy.deepcopy(source))
+        return resolved
+
+    @staticmethod
+    def _segment_messages(
+            *,
+            session_messages: List[MessageWithParts],
+            segment: CompactionPreservedSegment,
+            current_ids: set[str],
+    ) -> List[MessageWithParts]:
+        if segment.anchor_message_id and segment.anchor_message_id in current_ids:
+            pass
+        source_by_id = {
+            message.info.id: index
+            for index, message in enumerate(session_messages)
+        }
+        head_index = source_by_id.get(segment.head_message_id)
+        tail_index = source_by_id.get(segment.tail_message_id)
+        if head_index is None or tail_index is None or tail_index < head_index:
+            return []
+
+        resolved: List[MessageWithParts] = []
+        for message in session_messages[head_index: tail_index + 1]:
+            if message.info.id in current_ids:
+                continue
+            resolved.append(copy.deepcopy(message))
+        return resolved
+
+
+class CompactionBoundaryState(BaseModel):
+    summary_index: int
+    preserved_tail_ids: List[str] = Field(default_factory=list)
+
+
 def messages_to_model(
         msgs: List[MessageWithParts],
         *,
         include_tool_references: bool = True,
+        include_skill_content: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     将 MessageWithParts 列表转换为 litellm 格式的 messages。
@@ -439,7 +798,9 @@ def messages_to_model(
                         if isinstance(state, ToolStateCompleted):
                             # Replace compacted parts with placeholder text
                             if state.time.compacted is not None:
-                                tool_content: Any = "[Old tool result content cleared]"
+                                tool_content: Any = MICROCOMPACT_CLEARED_TOOL_RESULT
+                            elif not include_skill_content and tool_name == Constants.ToolNames.SKILL:
+                                tool_content = _skill_content_for_compaction(state)
                             elif state.metadata and state.metadata.get("tool_references"):
                                 refs = [
                                     str(name).strip()
@@ -484,6 +845,22 @@ def messages_to_model(
                 result.append({"role": "assistant", "content": text_content})
 
     return result
+
+
+def _skill_content_for_compaction(state: ToolStateCompleted) -> str:
+    metadata = state.metadata or {}
+    tool_input = state.input or {}
+    skill_name = str(metadata.get("resolved_skill") or tool_input.get("skill") or "").strip()
+    args = str(tool_input.get("args") or "").strip()
+    lines = []
+    if skill_name:
+        lines.append(f"Invoked skill: {skill_name}")
+    else:
+        lines.append("Invoked skill")
+    if args:
+        lines.append(f"Arguments: {args}")
+    lines.append("[Skill content omitted for compaction]")
+    return "\n".join(lines)
 
 
 def _order_messages_for_model(msgs: List[MessageWithParts]) -> List[MessageWithParts]:
@@ -554,24 +931,21 @@ def build_user_model_content(parts: List[Any]) -> Optional[Union[str, List[Dict[
     # Persisted parts are loaded by part id order, so synthetic reminders created
     # after the user's text can appear later in history. Reorder here so synthetic
     # context blocks are always presented before real user-provided content.
-    # Alma priority is:
-    #   1. se  (semantic memory)
-    #   2. Ye  (context reminder)
-    #   3. other synthetic reminders
-    #   4. real user-provided content
+    # We0 priority is:
+    #   1. Ye core reminder
+    #   2. se  (semantic memory)
+    #   3. ephemeral continuity overlays
+    #   4. selected_skills (turn-local available_skills payload)
+    #   5. other synthetic reminders
+    #   6. real user-provided content
     def _synthetic_priority(part: TextPart) -> int:
-        source = (part.metadata or {}).get("source")
-        if source == "semantic_memory":
-            return -200
-        if source == "context_reminder":
-            return -100
-        return 0
+        return IMTurnPromptInjection.source_priority((part.metadata or {}).get("source"))
 
     synthetic_blocks: List[tuple[int, int, Dict[str, Any]]] = []
     user_blocks: List[Dict[str, Any]] = []
     for idx, part in enumerate(parts):
         if isinstance(part, TextPart):
-            if part.ignored or not part.text:
+            if part.ignored or part.display_only or not part.text:
                 continue
             block = {"type": "text", "text": part.text}
             if part.synthetic:
@@ -735,7 +1109,25 @@ async def load_agent_md_reminder() -> Optional[tuple[str, str]]:
     return None
 
 
-async def resolve_prompt_parts(template: str) -> List[PromptPartInput]:
+def _is_known_teammate_mention(raw: str, *, session_id: str | None) -> bool:
+    normalized = (raw or "").strip().lstrip("@")
+    if not normalized or not session_id:
+        return False
+    info = teammate_manager.get_by_session(session_id)
+    if info is None:
+        return False
+    if normalized == info.agent_name.strip():
+        return True
+    lead = teammate_manager.get_lead(info.team_name)
+    if lead is not None and normalized == lead.agent_name.strip():
+        return True
+    return any(
+        normalized == teammate.agent_name.strip()
+        for teammate in teammate_manager.list_team(info.team_name)
+    )
+
+
+async def resolve_prompt_parts(template: str, *, session_id: str | None = None) -> List[PromptPartInput]:
     """
     - 保留原始 text part
     - 解析 @path，存在的文件/目录追加为 FilePart
@@ -749,6 +1141,8 @@ async def resolve_prompt_parts(template: str) -> List[PromptPartInput]:
     for m in FILE_MENTION_REGEX.finditer(template):
         raw = (m.group(1) or "").strip()
         if not raw or raw in seen:
+            continue
+        if _is_known_teammate_mention(raw, session_id=session_id):
             continue
         seen.add(raw)
 
@@ -819,6 +1213,10 @@ async def expand_file_part(part: FilePart) -> List[Part]:
                 session_id=part.session_id,
                 text=build_read_tool_call_input(filepath),
                 synthetic=True,
+                metadata={
+                    "source": FILE_ATTACHMENT_READ_CALL_SOURCE,
+                    "path": filepath.as_posix(),
+                },
             ),
             TextPart(
                 id=ascending_id("part"),
@@ -826,6 +1224,11 @@ async def expand_file_part(part: FilePart) -> List[Part]:
                 session_id=part.session_id,
                 text=output,
                 synthetic=True,
+                metadata={
+                    "source": FILE_ATTACHMENT_CONTENT_SOURCE,
+                    "path": filepath.as_posix(),
+                    "kind": "directory_listing",
+                },
             ),
             part.model_copy(update={"mime": "application/x-directory"}),
         ]
@@ -844,6 +1247,10 @@ async def expand_file_part(part: FilePart) -> List[Part]:
                     session_id=part.session_id,
                     text=build_read_tool_call_input(filepath, line_range),
                     synthetic=True,
+                    metadata={
+                        "source": FILE_ATTACHMENT_READ_CALL_SOURCE,
+                        "path": filepath.as_posix(),
+                    },
                 ),
                 TextPart(
                     id=ascending_id("part"),
@@ -851,6 +1258,11 @@ async def expand_file_part(part: FilePart) -> List[Part]:
                     session_id=part.session_id,
                     text=content,
                     synthetic=True,
+                    metadata={
+                        "source": FILE_ATTACHMENT_CONTENT_SOURCE,
+                        "path": filepath.as_posix(),
+                        "kind": "text_content",
+                    },
                 ),
                 part,
             ]
@@ -985,9 +1397,10 @@ async def _truncate_has_task_tool(agent: Optional[Any]) -> bool:
     if not ruleset:
         return False
 
+    from we0_agent.common.domain.entities.permission import PermissionName
     from we0_agent.core.permission.permission import PermissionNext
 
-    rule = PermissionNext.evaluate(Constants.PermissionNames.TASK, "*", ruleset)
+    rule = PermissionNext.evaluate(cast(PermissionName, Constants.PermissionNames.TASK), "*", ruleset)
     return rule.action != "deny"
 
 
@@ -1085,14 +1498,11 @@ async def inject_system_reminders(
         return _compaction_anchor() or _last_user()
 
     def _insert_persistent_part(mwp: MessageWithParts, part: TextPart) -> None:
-        insert_idx = 0
-        while insert_idx < len(mwp.parts):
-            existing = mwp.parts[insert_idx]
-            if isinstance(existing, TextPart) and existing.synthetic:
-                insert_idx += 1
-                continue
-            break
-        mwp.parts.insert(insert_idx, part)
+        IMContextOrdering.insert_synthetic_part(
+            mwp.parts,
+            part,
+            preserve_compaction_marker=True,
+        )
 
     # --- (0) AGENTS.md 注入（第一轮持久化到首条 user message）---
     if step == 1:
@@ -1117,6 +1527,38 @@ async def inject_system_reminders(
                     logger.info("[inject] AGENTS.md persisted from {}", agent_path)
 
     # --- (1) available-deferred-tools 注入（优先级最高，第一轮持久化）---
+    if not mode.is_im:
+        durable_anchor = _persistent_anchor()
+        if durable_anchor is not None and not IMTurnPromptInjection.has_source(
+            durable_anchor.parts,
+            "durable_memory_prefix",
+        ):
+            from we0_agent.core.session.context_builder import ContextBuilder
+
+            ctx_builder = ContextBuilder(
+                session_id=session_id,
+                provider_id=provider_id,
+                model_id=model_id,
+                mode=mode,
+                source=source,
+                user_id=user_id,
+            )
+            durable_prefix = await ctx_builder.build_user_context_prefix()
+            if durable_prefix:
+                IMContextOrdering.insert_synthetic_part(
+                    durable_anchor.parts,
+                    TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=durable_anchor.info.id,
+                        text=durable_prefix,
+                        synthetic=True,
+                        metadata={"source": "durable_memory_prefix"},
+                    ),
+                    preserve_compaction_marker=True,
+                )
+                logger.info("[inject] durable memory prefix appended to persistent anchor")
+
     from we0_agent.core.session.tool_resolver import ToolResolver
     from we0_agent.core.mcp.mcp_manager import MCPServerManager
     if ToolResolver.supports_feature(provider_id, model_id, "defer_loading"):
@@ -1147,6 +1589,22 @@ async def inject_system_reminders(
                     _insert_persistent_part(anchor, deferred_part)
                     logger.info("[inject] available-deferred-tools persisted, count={}", len(lazy_names))
 
+    # --- (1b) MCP server instructions 注入（每轮当前态，user-side，不持久化）---
+    if not mode.is_im:
+        mcp_instructions_block = MCPServerManager.build_server_instructions_reminder()
+        if mcp_instructions_block and not has_synthetic_text(msgs, mcp_instructions_block):
+            anchor = _current_user_anchor()
+            if anchor is not None:
+                anchor.parts.append(TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=anchor.info.id,
+                    text=mcp_instructions_block,
+                    synthetic=True,
+                    metadata={"source": "mcp_server_instructions"},
+                ))
+                logger.info("[inject] mcp server instructions appended")
+
     # --- (2) 后台任务完成通知（内存注入，一次性，不需要持久化） ---
     notifications = notification_manager.drain(session_id)
     if notifications:
@@ -1164,31 +1622,32 @@ async def inject_system_reminders(
         logger.info(f"[inject] {len(notifications)} background task notifications")
 
     # --- (3) skill reminder — 第一轮或 skills 变更时注入，写回 DB 持久化 ---
-    skill_reminder = skill_watcher.consume()
-    if skill_reminder is None and _compaction_anchor() is not None:
-        skill_reminder = skill_scanner.to_system_reminder()
-    if skill_reminder:
-        reminder_block = "\n".join([
-            "<system-reminder>",
-            skill_reminder,
-            "</system-reminder>",
-        ])
-        if has_synthetic_text(msgs, reminder_block):
-            logger.info("[inject] skip duplicated skill reminder")
-        else:
-            anchor = _current_user_anchor()
-            if anchor is not None:
-                reminder_part = TextPart(
-                    id=ascending_id("part"),
-                    session_id=session_id,
-                    message_id=anchor.info.id,
-                    text=reminder_block,
-                    synthetic=True,
-                    metadata={"source": "skills"},
-                )
-                await Session.update_part(reminder_part)
-                _insert_persistent_part(anchor, reminder_part)
-                logger.info("[inject] skill reminder persisted to part={}", reminder_part.id)
+    if not mode.is_im:
+        skill_reminder = skill_watcher.consume()
+        if skill_reminder is None and _compaction_anchor() is not None:
+            skill_reminder = skill_scanner.to_system_reminder()
+        if skill_reminder:
+            reminder_block = "\n".join([
+                "<system-reminder>",
+                skill_reminder,
+                "</system-reminder>",
+            ])
+            if has_synthetic_text(msgs, reminder_block):
+                logger.info("[inject] skip duplicated skill reminder")
+            else:
+                anchor = _current_user_anchor()
+                if anchor is not None:
+                    reminder_part = TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=anchor.info.id,
+                        text=reminder_block,
+                        synthetic=True,
+                        metadata={"source": "skills"},
+                    )
+                    await Session.update_part(reminder_part)
+                    _insert_persistent_part(anchor, reminder_part)
+                    logger.info("[inject] skill reminder persisted to part={}", reminder_part.id)
 
     # --- (4) step > 1 的 user message 包装
     if step > 1 and last_finished:
@@ -1218,6 +1677,7 @@ async def inject_system_reminders(
                 if (
                         not isinstance(part, TextPart)
                         or part.ignored
+                        or part.display_only
                         or part.synthetic
                         or not part.text.strip()
                 ):
@@ -1235,22 +1695,17 @@ async def inject_system_reminders(
     selected_skills: Optional[List[str]] = None
 
     if mode.is_im:
-        # Extract last user text for semantic memory retrieval
         last_user_mwp = _last_user()
         user_text = ""
         if last_user_mwp:
             for part in last_user_mwp.parts:
-                if isinstance(part, TextPart) and not part.synthetic and part.text.strip():
+                if isinstance(part, TextPart) and not part.synthetic and not part.display_only and part.text.strip():
                     user_text = part.text.strip()
                     break
 
-        # Deduplicate: skip if already injected this step
         anchor = _current_user_anchor()
-        already_injected = anchor and any(
-            isinstance(p, TextPart) and p.metadata and p.metadata.get("source") in ("context_reminder",
-                                                                                    "semantic_memory")
-            for p in anchor.parts
-        )
+        persistent_anchor = _persistent_anchor()
+        turn_anchor = _last_user()
         if anchor:
             from we0_agent.core.session.context_builder import ContextBuilder
             ctx_builder = ContextBuilder(
@@ -1264,44 +1719,161 @@ async def inject_system_reminders(
         else:
             ctx_builder = None
 
-        if ctx_builder and already_injected:
-            selected_skills = await ctx_builder.analyze_skills(user_text)
+        if persistent_anchor and ctx_builder:
+            durable_prefix = await ctx_builder.build_user_context_prefix()
+            if durable_prefix and not IMTurnPromptInjection.has_source(
+                    persistent_anchor.parts,
+                    "durable_memory_prefix",
+            ):
+                IMContextOrdering.insert_synthetic_part(
+                    persistent_anchor.parts,
+                    TextPart(
+                        id=ascending_id("part"),
+                        session_id=session_id,
+                        message_id=persistent_anchor.info.id,
+                        text=durable_prefix,
+                        synthetic=True,
+                        metadata={"source": "durable_memory_prefix"},
+                    ),
+                    preserve_compaction_marker=True,
+                )
+            parent_thread_payload = await ctx_builder.build_parent_thread_payload()
+            if parent_thread_payload and not IMTurnPromptInjection.has_source(
+                    persistent_anchor.parts,
+                    "parent_thread",
+            ):
+                parent_part = TextPart(
+                    id=ascending_id("part"),
+                    session_id=session_id,
+                    message_id=persistent_anchor.info.id,
+                    text=parent_thread_payload,
+                    synthetic=True,
+                    metadata=IMContextMetadataFactory.parent_thread(),
+                )
+                await Session.update_part(parent_part)
+                _insert_persistent_part(persistent_anchor, parent_part)
 
-        if anchor and not already_injected and ctx_builder:
-            # Alma-style parallel analysis for semantic memory, volatile context, and skill selection.
-            se_payload, reminder_text, selected_skills = await asyncio.gather(
-                ctx_builder.build_semantic_memory(user_text),
-                ctx_builder.build_context_reminder(user_text=user_text),
-                ctx_builder.analyze_skills(user_text),
+        if turn_anchor and ctx_builder:
+            turn_state = im_turn_state_registry.begin_turn(
+                session_id=session_id,
+                user_message_id=turn_anchor.info.id,
+                user_text=user_text,
             )
 
-            # (6a) Semantic memory — prepend to user message (Alma L33512-33519)
-            if se_payload:
-                anchor.parts.insert(0, TextPart(
-                    id=ascending_id("part"),
-                    session_id=session_id,
-                    message_id=anchor.info.id,
-                    text=se_payload.text,
-                    synthetic=True,
-                    metadata={
-                        "source": "semantic_memory",
-                        "memories": [
-                            {"id": memory.id, "content": memory.content}
-                            for memory in se_payload.memories
-                        ],
-                    },
-                ))
-                logger.info("[inject] semantic memory (se) prepended")
-            if reminder_text:
-                anchor.parts.append(TextPart(
-                    id=ascending_id("part"),
-                    session_id=session_id,
-                    message_id=anchor.info.id,
-                    text=f"[Context: {reminder_text}]",
-                    synthetic=True,
-                    metadata={"source": "context_reminder"},
-                ))
-                logger.info("[inject] context reminder (Ye) injected")
+            if not turn_state.prompt_payload_computed or not turn_state.skills_computed:
+                result_items = await asyncio.gather(
+                    ctx_builder.build_onboarding_instruction()
+                    if not turn_state.prompt_payload_computed
+                    else asyncio.sleep(0, result=turn_state.volatile_payload.onboarding_instruction),
+                    ctx_builder.build_semantic_memory(user_text)
+                    if not turn_state.prompt_payload_computed
+                    else asyncio.sleep(0, result=turn_state.semantic_memory),
+                    ctx_builder.build_context_reminder_blocks(user_text=user_text)
+                    if not turn_state.prompt_payload_computed
+                    else asyncio.sleep(0, result=list(turn_state.volatile_payload.context_reminder_blocks)),
+                    ctx_builder.build_ephemeral_blocks()
+                    if not turn_state.prompt_payload_computed
+                    else asyncio.sleep(0, result=list(turn_state.volatile_payload.ephemeral_blocks)),
+                    ctx_builder.analyze_skills(user_text)
+                    if not turn_state.skills_computed
+                    else asyncio.sleep(0, result=turn_state.selected_skills),
+                )
+                onboarding_text = result_items[0]
+                semantic_memory_payload = result_items[1]
+                reminder_blocks = result_items[2]
+                ephemeral_blocks = result_items[3]
+                selected_skills = result_items[4]
+
+                if not turn_state.prompt_payload_computed:
+                    turn_state.semantic_memory = semantic_memory_payload
+                    turn_state.volatile_payload = IMTurnPromptInjection.build_volatile_payload(
+                        onboarding_text,
+                        reminder_blocks,
+                        ephemeral_blocks,
+                    )
+                    turn_state.prompt_payload_computed = True
+
+                if not turn_state.skills_computed:
+                    turn_state.selected_skills = selected_skills
+                    turn_state.selected_skills_payload = await ctx_builder.build_selected_skills_payload(selected_skills)
+                    turn_state.skills_computed = True
+            else:
+                selected_skills = turn_state.selected_skills
+
+            IMTurnPromptInjection.attach_payload(
+                anchor=turn_anchor,
+                session_id=session_id,
+                turn_state=turn_state,
+            )
+            if turn_state.semantic_memory is not None:
+                logger.info("[inject] semantic memory (se) prepended from turn cache")
+            if turn_state.volatile_payload.has_any:
+                logger.info("[inject] context reminder (Ye) injected from turn cache")
+            selected_skills = turn_state.selected_skills
+
+    # --- (7) Team attachment — CC-style isMeta user message injection ---
+    # CC injects team context and mailbox as isMeta user messages (attachments),
+    # NOT in system prompt. 1:1 with CC's Go1() (teammate_mailbox) and Ro1() (team_context).
+    if not mode.is_im:
+        from we0_agent.core.team.teammate_manager import teammate_manager
+        from we0_agent.core.team.mailbox import TeamMailbox
+
+        team_info = teammate_manager.get_by_session(session_id)
+        if team_info is not None:
+            anchor = _current_user_anchor()
+            if anchor is not None:
+                # (7a) team_context — teammate-only, and only on the first turn.
+                # 1:1 with CC's Ro1(): `if (!teamName || !agentId) return []`
+                # and `if (H.some(A => A.type === "assistant")) return []`.
+                has_assistant = any(isinstance(m.info, AssistantMessage) for m in msgs)
+                already_has_team_context = any(
+                    isinstance(p, TextPart) and p.metadata and p.metadata.get("source") == "team_context"
+                    for p in anchor.parts
+                )
+                if not team_info.is_lead and not has_assistant and not already_has_team_context:
+                    team_prompt = TeamMailbox.system_prompt(session_id)
+                    if team_prompt:
+                        team_context_part = TextPart(
+                            id=ascending_id("part"),
+                            session_id=session_id,
+                            message_id=anchor.info.id,
+                            text=team_prompt,
+                            synthetic=True,
+                            metadata={"source": "team_context"},
+                        )
+                        await Session.update_part(team_context_part)
+                        anchor.parts.append(team_context_part)
+                        logger.info("[inject] team_context persisted (first turn)")
+
+                # (7b) teammate_mailbox — every turn, unread messages.
+                # 1:1 with CC's Go1() + YH8(): d_({content: formatTeammateMessages(...), isMeta: true})
+                should_read_mailbox = team_info.is_lead
+                if not should_read_mailbox:
+                    last_user_msg = next(
+                        (m.info for m in reversed(msgs) if isinstance(m.info, UserMessage)), None
+                    )
+                    should_read_mailbox = (
+                        last_user_msg is not None
+                        and last_user_msg.variant != "team_message"
+                    )
+
+                if should_read_mailbox:
+                    already_has_mailbox = any(
+                        isinstance(p, TextPart) and p.metadata and p.metadata.get("source") == "teammate_mailbox"
+                        for p in anchor.parts
+                    )
+                    if not already_has_mailbox:
+                        mailbox_text = await TeamMailbox.unread_attachment(session_id)
+                        if mailbox_text:
+                            anchor.parts.append(TextPart(
+                                id=ascending_id("part"),
+                                session_id=session_id,
+                                message_id=anchor.info.id,
+                                text=mailbox_text,
+                                synthetic=True,
+                                metadata={"source": "teammate_mailbox"},
+                            ))
+                            logger.info("[inject] teammate_mailbox appended")
 
     return msgs, selected_skills
 
@@ -1338,16 +1910,21 @@ async def insert_reminders(
 
     # Path A: plan → build switch
     if agent_name != "plan" and last_assistant_agent == "plan":
+        build_switch_text = _BUILD_SWITCH or ""
         if os.path.exists(plan):
-            part = TextPart(
-                id=ascending_id("part"),
-                session_id=session_id,
-                message_id=last_user_mwp.info.id,
-                text=_BUILD_SWITCH + "\n\n" + f"A plan file exists at {plan}. You should execute on the plan defined within it",
-                synthetic=True,
+            build_switch_text = (
+                f"{build_switch_text}\n\nA plan file exists at {plan}. "
+                "You should execute on the plan defined within it"
             )
-            await Session.update_part(part)
-            last_user_mwp.parts.append(part)
+        part = TextPart(
+            id=ascending_id("part"),
+            session_id=session_id,
+            message_id=last_user_mwp.info.id,
+            text=build_switch_text,
+            synthetic=True,
+        )
+        await Session.update_part(part)
+        last_user_mwp.parts.append(part)
         return messages
 
     # Path B: enter plan mode
@@ -1459,6 +2036,12 @@ async def ensure_title(
     session_id = session.id
     if not session_id:
         return
+    decision = await RuntimeGate.main_agent_only_decision(
+        session_id,
+        action="Conversation title generation",
+    )
+    if decision is not None:
+        return
 
     # Skip subtasks
     if session.parent_id:
@@ -1537,10 +2120,11 @@ async def ensure_title(
 
     text = ""
     try:
-        async for chunk in llm_stream(stream_input):
-            delta = chunk.choices[0].delta
-            if delta.content:
-                text += delta.content
+        with RuntimeLaneRegistry.enter(label=RuntimeLabel.TITLE):
+            async for chunk in llm_stream(stream_input):
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    text += delta.content
     except Exception as e:
         logger.error(f"failed to generate title error={e}")
         return

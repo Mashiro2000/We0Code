@@ -1,6 +1,6 @@
 """Question management and user interaction."""
 import asyncio
-from typing import Callable, Dict, List, Optional, TypedDict
+from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from loguru import logger
 
@@ -80,6 +80,7 @@ class Question:
             session_id: str,
             questions: List[QuestionInfo],
             tool: Optional[QuestionToolRef] = None,
+            metadata: Optional[Dict[str, Any]] = None,
     ) -> List[Answer]:
         """Publish questions and wait for user answers."""
 
@@ -94,7 +95,10 @@ class Question:
             id=qid,
             session_id=resolved_scope.scope_session_id or session_id,
             questions=questions,
-            metadata=Question._payload_metadata(session_id),
+            metadata={
+                **Question._payload_metadata(session_id),
+                **dict(metadata or {}),
+            },
             tool=tool,
         )
         state = get_question_state()

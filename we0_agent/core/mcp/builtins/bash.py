@@ -4,6 +4,7 @@ import re
 import shlex
 import sys
 from contextlib import suppress
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from textwrap import dedent
@@ -23,10 +24,12 @@ from we0_agent.common.constants.constants import Constants
 from we0_agent.core.background.notification import notification_manager, TaskNotification
 from we0_agent.core.background.shell_manager import BackgroundShell
 from we0_agent.core.background.shell_manager import get_shell_manager, ShellManager
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.builtins.utils.shell_result import build_shell_result
 from we0_agent.core.mcp.builtins.utils.user_profile_guard import (
     bash_attempts_user_profile_write,
     ensure_user_profile_write_allowed,
+    resolve_user_profile_write_target_path,
 )
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.arity import prefix as command_prefix
@@ -34,8 +37,9 @@ from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import ShellEnvHookInput, ShellEnvHookOutput
 from we0_agent.core.project.instance import Instance
-from we0_agent.core.storage.file_memory_storage import FileMemoryStorage
-from we0_agent.core.storage.reflection_storage import ReflectionStorage
+from we0_agent.core.we0.im.shell_env import We0IMShellEnvService
+from we0_agent.core.we0.storage.file_memory_storage import FileMemoryStorage
+from we0_agent.core.we0.storage.reflection_storage import ReflectionStorage
 from we0_agent.core.storage.tool_output_storage import ToolOutputStorageState
 from we0_agent.core.utils.filesystem import Filesystem
 from we0_agent.ui.tool_labels import first_command_line
@@ -165,12 +169,49 @@ Important:
 # 常量定义
 MAX_METADATA_LENGTH = 30_000
 DEFAULT_TIMEOUT = 2 * 60 * 1000  # 2分钟
+_REFLECTION_NOTE_RE = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})\.md$")
+_REFLECTION_MEMORY_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+memory\s+add(\s|$)")
+_REFLECTION_CLOSE_MEMORY_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+reflection\s+close-memory(\s|$)")
+_REFLECTION_EMOTION_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+emotion\s+set-base(\s|$)")
+_REFLECTION_SOUL_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+soul\s+append-trait(\s|$)")
+_REFLECTION_CLOSE_SOUL_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+reflection\s+close-soul(\s|$)")
+_REFLECTION_CLOSE_SKILL_CMD_RE = re.compile(r"(^|[\s;&|])we0\s+reflection\s+close-skill(\s|$)")
+_SKILL_MD_RE = re.compile(r"SKILL\.md$", re.IGNORECASE)
 
 
-def _today_reflection_note_path(ctx: ToolContext) -> Path | None:
+def _reflection_note_mtimes(ctx: ToolContext) -> dict[Path, int]:
     if not ctx.tool_mode.is_im:
-        return None
-    return FileMemoryStorage.note_path(ReflectionStorage.today())
+        return {}
+    return _collect_note_mtimes(
+        FileMemoryStorage.notes_dir(),
+        FileMemoryStorage.legacy_notes_dir(),
+    )
+
+
+def _reflection_artifact_paths(ctx: ToolContext) -> dict[str, Path]:
+    if not ctx.tool_mode.is_im:
+        return {}
+    return {
+        "memory_updated": FileMemoryStorage.long_term_path(),
+        "emotion_updated": Path(Constants.PathConstants.We0EmotionsPath) / "base.md",
+        "soul_updated": Path(Constants.PathConstants.We0SoulPath),
+    }
+
+
+def _reflection_artifact_mtimes(ctx: ToolContext) -> dict[str, int | None]:
+    return {
+        name: _path_mtime_ns(path)
+        for name, path in _reflection_artifact_paths(ctx).items()
+    }
+
+
+def _reflection_skill_mtimes(ctx: ToolContext) -> dict[Path, int]:
+    if not ctx.tool_mode.is_im:
+        return {}
+    skills_root = Path(Constants.PathConstants.We0SkillsPath)
+    if not skills_root.is_dir():
+        return {}
+    return _collect_matching_file_mtimes(skills_root, pattern="SKILL.md")
 
 
 def _path_mtime_ns(path: Path | None) -> int | None:
@@ -182,22 +223,103 @@ def _path_mtime_ns(path: Path | None) -> int | None:
         return None
 
 
-async def _mark_reflection_if_today_note_changed(
+def _collect_note_mtimes(*directories: Path) -> dict[Path, int]:
+    mtimes: dict[Path, int] = {}
+    for directory in directories:
+        if not directory.is_dir():
+            continue
+        for path in directory.glob("*.md"):
+            mtime_ns = _path_mtime_ns(path)
+            if mtime_ns is not None:
+                mtimes[path] = mtime_ns
+    return mtimes
+
+
+def _collect_matching_file_mtimes(directory: Path, *, pattern: str) -> dict[Path, int]:
+    mtimes: dict[Path, int] = {}
+    if not directory.is_dir():
+        return mtimes
+    for path in directory.rglob(pattern):
+        if not path.is_file():
+            continue
+        mtime_ns = _path_mtime_ns(path)
+        if mtime_ns is not None:
+            mtimes[path] = mtime_ns
+    return mtimes
+
+
+async def _mark_reflection_notes_if_changed(
         ctx: ToolContext,
         *,
-        note_path: Path | None,
-        before_mtime_ns: int | None,
+        command: str,
+        before_mtimes: dict[Path, int],
+        before_artifact_mtimes: dict[str, int | None],
+        before_skill_mtimes: dict[Path, int],
         exit_code: int | None,
         timed_out: bool,
 ) -> None:
-    if note_path is None or timed_out or exit_code != 0:
+    if timed_out or exit_code != 0:
+        return
+    if not ctx.tool_mode.is_im:
         return
 
-    after_mtime_ns = _path_mtime_ns(note_path)
-    if after_mtime_ns is None or after_mtime_ns == before_mtime_ns:
+    after_mtimes = _collect_note_mtimes(
+        FileMemoryStorage.notes_dir(),
+        FileMemoryStorage.legacy_notes_dir(),
+    )
+    changed_paths = [
+        path
+        for path in set(before_mtimes) | set(after_mtimes)
+        if before_mtimes.get(path) != after_mtimes.get(path)
+    ]
+    changed_dates: list[str] = []
+    for path in changed_paths:
+        match = _REFLECTION_NOTE_RE.match(path.name)
+        if match is None:
+            continue
+        target_date = match.group("date")
+        changed_dates.append(target_date)
+        await ReflectionStorage.mark_done(date.fromisoformat(target_date))
+
+    after_artifact_mtimes = _reflection_artifact_mtimes(ctx)
+    artifact_updates = {
+        name: before_artifact_mtimes.get(name) != after_artifact_mtimes.get(name)
+        and after_artifact_mtimes.get(name) is not None
+        for name in before_artifact_mtimes
+    }
+    after_skill_mtimes = _reflection_skill_mtimes(ctx)
+    artifact_updates["skill_updated"] = any(
+        before_skill_mtimes.get(path) != after_skill_mtimes.get(path)
+        for path in set(before_skill_mtimes) | set(after_skill_mtimes)
+        if _SKILL_MD_RE.search(path.name) is not None
+    )
+    artifact_updates["memory_updated"] = artifact_updates.get("memory_updated", False) or bool(
+        _REFLECTION_MEMORY_CMD_RE.search(command)
+    )
+    artifact_updates["memory_reviewed"] = bool(
+        _REFLECTION_CLOSE_MEMORY_CMD_RE.search(command)
+    )
+    artifact_updates["emotion_updated"] = artifact_updates.get("emotion_updated", False) or bool(
+        _REFLECTION_EMOTION_CMD_RE.search(command)
+    )
+    artifact_updates["soul_updated"] = artifact_updates.get("soul_updated", False)
+    artifact_updates["soul_reviewed"] = bool(
+        _REFLECTION_CLOSE_SOUL_CMD_RE.search(command)
+    )
+    artifact_updates["skill_reviewed"] = bool(
+        _REFLECTION_CLOSE_SKILL_CMD_RE.search(command)
+    )
+    if not any(artifact_updates.values()):
         return
 
-    await ReflectionStorage.mark_done()
+    target_dates = list(dict.fromkeys(changed_dates))
+    if not target_dates:
+        active_target_date = ReflectionStorage.current_target_date_for_day_sync(ReflectionStorage.today())
+        if active_target_date is not None:
+            target_dates = [active_target_date]
+
+    for target_date in target_dates:
+        ReflectionStorage.mark_artifacts_sync(target_date, **artifact_updates)
 
 
 def _resolve_tool_default[T](value: T | FieldInfo, fallback: T) -> T:
@@ -236,6 +358,37 @@ def _external_path_permission_pattern(path: str | Path) -> str:
     if path_obj.exists() and path_obj.is_dir():
         return PermissionPatternResolver.directory_tree(path_obj)
     return PermissionPatternResolver.file_path(path_obj)
+
+
+_BASH_SILENT_COMMANDS = frozenset({
+    "mv",
+    "cp",
+    "rm",
+    "mkdir",
+    "rmdir",
+    "chmod",
+    "chown",
+    "chgrp",
+    "touch",
+    "ln",
+    "cd",
+    "export",
+    "unset",
+    "wait",
+})
+
+
+def _is_silent_bash_command(command: str) -> bool:
+    try:
+        parts = shlex.split(command, posix=True)
+    except Exception:
+        return False
+    if not parts:
+        return False
+    base_command = (parts[0] or "").strip()
+    if not base_command:
+        return False
+    return base_command in _BASH_SILENT_COMMANDS
 
 
 def get_descendants_of_type(node: Node, node_type: str) -> List[Node]:
@@ -285,18 +438,22 @@ async def bash(
 ):
     timeout = _resolve_tool_default(timeout, 120)
     cwd = _resolve_tool_default(cwd, None)
-    reflection_note_path = _today_reflection_note_path(ctx)
-    reflection_note_mtime_ns = _path_mtime_ns(reflection_note_path)
+    reflection_note_mtimes = _reflection_note_mtimes(ctx)
+    reflection_artifact_mtimes = _reflection_artifact_mtimes(ctx)
+    reflection_skill_mtimes = _reflection_skill_mtimes(ctx)
     parser = get_parser()
     tree = parser.parse(bytes(command, "utf8"))
     if not tree:
         raise ToolError("Failed to parse command")
 
     external_patterns: set[str] = set()
+    external_paths: list[str] = []
     if cwd is not None and not contains_path(cwd):
         external_patterns.add(_external_path_permission_pattern(cwd))
+        external_paths.append(_resolve_cwd(cwd))
     requires_bash_permission = False
     command_patterns: list[str] = []
+    user_profile_write_permission_checked = False
 
     def _append_command_pattern(pattern: str) -> None:
         normalized = pattern.strip()
@@ -352,6 +509,8 @@ async def bash(
 
                     if not contains_path(normalized):
                         external_patterns.add(_external_path_permission_pattern(normalized))
+                        if normalized not in external_paths:
+                            external_paths.append(normalized)
 
         if parsed_command and parsed_command[0] != "cd":
             requires_bash_permission = True
@@ -361,13 +520,35 @@ async def bash(
             else:
                 _append_command_pattern(parsed_command[0])
 
-        if bash_attempts_user_profile_write(command, parsed_command, cwd=cwd):
-            await ensure_user_profile_write_allowed(
-                ctx,
-                Constants.PathConstants.AlmaUserPath,
+        if (
+                not user_profile_write_permission_checked
+                and bash_attempts_user_profile_write(command, parsed_command, cwd=cwd)
+        ):
+            user_profile_write_permission_checked = True
+            profile_path = resolve_user_profile_write_target_path(parsed_command)
+            await ensure_user_profile_write_allowed(ctx, profile_path)
+            permission_pattern = PermissionPatternResolver.file_path(profile_path)
+            await ctx.tool_ask(
+                permission=Constants.PermissionNames.WRITE,
+                patterns=[permission_pattern],
+                always=[permission_pattern],
+                metadata={
+                    "filepath": profile_path.as_posix(),
+                    "command": command,
+                    "cwd": _resolve_cwd(cwd),
+                    "description": description,
+                    "run_in_background": run_in_background,
+                },
+                message="This bash command would modify USER.md.",
             )
 
-    if external_patterns:
+    bypass_memory_permissions = MemoryToolFilter.should_bypass_bash_permission(
+        ctx.tool_session_id,
+        command=command,
+        external_paths=external_paths,
+    )
+
+    if external_patterns and not bypass_memory_permissions:
         await ctx.tool_ask(
             permission=Constants.PermissionNames.EXTERNAL_DIRECTORY,
             patterns=list(external_patterns),
@@ -378,7 +559,7 @@ async def bash(
     # For out-of-project access, require both:
     # - external_directory permission (path-scoped)
     # - bash permission (command-expression scoped)
-    if requires_bash_permission and external_patterns:
+    if requires_bash_permission and external_patterns and not bypass_memory_permissions:
         bash_patterns = command_patterns if command_patterns else ["*"]
         bash_always = command_patterns if command_patterns else ["*"]
         await ctx.tool_ask(
@@ -421,9 +602,23 @@ async def bash(
         ),
         ShellEnvHookOutput(env={}),
     )
+    im_shell_env = (
+        await We0IMShellEnvService.build(ctx.tool_session_id)
+        if ctx.tool_mode.is_im
+        else {}
+    )
     merged_env = {
         **os.environ.copy(),
         **shell_env.env,
+        **im_shell_env,
+        **(
+            {
+                "WE0_IM_SESSION_ID": ctx.tool_session_id,
+                "WE0_IM_ASSISTANT_MESSAGE_ID": ctx.tool_message_id,
+            }
+            if ctx.tool_mode.is_im
+            else {}
+        ),
     }
 
     # 后台运行模式
@@ -553,15 +748,18 @@ async def bash(
         output,
         transport="local-shell",
         output_file=live_output_file,
+        no_output_expected=_is_silent_bash_command(command),
         timed_out=timed_out,
         timeout_seconds=timeout,
         exit_code=exit_code,
     )
 
-    await _mark_reflection_if_today_note_changed(
+    await _mark_reflection_notes_if_changed(
         ctx,
-        note_path=reflection_note_path,
-        before_mtime_ns=reflection_note_mtime_ns,
+        command=command,
+        before_mtimes=reflection_note_mtimes,
+        before_artifact_mtimes=reflection_artifact_mtimes,
+        before_skill_mtimes=reflection_skill_mtimes,
         exit_code=exit_code,
         timed_out=timed_out,
     )

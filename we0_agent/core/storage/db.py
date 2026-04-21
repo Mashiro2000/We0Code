@@ -5,6 +5,7 @@ Per-Instance database path, lazy initialization, WAL mode.
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Callable, Dict
 
@@ -33,6 +34,8 @@ def _db_path() -> str:
 
 _engines: Dict[str, AsyncEngine] = {}
 _session_factories: Dict[str, async_sessionmaker] = {}
+_init_locks: Dict[str, asyncio.Lock] = {}
+_initialized_paths: set[str] = set()
 _close_registration: list[Callable[[], None] | None] = [None]
 
 
@@ -131,17 +134,22 @@ def _get_session_factory(path: str) -> async_sessionmaker:
 async def init() -> None:
     _register_instance_close_hook()
     path = _db_path()
-    engine = _get_engine(path)
-    async with engine.begin() as conn:
-        await conn.exec_driver_sql("PRAGMA journal_mode = WAL")
-        await conn.exec_driver_sql("PRAGMA synchronous = NORMAL")
-        await conn.exec_driver_sql("PRAGMA busy_timeout = 5000")
-        await conn.exec_driver_sql("PRAGMA cache_size = -64000")
-        await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
-        await conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
-        await conn.run_sync(SQLModel.metadata.create_all)
-        await StorageSchemaMaintainer.ensure(conn)
-    logger.info("database initialized")
+    lock = _init_locks.setdefault(path, asyncio.Lock())
+    async with lock:
+        if path in _initialized_paths:
+            return
+        engine = _get_engine(path)
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("PRAGMA journal_mode = WAL")
+            await conn.exec_driver_sql("PRAGMA synchronous = NORMAL")
+            await conn.exec_driver_sql("PRAGMA busy_timeout = 5000")
+            await conn.exec_driver_sql("PRAGMA cache_size = -64000")
+            await conn.exec_driver_sql("PRAGMA foreign_keys = ON")
+            await conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
+            await conn.run_sync(SQLModel.metadata.create_all)
+            await StorageSchemaMaintainer.ensure(conn)
+        _initialized_paths.add(path)
+        logger.info("database initialized")
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
@@ -168,6 +176,8 @@ async def close() -> None:
     path = _db_path()
     engine = _engines.pop(path, None)
     _session_factories.pop(path, None)
+    _initialized_paths.discard(path)
+    _init_locks.pop(path, None)
     if engine:
         await engine.dispose()
         logger.info(f"database closed path={path!r}")

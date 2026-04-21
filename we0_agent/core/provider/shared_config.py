@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import logging
 from os import PathLike
 from pathlib import Path
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Literal, cast
 
 from litellm import LITELLM_CHAT_PROVIDERS
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from we0_agent.common.constants.constants import Constants
@@ -25,8 +25,6 @@ from we0_agent.common.domain.entities.model_card import (
 )
 from we0_agent.core.config.layered_config import LayeredConfigHelper
 from we0_agent.core.provider.provider_model_discovery import ProviderModelDiscoveryService
-
-logger = logging.getLogger(__name__)
 
 
 class ModelOverride(BaseModel):
@@ -74,6 +72,7 @@ class ProviderConfigEntry(BaseModel):
     api_key: SecretStr | None = None
     api_base: str | None = None
     api_format: str | None = None
+    auth_style: Literal["x_api_key", "bearer"] | None = None
     priority: int = 100
     models: list[ProviderModelEntry] = Field(default_factory=list)
 
@@ -104,6 +103,7 @@ class ProviderConfigNormalizer:
         ProviderConfigNormalizer._rename_key(provider, "apiKey", "api_key")
         ProviderConfigNormalizer._rename_key(provider, "apiBase", "api_base")
         ProviderConfigNormalizer._rename_key(provider, "apiFormat", "api_format")
+        ProviderConfigNormalizer._rename_key(provider, "authStyle", "auth_style")
         provider["models"] = ProviderConfigNormalizer.normalize_model_entries(
             provider.get("models"),
             provider.get("modelOptions"),
@@ -317,8 +317,12 @@ class ProviderRuntimeStore:
 
         try:
             registry = ProviderConfigStore.load(project_root)
-        except Exception:
-            logger.warning("failed to load provider config", exc_info=True)
+        except Exception as exc:
+            logger.warning(
+                "failed to load provider config: {}: {}",
+                type(exc).__name__,
+                exc,
+            )
             ProviderRuntimeStore._CACHE[key] = None
             return None
         if not registry.providers:
@@ -365,6 +369,7 @@ class ProviderRuntimeStore:
                 family=family,
                 base_url=api_base,
                 api_key=api_key or None,
+                auth_style=entry.auth_style,
                 enabled=True,
                 priority=entry.priority,
                 models=models,

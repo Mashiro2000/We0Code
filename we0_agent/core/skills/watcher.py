@@ -25,12 +25,7 @@ _SKILL_FILENAMES = {"SKILL.md", "skill.md"}
 
 
 def _skill_watch_dirs() -> list[Path]:
-    try:
-        cwd = Instance.worktree()
-    except LookupError:
-        cwd = None
-
-    dirs = list(Constants.PathConstants.layered_extension_paths("skills", cwd=cwd))
+    dirs = skill_scanner.skill_dirs()
     if dirs:
         dirs[0].mkdir(parents=True, exist_ok=True)
     return [path for path in dirs if path.exists()]

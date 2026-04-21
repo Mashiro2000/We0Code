@@ -107,12 +107,11 @@ class LayeredConfigHelper:
         payload = LayeredConfigHelper.load_json_object(path)
         if not payload:
             return None
-        return deepcopy(payload.get(section_name))
+        return deepcopy(LayeredConfigHelper.read_named_section_from_payload(payload, section_name))
 
     @staticmethod
     def load_named_mapping(path: Path, section_name: str) -> dict[str, object]:
-        payload = LayeredConfigHelper.load_json_object(path)
-        raw = payload.get(section_name)
+        raw = LayeredConfigHelper.load_named_section(path, section_name)
         if raw is None:
             return {}
         if not isinstance(raw, Mapping):
@@ -126,11 +125,126 @@ class LayeredConfigHelper:
             section_payload: object | None,
     ) -> Path:
         payload = LayeredConfigHelper.load_json_object(path)
-        if section_payload is None:
-            payload.pop(section_name, None)
-        else:
-            payload[section_name] = deepcopy(section_payload)
+        LayeredConfigHelper.write_named_section_to_payload(payload, section_name, section_payload)
         return LayeredConfigHelper.save_json_value(path, payload)
+
+    @staticmethod
+    def read_named_section_from_payload(
+            payload: Mapping[str, object],
+            section_name: str,
+    ) -> object | None:
+        return LayeredConfigHelper._load_nested_value(payload, section_name)
+
+    @staticmethod
+    def read_named_mapping_from_payload(
+            payload: Mapping[str, object],
+            section_name: str,
+    ) -> dict[str, object]:
+        raw = LayeredConfigHelper.read_named_section_from_payload(payload, section_name)
+        if raw is None:
+            return {}
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"`{section_name}` must be a JSON object")
+        return LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[object, object], raw))
+
+    @staticmethod
+    def write_named_section_to_payload(
+            payload: dict[str, object],
+            section_name: str,
+            section_payload: object | None,
+    ) -> None:
+        LayeredConfigHelper._set_nested_value(payload, section_name, section_payload)
+
+    @staticmethod
+    def ensure_named_mapping_in_payload(
+            payload: dict[str, object],
+            section_name: str,
+            *,
+            create: bool,
+    ) -> dict[str, object]:
+        parts = LayeredConfigHelper._section_parts(section_name)
+        if not parts:
+            return {}
+
+        current: dict[str, object] = payload
+        for part in parts[:-1]:
+            raw_child = current.get(part)
+            if raw_child is None:
+                if not create:
+                    return {}
+                child: dict[str, object] = {}
+                current[part] = child
+                current = child
+                continue
+            if not isinstance(raw_child, Mapping):
+                raise ValueError(f"`{section_name}` must be a JSON object")
+            if not isinstance(raw_child, dict):
+                normalized_child = LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], raw_child))
+                current[part] = normalized_child
+                current = normalized_child
+                continue
+            current = cast(dict[str, object], raw_child)
+
+        leaf = parts[-1]
+        raw_leaf = current.get(leaf)
+        if raw_leaf is None:
+            if not create:
+                return {}
+            leaf_mapping: dict[str, object] = {}
+            current[leaf] = leaf_mapping
+            return leaf_mapping
+        if not isinstance(raw_leaf, Mapping):
+            raise ValueError(f"`{section_name}` must be a JSON object")
+        if not isinstance(raw_leaf, dict):
+            normalized_leaf = LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], raw_leaf))
+            current[leaf] = normalized_leaf
+            return normalized_leaf
+        return cast(dict[str, object], raw_leaf)
+
+    @staticmethod
+    def _section_parts(section_name: str) -> tuple[str, ...]:
+        return tuple(part.strip() for part in section_name.split(".") if part.strip())
+
+    @staticmethod
+    def _load_nested_value(payload: Mapping[str, object], section_name: str) -> object | None:
+        current: object = payload
+        for part in LayeredConfigHelper._section_parts(section_name):
+            if not isinstance(current, Mapping):
+                return None
+            current = cast(Mapping[str, object], current).get(part)
+            if current is None:
+                return None
+        return current
+
+    @staticmethod
+    def _set_nested_value(
+            payload: dict[str, object],
+            section_name: str,
+            section_payload: object | None,
+    ) -> None:
+        parts = LayeredConfigHelper._section_parts(section_name)
+        if not parts:
+            return
+
+        current = payload
+        for part in parts[:-1]:
+            raw_child = current.get(part)
+            if not isinstance(raw_child, Mapping):
+                if section_payload is None:
+                    return
+                child: dict[str, object] = {}
+                current[part] = child
+                current = child
+                continue
+            normalized_child = LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], raw_child))
+            current[part] = normalized_child
+            current = normalized_child
+
+        leaf = parts[-1]
+        if section_payload is None:
+            current.pop(leaf, None)
+            return
+        current[leaf] = deepcopy(section_payload)
 
     @staticmethod
     def deep_merge_mapping(

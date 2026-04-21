@@ -14,16 +14,35 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
-from we0_agent.core.memory.service import MemoryEntry
+
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import CompletionInput, completion
 from we0_agent.core.session.prompt_registry import prompts
 from we0_agent.core.skills.skills_scanner import skill_scanner
-from we0_agent.core.storage.file_memory_storage import FileMemoryStorage
-from we0_agent.core.storage.user_profile_storage import UserProfileStorage
+from we0_agent.core.we0.im.companion_continuity import CompanionTaskSnapshot
+from we0_agent.core.we0.memory.service import MemoryEntry
+from we0_agent.core.we0.storage.file_memory_storage import FileMemoryStorage
+from we0_agent.core.we0.storage.user_profile_storage import UserProfileStorage
+from we0_agent.core.we0.storage.we0_task_storage import We0TaskStorage
 
-PK = Constants.PromptKeys
+
+class EphemeralContextBlock(BaseModel):
+    """One temporary IM user-side context block."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    text: str
+
+
+class ContextReminderBlock(BaseModel):
+    """One reminder fragment later merged into a single user-side context block."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    text: str
 
 
 class SemanticMemoryPayload(BaseModel):
@@ -85,8 +104,8 @@ class BaseContextBuilder(BaseModel, ABC):
 
     CONFIG_DIR: ClassVar[Path | None] = None
     _PROVIDER_RULES: ClassVar[list[tuple[str, str]]] = [
-        ("gpt-5", PK.CORE_CODEX),
-        ("trinity", PK.CORE_TRINITY),
+        ("gpt-5", Constants.PromptKeys.CORE_CODEX),
+        ("trinity", Constants.PromptKeys.CORE_TRINITY),
     ]
 
     @property
@@ -98,7 +117,33 @@ class BaseContextBuilder(BaseModel, ABC):
         raise NotImplementedError
 
     async def build_context_reminder(self, user_text: str = "") -> str:
-        return self._render_datetime_reminder()
+        blocks = await self.build_context_reminder_blocks(user_text=user_text)
+        return "\n".join(block.text for block in blocks if block.text.strip())
+
+    async def build_context_reminder_blocks(self, user_text: str = "") -> List[ContextReminderBlock]:
+        normalized = self._render_datetime_reminder().strip()
+        if not normalized:
+            return []
+        return [ContextReminderBlock(source="datetime_reminder", text=normalized)]
+
+    async def build_user_context_prefix(self) -> Optional[str]:
+        return None
+
+    async def build_onboarding_instruction(self) -> Optional[str]:
+        return None
+
+    async def build_parent_thread_payload(self) -> Optional[str]:
+        return None
+
+    async def build_ephemeral_context(self) -> Optional[str]:
+        return None
+
+    async def build_ephemeral_blocks(self) -> List[EphemeralContextBlock]:
+        text = await self.build_ephemeral_context()
+        normalized = (text or "").strip()
+        if not normalized:
+            return []
+        return [EphemeralContextBlock(source="ephemeral_context", text=normalized)]
 
     async def build_semantic_memory(self, user_text: str) -> Optional[SemanticMemoryPayload]:
         return None
@@ -112,6 +157,12 @@ class BaseContextBuilder(BaseModel, ABC):
 
     async def analyze_skills(self, user_text: str) -> Optional[List[str]]:
         return None
+
+    async def build_selected_skills_payload(
+            self,
+            selected_skills: Optional[List[str]],
+    ) -> Optional[str]:
+        return await self._render_selected_skills(selected_skills)
 
     def _render_datetime_reminder(self) -> str:
         now = datetime.now()
@@ -129,18 +180,18 @@ class BaseContextBuilder(BaseModel, ABC):
             if pattern in mid:
                 return prompts.get(key)
         if any(pattern in mid for pattern in ("gpt-", "o1", "o3")):
-            return prompts.get(PK.CORE_BEAST)
+            return prompts.get(Constants.PromptKeys.CORE_BEAST)
         if "gemini-" in mid:
-            return prompts.get(PK.CORE_GEMINI)
+            return prompts.get(Constants.PromptKeys.CORE_GEMINI)
         if "claude" in mid:
-            return prompts.get(PK.CORE_ANTHROPIC)
-        return prompts.get(PK.CORE_DEFAULT)
+            return prompts.get(Constants.PromptKeys.CORE_ANTHROPIC)
+        return prompts.get(Constants.PromptKeys.CORE_DEFAULT)
 
     def _render_env_info(self) -> str:
         project = Instance.project()
         is_git = project.vcs == "git" if hasattr(project, "vcs") else False
         return prompts.get_rendered(
-            PK.ENV_INFO,
+            Constants.PromptKeys.ENV_INFO,
             model_id=self.model_id,
             provider_id=self.provider_id,
             working_directory=Instance.directory(),
@@ -153,7 +204,7 @@ class BaseContextBuilder(BaseModel, ABC):
     def _render_core_behavior(self) -> str:
         now = datetime.now()
         return prompts.get_rendered(
-            PK.ALMA_CORE_BEHAVIOR,
+            Constants.PromptKeys.WE0_CORE_BEHAVIOR,
             system_info=self._system_info,
             local_date=now.strftime("%Y-%m-%d"),
             weekday=now.strftime("%A"),
@@ -164,29 +215,22 @@ class BaseContextBuilder(BaseModel, ABC):
         return await UserProfileStorage.read_frontmatter()
 
     async def _render_active_tasks(self) -> Optional[str]:
-        raw = await aread(self._config_dir() / "tasks.json")
-        if not raw:
-            return None
-        data = self._parse_json_object(raw)
-        if data is None:
-            return None
-
-        tasks_raw = data.get("tasks", [])
-        if not isinstance(tasks_raw, list):
-            return None
-        tasks = [task for task in cast(List[Dict[str, Any]], tasks_raw) if task.get("status") != "done"]
+        tasks = [
+            task
+            for task in await We0TaskStorage.list_tasks()
+            if task.status != "done"
+        ]
         if not tasks:
             return None
 
-        lines = [
-            f"{self._task_icon(task.get('status', ''))} "
-            f"{task.get('id', '')}: {task.get('title', '')}"
-            f"{self._task_progress_suffix(task)} ({task.get('status', '')})"
-            for task in tasks
-        ]
+        lines: list[str] = []
+        for task in tasks:
+            snapshot = CompanionTaskSnapshot.from_task(task)
+            lines.append(f"{self._task_icon(task.status)} {task.id}: {snapshot.render()[2:]}")
         return (
-                f"\n\nACTIVE TASKS — You have {len(tasks)} ongoing task(s). "
-                "Use `alma tasks` to manage them:\n"
+                f"\n\nACTIVE TASKS / PERSONAL COMMITMENTS — You have {len(tasks)} ongoing companion-style task(s). "
+                "Treat them like promises, reminders, or ongoing threads you may need to follow up on naturally. "
+                "Use `we0 tasks` to manage them:\n"
                 + "\n".join(lines)
         )
 
@@ -194,16 +238,25 @@ class BaseContextBuilder(BaseModel, ABC):
     def _config_dir(cls) -> Path:
         if cls.CONFIG_DIR is not None:
             return cls.CONFIG_DIR
-        return Path(Constants.PathConstants.AlmaConfigPath)
+        return Path(Constants.PathConstants.We0ConfigPath)
 
-    async def _render_file_memory(self) -> Optional[str]:
+    async def _render_file_memory(
+            self,
+            *,
+            include_long_term: bool = True,
+            include_recent_notes: bool = True,
+    ) -> Optional[str]:
         today = date.today()
-        sections = await FileMemoryStorage.context_sections(today=today)
+        sections = await FileMemoryStorage.context_sections_filtered(
+            today=today,
+            include_long_term=include_long_term,
+            include_recent_notes=include_recent_notes,
+        )
         if not sections:
             return None
 
         return prompts.get_rendered(
-            PK.ALMA_MEMORY_FILE,
+            Constants.PromptKeys.WE0_MEMORY_FILE,
             today_date=today.isoformat(),
             memory_sections="\n\n".join(sections),
         )

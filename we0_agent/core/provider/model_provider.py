@@ -2,18 +2,16 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import logging
 import tomllib
 from os import PathLike
 from pathlib import Path
 from typing import Dict, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel
 
 from we0_agent.common.domain.entities.model_card import ModelCard, ModelKind, ProviderCard
 from we0_agent.common.settings.settings import SettingsStore
-
-logger = logging.getLogger(__name__)
 _CHAT_COMPATIBLE_KINDS: frozenset[ModelKind] = frozenset({"chat", "responses", "completion"})
 
 
@@ -102,7 +100,13 @@ class ModelCardManager(BaseModel):
         key = tier.lower().strip()
         if key not in {"fast", "pro", "max"}:
             raise KeyError(f"unknown or unset model tier: {tier!r}, expected one of: fast/pro/max")
-        ref_obj = getattr(self._settings(project_root).chat.tiers, key)
+        tiers = self._settings(project_root).common.chat.tiers
+        if key == "fast":
+            ref_obj = tiers.fast
+        elif key == "pro":
+            ref_obj = tiers.pro
+        else:
+            ref_obj = tiers.max
         pid = ref_obj.provider if ref_obj else None
         mid = ref_obj.model if ref_obj else None
         ref = self._resolve_ref(pid, mid, project_root=project_root)
@@ -263,7 +267,7 @@ class ModelCardManager(BaseModel):
             return False
         self.providers = shared
         self.provider_source = "layered"
-        logger.info("reloaded %d providers from shared config", len(shared))
+        logger.info("reloaded {} providers from shared config", len(shared))
         return True
 
     @property
@@ -299,7 +303,7 @@ class ModelCardManager(BaseModel):
             *,
             project_root: str | PathLike[str] | None = None,
     ) -> ModelTier:
-        ref_obj = self._settings(project_root).chat.default
+        ref_obj = self._settings(project_root).common.chat.default
         pid = ref_obj.provider if ref_obj else None
         mid = ref_obj.model if ref_obj else None
         return self._resolve_ref(pid, mid, project_root=project_root)
@@ -318,7 +322,7 @@ class ModelCardManager(BaseModel):
                 project_root=project_root,
         ):
             return ModelTier(provider_id=provider_id, model_id=model_id)
-        if self._settings(project_root).chat.on_missing == "error":
+        if self._settings(project_root).common.chat.on_missing == "error":
             if provider_id or model_id:
                 raise KeyError(
                     f"configured model is unavailable: provider={provider_id!r}, model={model_id!r}"
@@ -399,7 +403,7 @@ def _init_model_card_manager() -> ModelCardManager:
 
     shared = ProviderRuntimeStore.load()
     if shared is not None:
-        logger.info("loaded %d providers from shared config", len(shared))
+        logger.info("loaded {} providers from shared config", len(shared))
         return ModelCardManager(providers=shared, provider_source="layered")
     logger.warning("no enabled providers in shared config, model_card_manager is empty")
     return ModelCardManager(providers={}, provider_source="layered")

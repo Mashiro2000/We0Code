@@ -11,6 +11,7 @@ from mcp.types import TextContent
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
@@ -24,6 +25,7 @@ MATCH_LIMIT = 100
 description = dedent("""- Fast content search tool that works with any codebase size
 - Searches file contents using regular expressions
 - Supports full regex syntax (eg. "log.*Error", "function\\s+\\w+", etc.)
+- Use the `path` parameter to choose the search root or target file; keep `pattern` for the content regex
 - Filter files by pattern with the include parameter (eg. "*.js", "*.{ts,tsx}")
 - Returns file paths and line numbers with at least one match sorted by modification time
 - Use this tool when you need to find files containing specific patterns
@@ -56,7 +58,10 @@ async def grep(
 
     is_file_target = search_path_obj.is_file()
 
-    if not PermissionPatternResolver.is_project_path(search_path_obj):
+    if (
+            not PermissionPatternResolver.is_project_path(search_path_obj)
+            and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, search_path_obj)
+    ):
         if is_file_target:
             permission_pattern = PermissionPatternResolver.file_path(search_path_obj)
         else:

@@ -39,7 +39,7 @@ from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout.containers import ConditionalContainer, Window
+from prompt_toolkit.layout.containers import ConditionalContainer, HSplit, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -50,6 +50,7 @@ from rich.console import Group, RenderableType
 from rich.text import Text
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.settings.models import ProjectSettings
 from we0_agent.common.domain.entities.bus_message import (
     SessionErrorPayload,
     TeamMessageReceivedPayload,
@@ -59,6 +60,7 @@ from we0_agent.common.domain.entities.permission import PermissionRequest, Permi
 from we0_agent.core.bus.bus import Bus, BusEvents
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.question.question import Question
 from we0_agent.core.session.foreground_session import foreground_session_store
 from we0_agent.core.session.message import AssistantMessage, MessageModel, TextPart, UserMessage
@@ -92,6 +94,7 @@ from we0_agent.ui.clipboard import (
     ClipboardDependencyError,
     ImagePayload,
     read_clipboard_image,
+    read_clipboard_text,
     read_image_file,
     split_pasted_paths,
 )
@@ -100,7 +103,11 @@ from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.config_panel import ConfigPanel, ConfigPanelController
 from we0_agent.ui.keyboard import KeyEvent as UiKeyEvent
 from we0_agent.ui.mcp_panel import McpPanel, McpPanelController
-from we0_agent.ui.provider_panel import ProviderPanel, ProviderPanelController
+from we0_agent.ui.provider_panel import (
+    ProviderPanel,
+    ProviderPanelController,
+    ProviderPanelTextInput,
+)
 from we0_agent.ui.prompt_permission_panel import PromptPermissionPanel
 from we0_agent.ui.prompt_question_panel import PromptQuestionPanel
 from we0_agent.ui.tasks.session_summary import SessionTaskSummarySnapshot, SessionTaskSummaryStore
@@ -1594,10 +1601,13 @@ class CustomPromptSession:
             input_frame=self._input_frame,
             request_refresh=self._invalidate_provider_panel,
         )
+        self._provider_panel_editor_syncing = False
+        self._provider_panel_editor_buffer = Buffer(multiline=False)
         self._config_panel_controller = config_panel_controller or ConfigPanelController()
         self._config_panel = ConfigPanel(
             self._config_panel_controller,
             notify=lambda message: toast(message, topic="config-panel", immediate=True),
+            apply_runtime_preferences=self._apply_saved_config_runtime_preferences,
             input_frame=self._input_frame,
         )
         self._task_summary_store = task_summary_store or SessionTaskSummaryStore()
@@ -1765,6 +1775,10 @@ class CustomPromptSession:
             return self._provider_panel.is_open and self._provider_panel.is_search_active
 
         @Condition
+        def provider_panel_text_input_active() -> bool:
+            return self._provider_panel.is_open and self._provider_panel.current_text_input() is not None
+
+        @Condition
         def config_panel_open() -> bool:
             return self._config_panel.is_open
 
@@ -1876,6 +1890,13 @@ class CustomPromptSession:
                     and not external_input_blocked()
             )
 
+        def _provider_panel_system_paste_text(event: KeyPressEvent) -> str:
+            clipboard_data = event.app.clipboard.get_data()
+            pasted_text = read_clipboard_text()
+            if pasted_text is None:
+                pasted_text = str(getattr(clipboard_data, "text", "") or "")
+            return pasted_text
+
         @Condition
         def vi_insert_mode() -> bool:
             return self._is_vi_insert_mode()
@@ -1893,6 +1914,18 @@ class CustomPromptSession:
             return self._can_expand_team_panel_with_down(buffer)
 
         _task_panel_kb = KeyBindings()
+
+        @_kb.add("c-y", filter=provider_panel_provider_edit_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.toggle_api_key_reveal()
+            event.app.invalidate()
+
+        @_kb.add("c-y", filter=provider_panel_custom_open, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.toggle_api_key_reveal()
+            event.app.invalidate()
 
         @_task_panel_kb.add("enter", filter=tasks_panel_list_open, eager=True)
         def _(event: KeyPressEvent) -> None:
@@ -2027,6 +2060,7 @@ class CustomPromptSession:
 
         # ---- Provider panel key bindings ----
         _provider_panel_kb = KeyBindings()
+        _provider_panel_editor_kb = KeyBindings()
 
         @_provider_panel_kb.add("/", filter=provider_panel_searchable_open & (~provider_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
@@ -2066,6 +2100,7 @@ class CustomPromptSession:
 
             async def _activate_and_refresh() -> None:
                 await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_activate_and_refresh())
@@ -2076,6 +2111,7 @@ class CustomPromptSession:
 
             async def _activate_and_refresh() -> None:
                 await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_activate_and_refresh())
@@ -2086,6 +2122,7 @@ class CustomPromptSession:
 
             async def _activate_and_refresh() -> None:
                 await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_activate_and_refresh())
@@ -2096,6 +2133,7 @@ class CustomPromptSession:
 
             async def _activate_and_refresh() -> None:
                 await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_activate_and_refresh())
@@ -2105,6 +2143,7 @@ class CustomPromptSession:
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._provider_panel.go_back()
+            self._focus_provider_panel_target()
             event.app.invalidate()
 
         @_provider_panel_kb.add("backspace", filter=provider_panel_provider_edit_open, eager=True)
@@ -2137,41 +2176,17 @@ class CustomPromptSession:
 
             async def _activate_and_refresh() -> None:
                 await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_activate_and_refresh())
-
-        @_provider_panel_kb.add("c-y", filter=provider_panel_provider_edit_open, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            self._clear_pending_escape(disarm_ctrl_c=True)
-            self._provider_panel.reveal_custom_provider_api_key()
-            event.app.invalidate()
-
-        @_provider_panel_kb.add("c-y", filter=provider_panel_custom_open, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            self._clear_pending_escape(disarm_ctrl_c=True)
-            self._provider_panel.reveal_custom_provider_api_key()
-            event.app.invalidate()
-
-        @_provider_panel_kb.add("<any>", filter=provider_panel_custom_open, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            data = event.data
-            if data and len(data) == 1 and data.isprintable():
-                self._provider_panel.custom_provider_input(data)
-                event.app.invalidate()
-
-        @_provider_panel_kb.add("<any>", filter=provider_panel_provider_edit_open, eager=True)
-        def _(event: KeyPressEvent) -> None:
-            data = event.data
-            if data and len(data) == 1 and data.isprintable():
-                self._provider_panel.provider_edit_input(data)
-                event.app.invalidate()
 
         @_provider_panel_kb.add("up", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
         @_provider_panel_kb.add("k", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._provider_panel.move(-1)
+            self._focus_provider_panel_target()
             event.app.invalidate()
 
         @_provider_panel_kb.add("down", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
@@ -2179,6 +2194,7 @@ class CustomPromptSession:
         def _(event: KeyPressEvent) -> None:
             self._clear_pending_escape(disarm_ctrl_c=True)
             self._provider_panel.move(1)
+            self._focus_provider_panel_target()
             event.app.invalidate()
 
         @_provider_panel_kb.add("q", filter=provider_panel_open & (~provider_panel_search_active), eager=True)
@@ -2190,6 +2206,7 @@ class CustomPromptSession:
                 return
             if self._provider_panel.in_detail:
                 self._provider_panel.go_back()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
                 return
             self._provider_panel.close()
@@ -2202,6 +2219,72 @@ class CustomPromptSession:
 
             async def _save_in_place() -> None:
                 await self._provider_panel.save()
+                self._focus_provider_panel_target()
+                event.app.invalidate()
+
+            event.app.create_background_task(_save_in_place())
+
+        @_provider_panel_editor_kb.add("c-v", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._set_provider_panel_editor_text(_provider_panel_system_paste_text(event))
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add(Keys.BracketedPaste, filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            pasted_text = (event.data or "").replace("\r\n", "\n").replace("\r", "\n")
+            self._set_provider_panel_editor_text(pasted_text)
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add(Keys.Any, filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            char = self._provider_panel_editor_input_char(event)
+            if char is None:
+                return
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            event.current_buffer.insert_text(char)
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add("up", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.move(-1)
+            self._focus_provider_panel_target()
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add("down", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.move(1)
+            self._focus_provider_panel_target()
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add("enter", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _activate_and_refresh() -> None:
+                await self._provider_panel.activate_selected()
+                self._focus_provider_panel_target()
+                event.app.invalidate()
+
+            event.app.create_background_task(_activate_and_refresh())
+
+        @_provider_panel_editor_kb.add("escape", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+            self._provider_panel.go_back()
+            self._focus_provider_panel_target()
+            event.app.invalidate()
+
+        @_provider_panel_editor_kb.add("c-s", filter=provider_panel_text_input_active, eager=True)
+        def _(event: KeyPressEvent) -> None:
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
+            async def _save_in_place() -> None:
+                await self._provider_panel.save()
+                self._focus_provider_panel_target()
                 event.app.invalidate()
 
             event.app.create_background_task(_save_in_place())
@@ -2961,6 +3044,15 @@ class CustomPromptSession:
                 "auto-suggestion": "fg:#9ca3af",
             }),
         )
+
+        @self._provider_panel_editor_buffer.on_text_changed.add_handler
+        def _(buffer: Buffer) -> None:
+            if self._provider_panel_editor_syncing:
+                return
+            if not self._provider_panel.set_current_text_input_value(buffer.text):
+                return
+            self._clear_pending_escape(disarm_ctrl_c=True)
+
         self._task_panel_control = FormattedTextControl(
             text=self._render_task_panel,
             focusable=tasks_panel_open,
@@ -3002,14 +3094,30 @@ class CustomPromptSession:
             show_cursor=False,
             modal=True,
         )
+        self._provider_panel_editor_control = BufferControl(
+            buffer=self._provider_panel_editor_buffer,
+            focusable=provider_panel_text_input_active,
+            key_bindings=_provider_panel_editor_kb,
+        )
         self._provider_panel_window = Window(
             content=self._provider_panel_control,
             dont_extend_height=True,
             wrap_lines=False,
             always_hide_cursor=True,
         )
+        self._provider_panel_editor_window = Window(
+            content=self._provider_panel_editor_control,
+            dont_extend_height=True,
+            wrap_lines=False,
+            height=Dimension.exact(0),
+        )
         self._provider_panel_container = ConditionalContainer(
-            self._provider_panel_window,
+            HSplit(
+                [
+                    self._provider_panel_window,
+                    self._provider_panel_editor_window,
+                ]
+            ),
             filter=provider_panel_open,
         )
         self._config_panel_control = FormattedTextControl(
@@ -3848,9 +3956,7 @@ class CustomPromptSession:
             return False
         if self._task_summary_snapshot.total_count <= 0:
             return False
-        if self._is_team_session():
-            return get_processing_snapshot().active
-        return True
+        return get_processing_snapshot().active
 
     async def _refresh_team_panel(self) -> None:
         if self._mode != PromptMode.AGENT:
@@ -4518,6 +4624,16 @@ class CustomPromptSession:
     def _current_vi_input_mode(self) -> InputMode:
         return self._session.app.vi_state.input_mode
 
+    @staticmethod
+    def _provider_panel_editor_input_char(event: KeyPressEvent) -> str | None:
+        data = event.data
+        if data and len(data) == 1 and data.isprintable():
+            return data
+        key = str(event.key_sequence[-1].key or "")
+        if len(key) == 1 and key.isprintable():
+            return key
+        return None
+
     def _is_vi_insert_mode(self) -> bool:
         if self._current_editing_mode() != EditingMode.VI:
             return False
@@ -4959,11 +5075,64 @@ class CustomPromptSession:
         insert_at = max(len(children) - 1, 0)
         children.insert(insert_at, self._provider_panel_container)
 
+    def _sync_provider_panel_editor_buffer(self) -> ProviderPanelTextInput | None:
+        text_input = self._provider_panel.current_text_input()
+        if text_input is None:
+            return None
+        document = self._provider_panel_editor_buffer.document
+        if (
+            document.text == text_input.value
+            and document.cursor_position == len(text_input.value)
+        ):
+            return text_input
+        self._provider_panel_editor_syncing = True
+        try:
+            self._provider_panel_editor_buffer.set_document(
+                Document(
+                    text=text_input.value,
+                    cursor_position=len(text_input.value),
+                ),
+                bypass_readonly=True,
+            )
+        finally:
+            self._provider_panel_editor_syncing = False
+        return text_input
+
+    def _set_provider_panel_editor_text(self, text: str) -> None:
+        value = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "")
+        if self._provider_panel.current_text_input() is None:
+            return
+        self._provider_panel_editor_syncing = True
+        try:
+            self._provider_panel_editor_buffer.set_document(
+                Document(text=value, cursor_position=len(value)),
+                bypass_readonly=True,
+            )
+        finally:
+            self._provider_panel_editor_syncing = False
+        self._provider_panel.set_current_text_input_value(value)
+
+    def _focus_provider_panel_editor(self) -> None:
+        try:
+            self._session.app.layout.focus(self._provider_panel_editor_buffer)
+            if self._current_editing_mode() == EditingMode.VI:
+                self._session.app.vi_state.input_mode = InputMode.INSERT
+        except Exception:
+            pass
+
     def _focus_provider_panel(self) -> None:
         try:
             self._session.app.layout.focus(self._provider_panel_window)
         except Exception:
             pass
+
+    def _focus_provider_panel_target(self) -> None:
+        if not self._provider_panel.is_open:
+            return
+        if self._sync_provider_panel_editor_buffer() is not None:
+            self._focus_provider_panel_editor()
+            return
+        self._focus_provider_panel()
 
     def _install_config_panel_container(self) -> None:
         root = self._session.app.layout.container
@@ -5019,6 +5188,24 @@ class CustomPromptSession:
     def _notify_provider(self, message: str) -> None:
         toast(message, topic="provider-panel", immediate=True)
 
+    def _apply_saved_config_runtime_preferences(self, settings: ProjectSettings) -> None:
+        model_label = ""
+        if settings.common.chat.default is not None:
+            provider_id = settings.common.chat.default.provider.strip()
+            model_id = settings.common.chat.default.model.strip()
+            if provider_id and model_id:
+                model_label = f"{provider_id}/{model_id}"
+        if not model_label:
+            try:
+                provider_id = model_card_manager.default_provider_for_project(settings.project_root)
+                model_id = model_card_manager.default_model_for_project(settings.project_root)
+                model_label = f"{provider_id}/{model_id}"
+            except Exception:
+                model_label = ""
+        set_current_model_label(model_label)
+        set_thinking_stream_enabled(bool(settings.common.chat.reasoning.enabled))
+        self.refresh_runtime_preferences()
+
     @staticmethod
     def _invalidate_provider_panel() -> None:
         app = get_app_or_none()
@@ -5030,6 +5217,10 @@ class CustomPromptSession:
             self._session.app.layout.focus(self._session.default_buffer)
         except Exception:
             pass
+
+    def refresh_runtime_preferences(self) -> None:
+        self._refresh_inline_suggestion()
+        self._seed_auto_suggestion(self._session.default_buffer)
 
     def _capture_input_windows(self) -> None:
         default_buffer = self._session.default_buffer
@@ -5246,7 +5437,7 @@ class CustomPromptSession:
             elif self._provider_panel_controller.is_open:
                 self._provider_panel.open()
                 await self._provider_panel.refresh()
-                self._focus_provider_panel()
+                self._focus_provider_panel_target()
             elif self._mcp_panel_controller.is_open:
                 self._mcp_panel.open()
                 await self._mcp_panel.refresh()
@@ -5260,7 +5451,7 @@ class CustomPromptSession:
                 try:
                     result = await self._session.prompt_async(
                         default=Document(text=default_text, cursor_position=len(default_text)),
-                        pre_run=lambda: self._seed_auto_suggestion(self._session.default_buffer),
+                        pre_run=self.refresh_runtime_preferences,
                     )
                 finally:
                     self._erase_prompt_ui()

@@ -11,6 +11,7 @@ from mcp.types import TextContent
 from pydantic import BaseModel
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
@@ -23,6 +24,7 @@ MATCH_LIMIT = 100
 description = dedent("""- Fast file pattern matching tool that works with any codebase size
 - Supports file glob filters like "*.js" or "**/*.ts"
 - Use the `path` parameter to choose the search directory; do not include directory prefixes in `pattern`
+- If you accidentally pass an absolute glob pattern like `/repo/src/**/*.ts`, the tool will treat the directory part as `path` and the remainder as `pattern`, but prefer the explicit `path` form
 - Returns matching file paths sorted by modification time
 - Use this tool when you need to find files by name patterns
 - When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead
@@ -35,12 +37,50 @@ class FileMatch(BaseModel):
     mtime: float
 
 
+def normalize_glob_inputs(
+        pattern: str,
+        path: Optional[str],
+) -> tuple[str, Optional[str]]:
+    if path or not pattern or not os.path.isabs(pattern):
+        return pattern, path
+
+    wildcard_positions = [
+        index
+        for char in ("*", "?", "[")
+        if (index := pattern.find(char)) >= 0
+    ]
+    first_wildcard = min(wildcard_positions) if wildcard_positions else -1
+
+    if first_wildcard >= 0:
+        static_prefix = pattern[:first_wildcard]
+        stripped_prefix = static_prefix.rstrip(os.sep)
+        base_dir = stripped_prefix if static_prefix.endswith(os.sep) else os.path.dirname(stripped_prefix)
+    else:
+        base_dir = os.path.dirname(pattern)
+
+    if not base_dir:
+        base_dir = os.sep
+
+    try:
+        rel_pattern = os.path.relpath(pattern, base_dir)
+    except ValueError:
+        return pattern, path
+
+    if rel_pattern in {".", ""}:
+        rel_pattern = "*"
+    elif rel_pattern == "**":
+        rel_pattern = "**/*"
+
+    return rel_pattern, base_dir
+
+
 @mcp.tool(name=Constants.ToolNames.GLOB, description=description)
 async def glob(
         pattern: str,
         ctx: ToolContext,
         path: Optional[str] = None
 ):
+    pattern, path = normalize_glob_inputs(pattern, path)
     if path:
         if Path(path).is_absolute():
             search_path_obj = Path(path).resolve()
@@ -52,7 +92,10 @@ async def glob(
     if search_path_obj.is_file():
         raise ToolError(f"Path is a file, not a directory: {search_path_obj}")
 
-    if not PermissionPatternResolver.is_project_path(search_path_obj):
+    if (
+            not PermissionPatternResolver.is_project_path(search_path_obj)
+            and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, search_path_obj)
+    ):
         permission_pattern = PermissionPatternResolver.directory_tree(search_path_obj)
         await ctx.tool_ask(
             permission=Constants.PermissionNames.GLOB,

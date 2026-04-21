@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from we0_agent.core.agent.agent import Agent as _Agent
 from we0_agent.core.background.session_dispatcher import BaseSessionDispatcher
+from we0_agent.core.background.task_notification_codec import TaskNotificationCodec
 # NOTE: SessionPrompt/LoopInput 延迟 import — 循环依赖 notification → prompt → notification
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.message import TextPart, TimeCreated, UserMessage, MessageModel
@@ -42,6 +43,10 @@ class TaskNotification(BaseModel):
 
     def to_system_reminder(self) -> str:
         """生成注入到 prompt loop 的 <system-reminder> 文本"""
+        summary = TaskNotificationCodec.build_summary(
+            description=self.description,
+            status=self.status,
+        )
         lines = [
             "<system-reminder>",
             "A background task completed:",
@@ -52,6 +57,7 @@ class TaskNotification(BaseModel):
         if self.agent_type:
             lines.append(f"<agent-type>{self.agent_type}</agent-type>")
         lines.append(f"<description>{self.description}</description>")
+        lines.append(f"<summary>{summary}</summary>")
         lines.append(f"<status>{self.status}</status>")
 
         if self.result:

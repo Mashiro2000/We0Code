@@ -40,7 +40,7 @@ class ThinkingStateStore:
                 if project_root is None
                 else SettingsStore.current(project_root)
             )
-            ThinkingStateStore._cache[key] = bool(settings.chat.reasoning.enabled)
+            ThinkingStateStore._cache[key] = bool(settings.common.chat.reasoning.enabled)
         return ThinkingStateStore._cache[key]
 
     @staticmethod

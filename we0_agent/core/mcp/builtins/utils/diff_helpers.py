@@ -3,6 +3,14 @@ import re
 from pathlib import Path
 
 
+def _normalize_for_unified_diff(content: str) -> str:
+    if not content:
+        return content
+    if content.endswith("\n"):
+        return content
+    return f"{content}\n"
+
+
 def trim_diff(diff: str) -> str:
     """
     去除 diff 中的公共缩进
@@ -61,14 +69,14 @@ def generate_diff(content_old: str, content_new: str, filepath: Path) -> str:
     Returns:
         diff 字符串（已去除公共缩进）
     """
-    old_lines = content_old.splitlines(keepends=True)
-    new_lines = content_new.splitlines(keepends=True)
+    old_lines = _normalize_for_unified_diff(content_old).splitlines(keepends=True)
+    new_lines = _normalize_for_unified_diff(content_new).splitlines(keepends=True)
     diff_lines = list(difflib.unified_diff(
         old_lines,
         new_lines,
         fromfile=filepath.as_posix(),
         tofile=filepath.as_posix(),
-        lineterm=''
+        lineterm='\n'
     ))
-    diff = '\n'.join(diff_lines)
+    diff = ''.join(diff_lines)
     return trim_diff(diff)

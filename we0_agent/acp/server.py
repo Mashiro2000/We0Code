@@ -53,6 +53,7 @@ from we0_agent.common.domain.entities.bus_message import SessionInfo as RuntimeS
 from we0_agent.core.commands import CommandSpec, CommandTemplateRenderer, ModelReferenceParser
 from we0_agent.core.session.message import AssistantMessage, MessageModel
 from we0_agent.core.session.message import FilePart, ReasoningPart, TextPart, ToolPart, UserMessage
+from we0_agent.core.session.compaction import ManualCompactionGate
 from we0_agent.core.session.session import MessageWithParts, Session
 from we0_agent.core.session.session_config import SessionConfig, SessionProjectRootResolver
 from we0_agent.core.team.message_visibility import TeamMessageVisibility
@@ -65,7 +66,10 @@ from .commands import (
     build_init_prompt,
     build_mode_summary,
     build_model_summary,
+    build_permission_mode_summary,
+    build_reasoning_visibility_summary,
     build_thinking_summary,
+    build_usage_updates_summary,
     command_help_text,
     parse_command_prompt,
     parse_skill_prompt,
@@ -778,7 +782,104 @@ class ACPServer(acp.Agent):
             )
             return PromptResponse(stop_reason="end_turn")
 
+        if command.name == "permission-mode":
+            requested_value = args.strip().lower()
+            if not requested_value:
+                await self._send_session_update(
+                    session.session_id,
+                    acp.update_agent_message_text(
+                        build_permission_mode_summary(session.config.permission_mode)
+                    ),
+                )
+                return PromptResponse(stop_reason="end_turn")
+            if requested_value not in {"ask", "allow_once", "bypass", "reject"}:
+                raise RequestError.invalid_params({
+                    "sessionId": session.session_id,
+                    "command": command_name,
+                    "reason": "permission-mode must be one of: ask, allow_once, bypass, reject",
+                })
+            await self.set_config_option(
+                config_id="permission_mode",
+                session_id=session.session_id,
+                value=requested_value,
+            )
+            await self._send_session_update(
+                session.session_id,
+                acp.update_agent_message_text(
+                    f"Switched permission mode to `{requested_value}`."
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
+        if command.name == "reasoning-visibility":
+            requested_value = args.strip().lower()
+            if not requested_value:
+                await self._send_session_update(
+                    session.session_id,
+                    acp.update_agent_message_text(
+                        build_reasoning_visibility_summary(session.config.reasoning_visibility)
+                    ),
+                )
+                return PromptResponse(stop_reason="end_turn")
+            if requested_value not in {"show", "hide"}:
+                raise RequestError.invalid_params({
+                    "sessionId": session.session_id,
+                    "command": command_name,
+                    "reason": "reasoning-visibility must be one of: show, hide",
+                })
+            await self.set_config_option(
+                config_id="reasoning_visibility",
+                session_id=session.session_id,
+                value=requested_value,
+            )
+            await self._send_session_update(
+                session.session_id,
+                acp.update_agent_message_text(
+                    f"Switched reasoning visibility to `{requested_value}`."
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
+        if command.name == "usage-updates":
+            requested_value = args.strip().lower()
+            if not requested_value:
+                await self._send_session_update(
+                    session.session_id,
+                    acp.update_agent_message_text(
+                        build_usage_updates_summary(session.config.usage_updates)
+                    ),
+                )
+                return PromptResponse(stop_reason="end_turn")
+            if requested_value not in {"on", "off"}:
+                raise RequestError.invalid_params({
+                    "sessionId": session.session_id,
+                    "command": command_name,
+                    "reason": "usage-updates must be one of: on, off",
+                })
+            await self.set_config_option(
+                config_id="usage_updates",
+                session_id=session.session_id,
+                value=requested_value,
+            )
+            await self._send_session_update(
+                session.session_id,
+                acp.update_agent_message_text(
+                    f"Switched usage updates to `{requested_value}`."
+                ),
+            )
+            return PromptResponse(stop_reason="end_turn")
+
         if command.name == "compact":
+            decision = await self._run_in_project(
+                session.cwd,
+                lambda: ManualCompactionGate.decision(session.session_id),
+            )
+            if decision is not None:
+                await self._send_session_update(
+                    session.session_id,
+                    acp.update_agent_message_text(decision.message),
+                )
+                return PromptResponse(stop_reason="end_turn")
             runtime_result = await self._run_in_project(
                 session.cwd,
                 lambda: self._run_runtime_parts_prompt_turn(

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, Dict, Optional
+from typing import Awaitable, Callable, Dict, List, Optional
 
 from loguru import logger
 
@@ -34,6 +34,20 @@ class FileTime:
     def get(session_id: str, file: str) -> Optional[datetime]:
         """获取文件读取时间"""
         return FileTime._read.get(session_id, {}).get(file)
+
+    @staticmethod
+    def recent_reads(session_id: str, limit: int = 5) -> List[str]:
+        """Return most recently read files for a session, newest first."""
+        if limit <= 0:
+            return []
+
+        reads = FileTime._read.get(session_id, {})
+        ordered = sorted(
+            reads.items(),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        return [filepath for filepath, _timestamp in ordered[:limit]]
 
     @staticmethod
     async def with_lock[T](filepath: str, fn: Callable[[], Awaitable[T]]) -> T:

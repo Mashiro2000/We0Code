@@ -5,14 +5,22 @@ from typing import Callable, Literal
 
 from prompt_toolkit.formatted_text import FormattedText
 
-from we0_agent.common.settings.models import ModelRef
+from we0_agent.common.settings.models import ModelRef, ProjectSettings
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.thinking_state import set_thinking_enabled
 from we0_agent.ui.layout import InputFrameRenderer
 from we0_agent.ui.panel_search import (
     SEARCH_BOX_LINE_COUNT,
     PanelSearchRenderer,
     PanelSearchState,
+)
+from we0_agent.ui.theme_tokens import style as themed_style
+from we0_agent.ui.prompt_local_panel import (
+    PanelChromeMode,
+    PromptLocalInputFrameRenderer,
+    PromptLocalPanelFormatter,
+    PromptLocalPanelSpec,
 )
 
 ConfigView = Literal["list", "language", "model"]
@@ -50,6 +58,8 @@ class ConfigDraft:
     thinking_mode: bool | None = None
     prompt_suggestions: bool | None = None
     language: str | None = None
+    auto_memory_enabled: bool | None = None
+    auto_dream: bool | None = None
     model_provider: str | None = None
     model_id: str | None = None
     tier_fast_provider: str | None = None
@@ -81,23 +91,33 @@ def _tier_label(ref: ModelRef | None) -> str:
 
 def build_config_items(draft: ConfigDraft) -> tuple[ConfigItem, ...]:
     settings = SettingsStore.current()
-    auto_compact = draft.auto_compact if draft.auto_compact is not None else settings.runtime.compaction.auto
-    thinking = draft.thinking_mode if draft.thinking_mode is not None else settings.chat.reasoning.enabled
-    suggestions = draft.prompt_suggestions if draft.prompt_suggestions is not None else settings.runtime.prompt_suggestions
-    language = draft.language if draft.language is not None else settings.setting.language
+    auto_compact = draft.auto_compact if draft.auto_compact is not None else settings.code.runtime.compaction.auto
+    thinking = draft.thinking_mode if draft.thinking_mode is not None else settings.common.chat.reasoning.enabled
+    suggestions = draft.prompt_suggestions if draft.prompt_suggestions is not None else settings.code.runtime.prompt_suggestions
+    language = draft.language if draft.language is not None else settings.common.language
+    auto_memory_enabled = (
+        draft.auto_memory_enabled
+        if draft.auto_memory_enabled is not None
+        else settings.code.memory.enabled
+    )
+    auto_dream = (
+        draft.auto_dream
+        if draft.auto_dream is not None
+        else settings.code.memory.auto_dream
+    )
 
     if draft.model_provider is not None and draft.model_id is not None:
         model_text = f"{draft.model_provider}/{draft.model_id}"
     else:
-        model_text = _model_label(settings.chat.default)
+        model_text = _model_label(settings.common.chat.default)
 
-    tier_fast = settings.chat.tiers.fast
+    tier_fast = settings.common.chat.tiers.fast
     if draft.tier_fast_provider is not None and draft.tier_fast_model is not None:
         tier_fast = ModelRef(provider=draft.tier_fast_provider, model=draft.tier_fast_model)
-    tier_pro = settings.chat.tiers.pro
+    tier_pro = settings.common.chat.tiers.pro
     if draft.tier_pro_provider is not None and draft.tier_pro_model is not None:
         tier_pro = ModelRef(provider=draft.tier_pro_provider, model=draft.tier_pro_model)
-    tier_max = settings.chat.tiers.max
+    tier_max = settings.common.chat.tiers.max
     if draft.tier_max_provider is not None and draft.tier_max_model is not None:
         tier_max = ModelRef(provider=draft.tier_max_provider, model=draft.tier_max_model)
 
@@ -110,6 +130,10 @@ def build_config_items(draft: ConfigDraft) -> tuple[ConfigItem, ...]:
                    value_text="true" if suggestions else "false", bool_value=suggestions),
         ConfigItem(key="language", label="Language", kind="language",
                    value_text=language or "English"),
+        ConfigItem(key="auto_memory_enabled", label="Auto-memory", kind="bool",
+                   value_text="true" if auto_memory_enabled else "false", bool_value=auto_memory_enabled),
+        ConfigItem(key="auto_dream", label="Auto-dream", kind="bool",
+                   value_text="true" if auto_dream else "false", bool_value=auto_dream),
         ConfigItem(key="model", label="Model", kind="model",
                    value_text=model_text),
         ConfigItem(key="tier_fast", label="Tier: fast", kind="model_tier",
@@ -147,11 +171,17 @@ class ConfigPanel:
             controller: ConfigPanelController,
             *,
             notify: Callable[[str], None],
+            apply_runtime_preferences: Callable[[ProjectSettings], None] | None = None,
             input_frame: InputFrameRenderer | None = None,
+            chrome_mode: PanelChromeMode = "legacy",
     ) -> None:
         self._controller = controller
         self._notify = notify
-        self._input_frame = input_frame or InputFrameRenderer()
+        self._apply_runtime_preferences = apply_runtime_preferences
+        if chrome_mode == "prompt_local" and input_frame is None:
+            self._input_frame = PromptLocalInputFrameRenderer()
+        else:
+            self._input_frame = input_frame or InputFrameRenderer()
         self._draft = ConfigDraft()
         self._items: tuple[ConfigItem, ...] = ()
         self._list_search = PanelSearchState()
@@ -282,6 +312,10 @@ class ConfigPanel:
             self._draft.thinking_mode = new_value
         elif item.key == "prompt_suggestions":
             self._draft.prompt_suggestions = new_value
+        elif item.key == "auto_memory_enabled":
+            self._draft.auto_memory_enabled = new_value
+        elif item.key == "auto_dream":
+            self._draft.auto_dream = new_value
         self._items = build_config_items(self._draft)
 
     def activate(self) -> None:
@@ -312,22 +346,34 @@ class ConfigPanel:
             return "No changes"
         settings = SettingsStore.current()
         if self._draft.auto_compact is not None:
-            settings.runtime.compaction.auto = self._draft.auto_compact
+            settings.code.runtime.compaction.auto = self._draft.auto_compact
         if self._draft.thinking_mode is not None:
-            settings.chat.reasoning.enabled = self._draft.thinking_mode
+            settings.common.chat.reasoning.enabled = self._draft.thinking_mode
         if self._draft.prompt_suggestions is not None:
-            settings.runtime.prompt_suggestions = self._draft.prompt_suggestions
+            settings.code.runtime.prompt_suggestions = self._draft.prompt_suggestions
         if self._draft.language is not None:
-            settings.setting.language = self._draft.language
+            settings.common.language = self._draft.language
+        if self._draft.auto_memory_enabled is not None:
+            settings.code.memory.enabled = self._draft.auto_memory_enabled
+        if self._draft.auto_dream is not None:
+            settings.code.memory.auto_dream = self._draft.auto_dream
         if self._draft.model_provider is not None and self._draft.model_id is not None:
-            settings.chat.default = ModelRef(provider=self._draft.model_provider, model=self._draft.model_id)
+            settings.common.chat.default = ModelRef(provider=self._draft.model_provider, model=self._draft.model_id)
         if self._draft.tier_fast_provider is not None and self._draft.tier_fast_model is not None:
-            settings.chat.tiers.fast = ModelRef(provider=self._draft.tier_fast_provider, model=self._draft.tier_fast_model)
+            settings.common.chat.tiers.fast = ModelRef(provider=self._draft.tier_fast_provider, model=self._draft.tier_fast_model)
         if self._draft.tier_pro_provider is not None and self._draft.tier_pro_model is not None:
-            settings.chat.tiers.pro = ModelRef(provider=self._draft.tier_pro_provider, model=self._draft.tier_pro_model)
+            settings.common.chat.tiers.pro = ModelRef(provider=self._draft.tier_pro_provider, model=self._draft.tier_pro_model)
         if self._draft.tier_max_provider is not None and self._draft.tier_max_model is not None:
-            settings.chat.tiers.max = ModelRef(provider=self._draft.tier_max_provider, model=self._draft.tier_max_model)
+            settings.common.chat.tiers.max = ModelRef(provider=self._draft.tier_max_provider, model=self._draft.tier_max_model)
         SettingsStore.save(settings)
+        if self._draft.thinking_mode is not None:
+            set_thinking_enabled(
+                self._draft.thinking_mode,
+                project_root=settings.project_root,
+                persist=False,
+            )
+        if self._apply_runtime_preferences is not None:
+            self._apply_runtime_preferences(settings)
         self._draft = ConfigDraft()
         self.refresh()
         if close_after_save:
@@ -392,7 +438,7 @@ class ConfigPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         PanelSearchRenderer.append_search_box(
             lines,
@@ -401,7 +447,7 @@ class ConfigPanel:
             placeholder="settings",
         )
 
-        lines.append(("bold fg:#ffffff", f"  Config{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Config{self._dirty_suffix()}"))
         lines.append(("", ""))
 
         value_col = min(max(width // 2 + 6, 28), max(width - 20, 20))
@@ -409,7 +455,7 @@ class ConfigPanel:
         for idx, item in enumerate(visible_items):
             focused = idx == self._selected_index
             prefix = "❯ " if focused else "  "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             label_part = f"  {prefix}{item.label}"
             padding = max(value_col - len(label_part), 2)
             line_text = f"{label_part}{' ' * padding}{item.value_text}"
@@ -417,7 +463,7 @@ class ConfigPanel:
             if focused:
                 focus_line = len(lines) - 1
         if not visible_items:
-            lines.append(("fg:#9ca3af", "  No matching settings"))
+            lines.append((themed_style("subtle"), "  No matching settings"))
 
         hint = "Enter/Tab to change · / to search · Ctrl-S to save · Esc to cancel"
         if self._draft.has_changes:
@@ -435,16 +481,16 @@ class ConfigPanel:
     def _render_language(self, *, width: int, height: int, toast_text: str) -> FormattedText:
         lines: list[tuple[str, str]] = []
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
-        lines.append(("bold fg:#ffffff", f"  Language{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Language{self._dirty_suffix()}"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", "  Enter your preferred response and voice language:"))
+        lines.append((themed_style("inactive"), "  Enter your preferred response and voice language:"))
         lines.append(("", ""))
         cursor_text = self._language_buffer + "_"
-        lines.append(("bold fg:#4fc3f7", f"  > {cursor_text}"))
+        lines.append((themed_style("accent", bold=True), f"  > {cursor_text}"))
         lines.append(("", ""))
-        lines.append(("fg:#6b7280", '  Leave empty for default (English)'))
+        lines.append((themed_style("subtle"), '  Leave empty for default (English)'))
         return _compose_panel(
             width=width,
             height=height,
@@ -457,7 +503,7 @@ class ConfigPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         title = "Model" if self._model_target == "model" else f"Tier: {self._model_target.replace('tier_', '')}"
         PanelSearchRenderer.append_search_box(
@@ -466,14 +512,14 @@ class ConfigPanel:
             state=self._model_search,
             placeholder="models",
         )
-        lines.append(("bold fg:#ffffff", f"  Choose {title}{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Choose {title}{self._dirty_suffix()}"))
         lines.append(("", ""))
 
         choices = self._visible_model_choices()
         if not self._model_choices:
-            lines.append(("fg:#9ca3af", "  No enabled models available"))
+            lines.append((themed_style("subtle"), "  No enabled models available"))
         elif not choices:
-            lines.append(("fg:#9ca3af", "  No matching models"))
+            lines.append((themed_style("subtle"), "  No matching models"))
         else:
             # determine current model for marker
             current_label = self._current_model_label()
@@ -482,7 +528,11 @@ class ConfigPanel:
                 is_current = choice.label == current_label
                 prefix = "❯ " if focused else "  "
                 marker = "● " if is_current else "  "
-                style = "bold fg:#4fc3f7" if focused else ("fg:#34d399" if is_current else "fg:#d1d5db")
+                style = (
+                    themed_style("accent", bold=True)
+                    if focused
+                    else (themed_style("success") if is_current else themed_style("inactive"))
+                )
                 lines.append((style, f"  {prefix}{marker}{choice.label}"))
                 if focused:
                     focus_line = len(lines) - 1
@@ -508,13 +558,13 @@ class ConfigPanel:
         settings = SettingsStore.current()
         target = self._model_target
         if target == "model":
-            ref = settings.chat.default
+            ref = settings.common.chat.default
         elif target == "tier_fast":
-            ref = settings.chat.tiers.fast
+            ref = settings.common.chat.tiers.fast
         elif target == "tier_pro":
-            ref = settings.chat.tiers.pro
+            ref = settings.common.chat.tiers.pro
         elif target == "tier_max":
-            ref = settings.chat.tiers.max
+            ref = settings.common.chat.tiers.max
         else:
             return ""
         if ref is None:
@@ -566,64 +616,17 @@ def _compose_panel(
         focus_line: int | None = None,
         pinned_top_line_count: int = 0,
 ) -> FormattedText:
-    visible_lines = _scroll_lines(
-        lines=lines,
-        max_lines=_panel_body_window_size(height),
-        focus_line=focus_line,
-        pinned_top_line_count=pinned_top_line_count,
+    return PromptLocalPanelFormatter.compose(
+        spec=PromptLocalPanelSpec(
+            width=width,
+            height=height,
+            lines=lines,
+            hint=hint,
+            focus_line=focus_line,
+            pinned_top_line_count=pinned_top_line_count,
+        ),
+        input_frame=input_frame,
     )
-    parts: list[tuple[str, str]] = []
-    parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
-    if visible_lines:
-        parts.append(("", "\n"))
-        for index, (style, line) in enumerate(visible_lines):
-            parts.append((style, _truncate(line, width)))
-            if index != len(visible_lines) - 1:
-                parts.append(("", "\n"))
-    parts.append(("", "\n\n"))
-    parts.append(("fg:#6b7280", _truncate(f"  {hint}", width)))
-    return FormattedText(parts)
-
-
-def _panel_body_window_size(height: int) -> int:
-    return min(18, max(height - 6, 3))
-
-
-def _scroll_lines(
-        *,
-        lines: list[tuple[str, str]],
-        max_lines: int,
-        focus_line: int | None,
-        pinned_top_line_count: int = 0,
-) -> list[tuple[str, str]]:
-    if len(lines) <= max_lines:
-        return lines
-    if 0 < pinned_top_line_count < max_lines:
-        pinned = lines[:pinned_top_line_count]
-        body_lines = lines[pinned_top_line_count:]
-        if not body_lines:
-            return pinned[:max_lines]
-        body_window = max_lines - pinned_top_line_count
-        body_focus = None
-        if focus_line is not None and focus_line >= pinned_top_line_count:
-            body_focus = focus_line - pinned_top_line_count
-        body_visible = _scroll_lines(
-            lines=body_lines,
-            max_lines=body_window,
-            focus_line=body_focus,
-            pinned_top_line_count=0,
-        )
-        return list(pinned) + body_visible
-    target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-    start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-    end = start + max_lines
-    visible = list(lines[start:end])
-    if start > 0 and visible:
-        visible[0] = ("fg:#6b7280", f"   ↑ {start} more above")
-    if end < len(lines) and visible:
-        remaining = len(lines) - end
-        visible[-1] = ("fg:#6b7280", f"   ↓ {remaining} more below")
-    return visible
 
 
 def _truncate(text: str, width: int) -> str:

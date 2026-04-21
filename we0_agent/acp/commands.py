@@ -186,6 +186,44 @@ def build_thinking_summary(enabled: bool) -> str:
     ])
 
 
+def build_permission_mode_summary(current_value: str) -> str:
+    return "\n".join([
+        f"Current permission mode: {current_value}",
+        "",
+        "Available values:",
+        "- ask: Forward permission requests to the ACP client.",
+        "- allow_once: Automatically approve each permission request once.",
+        "- bypass: Automatically approve requests and persist the approval rule.",
+        "- reject: Automatically reject permission requests.",
+        "",
+        "Use /permission-mode <value> to switch modes.",
+    ])
+
+
+def build_reasoning_visibility_summary(current_value: str) -> str:
+    return "\n".join([
+        f"Current reasoning visibility: {current_value}",
+        "",
+        "Available values:",
+        "- show: Stream reasoning updates when the runtime emits them.",
+        "- hide: Suppress reasoning updates while keeping final answers unchanged.",
+        "",
+        "Use /reasoning-visibility <value> to switch modes.",
+    ])
+
+
+def build_usage_updates_summary(current_value: str) -> str:
+    return "\n".join([
+        f"Current usage updates: {current_value}",
+        "",
+        "Available values:",
+        "- on: Stream token and cost usage updates.",
+        "- off: Do not stream usage updates.",
+        "",
+        "Use /usage-updates <value> to switch modes.",
+    ])
+
+
 def build_compaction_parts(args: str) -> list[CompactionPart]:
     prompt = args.strip() or None
     return [

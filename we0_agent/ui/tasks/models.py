@@ -16,6 +16,8 @@ class TaskItem:
     status: str
     duration: float
     output_file: str
+    session_id: str = ""
+    team_name: str = ""
     command: str = ""
     description: str = ""
     agent_type: str = ""
@@ -23,6 +25,9 @@ class TaskItem:
     tool_use_count: int = 0
     result: str | None = None
     error: str | None = None
+    recent_activity: str = ""
+    owner_name: str = ""
+    passive_wait_message: str = ""
 
     @property
     def is_running(self) -> bool:

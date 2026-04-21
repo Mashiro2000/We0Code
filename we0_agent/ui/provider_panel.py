@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from dataclasses import dataclass, field
 from typing import Callable, Literal
 
@@ -24,6 +23,13 @@ from we0_agent.ui.panel_search import (
     PanelSearchRenderer,
     PanelSearchState,
 )
+from we0_agent.ui.theme_tokens import style as themed_style
+from we0_agent.ui.prompt_local_panel import (
+    PanelChromeMode,
+    PromptLocalPanelFormatter,
+    PromptLocalInputFrameRenderer,
+    PromptLocalPanelSpec,
+)
 
 ProviderView = Literal[
     "list",
@@ -37,6 +43,8 @@ ProviderView = Literal[
     "custom_provider_family",
 ]
 ProviderListEntryKind = Literal["provider", "custom_provider", "custom_provider_draft"]
+ProviderPanelTextInputScope = Literal["provider_edit", "custom_provider"]
+ProviderPanelTextInputField = Literal["provider_id", "api_base", "api_key"]
 
 CUSTOM_PROVIDER_ROW_KEY = "__custom_provider__"
 CUSTOM_PROVIDER_FAMILIES: tuple[str, ...] = tuple(
@@ -73,6 +81,7 @@ MODEL_KIND_CHOICES: tuple[ModelKind, ...] = (
     "image_generation",
     "chat",
     "audio_transcription",
+    "audio_speech",
     "responses",
 )
 
@@ -143,6 +152,13 @@ class ProviderPanelSaveRestoreState:
     selected_custom_provider_id: str | None
     provider_edit_field_index: int
     custom_field_index: int
+
+
+@dataclass(slots=True, frozen=True)
+class ProviderPanelTextInput:
+    scope: ProviderPanelTextInputScope
+    field_name: ProviderPanelTextInputField
+    value: str
 
 
 @dataclass(slots=True)
@@ -427,10 +443,14 @@ class ProviderPanel:
         notify: Callable[[str], None],
         input_frame: InputFrameRenderer | None = None,
         request_refresh: Callable[[], None] | None = None,
+        chrome_mode: PanelChromeMode = "legacy",
     ) -> None:
         self._controller = controller
         self._notify = notify
-        self._input_frame = input_frame or InputFrameRenderer()
+        if chrome_mode == "prompt_local" and input_frame is None:
+            self._input_frame = PromptLocalInputFrameRenderer()
+        else:
+            self._input_frame = input_frame or InputFrameRenderer()
         self._request_refresh = request_refresh or (lambda: None)
         self._snapshot = ProviderPanelSnapshot()
         self._drafts: dict[str, ProviderPanelDraft] = {}
@@ -450,8 +470,7 @@ class ProviderPanel:
         self._selected_custom_field_index = 0
         self._selected_family_index = 0
         self._custom_provider_counter = 0
-        self._api_key_reveal_until: float = 0.0
-        self._api_key_reveal_task: asyncio.Task[None] | None = None
+        self._api_key_visibility_override: bool | None = None
 
     @property
     def is_open(self) -> bool:
@@ -844,6 +863,8 @@ class ProviderPanel:
                     )
 
         for draft in self._custom_provider_drafts.values():
+            if not draft.provider_id.strip():
+                continue
             messages.append(
                 await ProviderPanelActions.create_provider(
                     draft,
@@ -946,54 +967,122 @@ class ProviderPanel:
         search.deactivate()
 
     def custom_provider_input(self, char: str) -> None:
-        draft = self._editing_custom_provider()
-        if draft is None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_provider":
             return
-        field_name = CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index]
-        if field_name not in {"provider_id", "api_base", "api_key"}:
-            return
-        self._hide_api_key_reveal()
-        setattr(draft, field_name, getattr(draft, field_name) + char)
-        self._request_repaint()
+        self.set_current_text_input_value(text_input.value + char)
 
     def custom_provider_backspace(self) -> None:
-        draft = self._editing_custom_provider()
-        if draft is None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_provider":
             return
-        field_name = CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index]
-        if field_name not in {"provider_id", "api_base", "api_key"}:
+        self.set_current_text_input_value(text_input.value[:-1])
+
+    def custom_provider_paste(self, text: str) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_provider":
             return
-        self._hide_api_key_reveal()
-        setattr(draft, field_name, getattr(draft, field_name)[:-1])
-        self._request_repaint()
+        pasted_text = _normalize_panel_pasted_text(text)
+        if not pasted_text:
+            return
+        if text_input.field_name == "api_key":
+            self.set_current_text_input_value(pasted_text)
+            return
+        self.set_current_text_input_value(text_input.value + pasted_text)
 
     def provider_edit_input(self, char: str) -> None:
-        item = self.current_item()
-        if item is None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "provider_edit":
             return
-        field_name = PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index]
-        if field_name not in {"api_base", "api_key"}:
-            return
-        connection = self._provider_connection(item, create=True)
-        self._hide_api_key_reveal()
-        setattr(connection, field_name, getattr(connection, field_name) + char)
-        self._prune_provider_connection(item)
-        self._prune_draft(item.provider_id)
-        self._request_repaint()
+        self.set_current_text_input_value(text_input.value + char)
 
     def provider_edit_backspace(self) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "provider_edit":
+            return
+        self.set_current_text_input_value(text_input.value[:-1])
+
+    def provider_edit_paste(self, text: str) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "provider_edit":
+            return
+        pasted_text = _normalize_panel_pasted_text(text)
+        if not pasted_text:
+            return
+        if text_input.field_name == "api_key":
+            self.set_current_text_input_value(pasted_text)
+            return
+        self.set_current_text_input_value(text_input.value + pasted_text)
+
+    def current_text_input(self) -> ProviderPanelTextInput | None:
+        if self._view == "provider_edit":
+            item = self.current_item()
+            if item is None:
+                return None
+            field_name = PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index]
+            if field_name == "api_base":
+                return ProviderPanelTextInput(
+                    scope="provider_edit",
+                    field_name="api_base",
+                    value=self._configured_provider_api_base(item),
+                )
+            if field_name == "api_key":
+                return ProviderPanelTextInput(
+                    scope="provider_edit",
+                    field_name="api_key",
+                    value=self._effective_provider_api_key(item),
+                )
+            return None
+
+        if self._view != "custom_provider":
+            return None
+
+        draft = self._editing_custom_provider()
+        if draft is None:
+            return None
+        field_name = CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index]
+        if field_name == "provider_id":
+            return ProviderPanelTextInput(
+                scope="custom_provider",
+                field_name="provider_id",
+                value=draft.provider_id,
+            )
+        if field_name == "api_base":
+            return ProviderPanelTextInput(
+                scope="custom_provider",
+                field_name="api_base",
+                value=draft.api_base,
+            )
+        if field_name == "api_key":
+            return ProviderPanelTextInput(
+                scope="custom_provider",
+                field_name="api_key",
+                value=draft.api_key,
+            )
+        return None
+
+    def set_current_text_input_value(self, value: str) -> bool:
+        text_input = self.current_text_input()
+        if text_input is None:
+            return False
+
+        if text_input.scope == "custom_provider":
+            draft = self._editing_custom_provider()
+            if draft is None:
+                return False
+            setattr(draft, text_input.field_name, value)
+            self._request_repaint()
+            return True
+
         item = self.current_item()
         if item is None:
-            return
-        field_name = PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index]
-        if field_name not in {"api_base", "api_key"}:
-            return
+            return False
         connection = self._provider_connection(item, create=True)
-        self._hide_api_key_reveal()
-        setattr(connection, field_name, getattr(connection, field_name)[:-1])
+        setattr(connection, text_input.field_name, value)
         self._prune_provider_connection(item)
         self._prune_draft(item.provider_id)
         self._request_repaint()
+        return True
 
     def custom_provider_space(self) -> None:
         draft = self._editing_custom_provider()
@@ -1013,27 +1102,14 @@ class ProviderPanel:
         if field_name == "enabled":
             self._toggle_enabled(item)
 
-    def reveal_custom_provider_api_key(self, *, duration_seconds: float = 1.2) -> None:
+    def toggle_api_key_reveal(self) -> None:
         if not self._can_reveal_api_key():
             return
-        self._api_key_reveal_until = time.monotonic() + duration_seconds
+        self._api_key_visibility_override = not self._is_api_key_visible()
         self._request_repaint()
-        task = self._api_key_reveal_task
-        if task is not None and not task.done():
-            task.cancel()
 
-        async def _hide_later() -> None:
-            try:
-                await asyncio.sleep(duration_seconds)
-            except asyncio.CancelledError:
-                return
-            self._hide_api_key_reveal()
-            self._request_repaint()
-
-        try:
-            self._api_key_reveal_task = asyncio.create_task(_hide_later())
-        except RuntimeError:
-            self._api_key_reveal_task = None
+    def reveal_custom_provider_api_key(self) -> None:
+        self.toggle_api_key_reveal()
 
     def current_list_entry(self) -> ProviderListEntry | None:
         entries = self._visible_list_entries() if self._view == "list" else self._all_list_entries()
@@ -1331,7 +1407,7 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         PanelSearchRenderer.append_search_box(
             lines,
@@ -1339,13 +1415,13 @@ class ProviderPanel:
             state=self._provider_search,
             placeholder="providers",
         )
-        lines.append(("bold fg:#ffffff", f"  Manage providers{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Manage providers{self._dirty_suffix()}"))
         provider_count = len(self._snapshot.items) + len(self._custom_provider_drafts)
-        lines.append(("fg:#d1d5db", f"  {provider_count} provider" + ("s" if provider_count != 1 else "")))
+        lines.append((themed_style("inactive"), f"  {provider_count} provider" + ("s" if provider_count != 1 else "")))
 
         if self._snapshot.error:
             lines.append(("", ""))
-            lines.append(("fg:#fca5a5", f"  {self._snapshot.error}"))
+            lines.append((themed_style("error"), f"  {self._snapshot.error}"))
 
         visible_entries = self._visible_list_entries()
         for entry in visible_entries:
@@ -1362,16 +1438,16 @@ class ProviderPanel:
                     f"  {prefix}{entry.provider_id} · {entry.status} · {entry.family or 'openai'} "
                     f"· {entry.model_count} models · {entry.enabled_model_count} active"
                 )
-            lines.append((style if not focused else "bold fg:#4fc3f7", text))
+            lines.append((style if not focused else themed_style("accent", bold=True), text))
             if focused:
                 focus_line = len(lines) - 1
 
         if provider_count == 0 and not visible_entries:
             lines.append(("", ""))
-            lines.append(("fg:#9ca3af", "  No providers configured"))
+            lines.append((themed_style("subtle"), "  No providers configured"))
         elif not visible_entries:
             lines.append(("", ""))
-            lines.append(("fg:#9ca3af", "  No matching providers"))
+            lines.append((themed_style("subtle"), "  No matching providers"))
         hint = "↑↓ to navigate · Enter to inspect · Esc to cancel"
         if self.has_changes:
             hint = "↑↓ to navigate · Enter to inspect · / to search · Ctrl-S to save · Esc to discard"
@@ -1392,10 +1468,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No provider selected"))
+            lines.append((themed_style("subtle"), "  No provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1404,27 +1480,27 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", f"  {item.provider_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  {item.provider_id}{self._dirty_suffix()}"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", f"  Status: {self._status_text(item)}"))
-        lines.append(("fg:#d1d5db", f"  Scope: {item.source_scope}"))
-        lines.append(("fg:#d1d5db", f"  Family: {self._effective_provider_family(item)}"))
+        lines.append((themed_style("inactive"), f"  Status: {self._status_text(item)}"))
+        lines.append((themed_style("inactive"), f"  Scope: {item.source_scope}"))
+        lines.append((themed_style("inactive"), f"  Family: {self._effective_provider_family(item)}"))
         base_url_label = self._provider_base_url_label(item)
         if base_url_label:
-            lines.append(("fg:#d1d5db", f"  Base URL: {base_url_label}"))
+            lines.append((themed_style("inactive"), f"  Base URL: {base_url_label}"))
         lines.append((
-            "fg:#d1d5db",
+            themed_style("inactive"),
             f"  API Key: {self._provider_api_key_label(item)}",
         ))
         lines.append((
-            "fg:#d1d5db",
+            themed_style("inactive"),
             f"  Models: {len(self._effective_models(item))} · {self._enabled_model_count(item)} active",
         ))
         lines.append(("", ""))
         for index, (_action, label) in enumerate(self._detail_actions(), start=1):
             focused = self._selected_action_index == index - 1
             prefix = "❯" if focused else " "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             lines.append((style, f"  {prefix} {index}. {label}"))
             if focused:
                 focus_line = len(lines) - 1
@@ -1442,10 +1518,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No provider selected"))
+            lines.append((themed_style("subtle"), "  No provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1454,16 +1530,16 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", f"  Edit provider: {item.provider_id}{self._dirty_suffix()}"))
-        lines.append(("fg:#d1d5db", "  User scope"))
+        lines.append((themed_style("text", bold=True), f"  Edit provider: {item.provider_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("inactive"), "  User scope"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", f"  Provider ID: {item.provider_id}"))
+        lines.append((themed_style("inactive"), f"  Provider ID: {item.provider_id}"))
         lines.append(("", ""))
 
         for index, field_name in enumerate(PROVIDER_EDIT_FIELDS):
             focused = index == self._selected_provider_edit_field_index
             prefix = "❯" if focused else " "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             lines.append((
                 style,
                 f"  {prefix} {_custom_field_label(field_name)}: "
@@ -1473,11 +1549,8 @@ class ProviderPanel:
                 focus_line = len(lines) - 1
 
         hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-S to save · Esc to back"
-        if (
-            PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index] == "api_key"
-            and self._effective_provider_api_key(item)
-        ):
-            hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-Y reveal key · Ctrl-S to save · Esc to back"
+        if PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index] == "api_key":
+            hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-Y toggle key · Ctrl-S to save · Esc to back"
         return _compose_panel(
             width=width,
             height=height,
@@ -1498,10 +1571,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No provider selected"))
+            lines.append((themed_style("subtle"), "  No provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1516,9 +1589,9 @@ class ProviderPanel:
             state=self._family_search,
             placeholder="families",
         )
-        lines.append(("bold fg:#ffffff", f"  Choose family for {item.provider_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Choose family for {item.provider_id}{self._dirty_suffix()}"))
         lines.append((
-            "fg:#d1d5db",
+            themed_style("inactive"),
             f"  {len(self._visible_family_options())} shown · {len(CUSTOM_PROVIDER_FAMILIES)} supported",
         ))
         lines.append(("", ""))
@@ -1526,15 +1599,15 @@ class ProviderPanel:
         families = self._visible_family_options()
         current_family = self._effective_provider_family(item)
         if not families:
-            lines.append(("fg:#9ca3af", "  No matching families"))
+            lines.append((themed_style("subtle"), "  No matching families"))
         else:
             for index, family in enumerate(families):
                 focused = index == self._selected_family_index
                 is_current = family == current_family
                 prefix = "❯ " if focused else "  "
                 marker = "● " if is_current else "  "
-                style = "bold fg:#4fc3f7" if focused else (
-                    "fg:#34d399" if is_current else "fg:#d1d5db"
+                style = themed_style("accent", bold=True) if focused else (
+                    themed_style("success") if is_current else themed_style("inactive")
                 )
                 lines.append((style, f"  {prefix}{marker}{family}"))
                 if focused:
@@ -1555,10 +1628,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None:
-            lines.append(("fg:#9ca3af", "  No provider selected"))
+            lines.append((themed_style("subtle"), "  No provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1572,10 +1645,10 @@ class ProviderPanel:
             state=self._model_search,
             placeholder="models",
         )
-        lines.append(("bold fg:#ffffff", f"  Models for {item.provider_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  Models for {item.provider_id}{self._dirty_suffix()}"))
         models = self._visible_models(item)
         lines.append((
-            "fg:#d1d5db",
+            themed_style("inactive"),
             (
                 f"  {len(models)} model"
                 + ("s" if len(models) != 1 else "")
@@ -1587,12 +1660,12 @@ class ProviderPanel:
             message = "  No models configured"
             if self._model_search.has_query:
                 message = "  No matching models"
-            lines.append(("fg:#9ca3af", message))
+            lines.append((themed_style("subtle"), message))
         else:
             for index, model in enumerate(models, start=1):
                 focused = self._selected_model_index == index - 1
                 prefix = "❯" if focused else "·"
-                style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+                style = themed_style("accent", bold=True) if focused else themed_style("inactive")
                 status = _model_status_text(model.enabled)
                 lines.append((style, f"  {prefix} {index}. {model.model_id} · {status}"))
                 if focused:
@@ -1612,10 +1685,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if draft is None:
-            lines.append(("fg:#9ca3af", "  No custom provider selected"))
+            lines.append((themed_style("subtle"), "  No custom provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1624,23 +1697,23 @@ class ProviderPanel:
                 hint="Esc to back",
             )
 
-        lines.append(("bold fg:#ffffff", f"  Custom provider{self._dirty_suffix()}"))
-        lines.append(("fg:#d1d5db", "  User scope · fetch models after saving"))
+        lines.append((themed_style("text", bold=True), f"  Custom provider{self._dirty_suffix()}"))
+        lines.append((themed_style("inactive"), "  User scope · fetch models after saving"))
         lines.append(("", ""))
         for index, field_name in enumerate(CUSTOM_PROVIDER_FIELDS):
             focused = index == self._selected_custom_field_index
             prefix = "❯" if focused else " "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             lines.append((style, f"  {prefix} {_custom_field_label(field_name)}: {self._custom_field_value(draft, field_name, focused)}"))
             if focused:
                 focus_line = len(lines) - 1
         validation_error = self._custom_provider_validation_error(draft)
         if validation_error is not None:
             lines.append(("", ""))
-            lines.append(("fg:#fbbf24", f"  {validation_error}"))
+            lines.append((themed_style("warning"), f"  {validation_error}"))
         hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-S to save · Esc to back"
-        if CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index] == "api_key" and draft.api_key:
-            hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-Y reveal key · Ctrl-S to save · Esc to back"
+        if CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index] == "api_key":
+            hint = "↑↓ to navigate · Type to edit · Enter to toggle/select · Ctrl-Y toggle key · Ctrl-S to save · Esc to back"
         return _compose_panel(
             width=width,
             height=height,
@@ -1661,10 +1734,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if draft is None:
-            lines.append(("fg:#9ca3af", "  No custom provider selected"))
+            lines.append((themed_style("subtle"), "  No custom provider selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1679,20 +1752,22 @@ class ProviderPanel:
             state=self._family_search,
             placeholder="families",
         )
-        lines.append(("bold fg:#ffffff", f"  Choose family{self._dirty_suffix()}"))
-        lines.append(("fg:#d1d5db", f"  {len(self._visible_family_options())} shown · {len(CUSTOM_PROVIDER_FAMILIES)} supported"))
+        lines.append((themed_style("text", bold=True), f"  Choose family{self._dirty_suffix()}"))
+        lines.append((themed_style("inactive"), f"  {len(self._visible_family_options())} shown · {len(CUSTOM_PROVIDER_FAMILIES)} supported"))
         lines.append(("", ""))
 
         families = self._visible_family_options()
         if not families:
-            lines.append(("fg:#9ca3af", "  No matching families"))
+            lines.append((themed_style("subtle"), "  No matching families"))
         else:
             for index, family in enumerate(families):
                 focused = index == self._selected_family_index
                 is_current = family == draft.family
                 prefix = "❯ " if focused else "  "
                 marker = "● " if is_current else "  "
-                style = "bold fg:#4fc3f7" if focused else ("fg:#34d399" if is_current else "fg:#d1d5db")
+                style = themed_style("accent", bold=True) if focused else (
+                    themed_style("success") if is_current else themed_style("inactive")
+                )
                 lines.append((style, f"  {prefix}{marker}{family}"))
                 if focused:
                     focus_line = len(lines) - 1
@@ -1713,10 +1788,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None or model is None:
-            lines.append(("fg:#9ca3af", "  No model selected"))
+            lines.append((themed_style("subtle"), "  No model selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1736,28 +1811,28 @@ class ProviderPanel:
         thinking = "configured" if model.model_options.thinking is not None else "none"
         reasoning_effort = model.model_options.reasoning_effort or "inherit"
         verbosity = model.model_options.verbosity or "inherit"
-        lines.append(("bold fg:#ffffff", f"  {model.model_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("text", bold=True), f"  {model.model_id}{self._dirty_suffix()}"))
         lines.append(("", ""))
-        lines.append(("fg:#d1d5db", f"  Active: {_model_active_value(model.enabled)}"))
-        lines.append(("fg:#d1d5db", f"  Provider: {item.provider_id}"))
-        lines.append(("fg:#d1d5db", f"  Family: {self._effective_provider_family(item)}"))
-        lines.append(("fg:#d1d5db", f"  LiteLLM key: {litellm_key}"))
-        lines.append(("fg:#d1d5db", f"  Mode: {mode}"))
-        lines.append(("fg:#d1d5db", f"  Context window: {context_window}"))
-        lines.append(("fg:#d1d5db", f"  Max output: {max_output}"))
-        lines.append(("fg:#d1d5db", f"  Capabilities: {capabilities}"))
-        lines.append(("fg:#d1d5db", f"  Config features: {config_features}"))
-        lines.append(("fg:#d1d5db", f"  Reasoning effort: {reasoning_effort}"))
-        lines.append(("fg:#d1d5db", f"  Verbosity: {verbosity}"))
-        lines.append(("fg:#d1d5db", f"  Thinking: {thinking}"))
-        lines.append(("fg:#d1d5db", f"  Extra headers: {extra_headers}"))
+        lines.append((themed_style("inactive"), f"  Active: {_model_active_value(model.enabled)}"))
+        lines.append((themed_style("inactive"), f"  Provider: {item.provider_id}"))
+        lines.append((themed_style("inactive"), f"  Family: {self._effective_provider_family(item)}"))
+        lines.append((themed_style("inactive"), f"  LiteLLM key: {litellm_key}"))
+        lines.append((themed_style("inactive"), f"  Mode: {mode}"))
+        lines.append((themed_style("inactive"), f"  Context window: {context_window}"))
+        lines.append((themed_style("inactive"), f"  Max output: {max_output}"))
+        lines.append((themed_style("inactive"), f"  Capabilities: {capabilities}"))
+        lines.append((themed_style("inactive"), f"  Config features: {config_features}"))
+        lines.append((themed_style("inactive"), f"  Reasoning effort: {reasoning_effort}"))
+        lines.append((themed_style("inactive"), f"  Verbosity: {verbosity}"))
+        lines.append((themed_style("inactive"), f"  Thinking: {thinking}"))
+        lines.append((themed_style("inactive"), f"  Extra headers: {extra_headers}"))
         base_url_label = self._provider_base_url_label(item)
         if base_url_label:
-            lines.append(("fg:#d1d5db", f"  Base URL: {base_url_label}"))
+            lines.append((themed_style("inactive"), f"  Base URL: {base_url_label}"))
         for index, (_action, label) in enumerate(self._model_detail_actions(), start=1):
             focused = self._selected_model_detail_action_index == index - 1
             prefix = "❯" if focused else " "
-            style = "bold fg:#4fc3f7" if focused else "fg:#d1d5db"
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
             lines.append((style, f"  {prefix} {index}. {label}"))
             if focused:
                 focus_line = len(lines) - 1
@@ -1780,10 +1855,10 @@ class ProviderPanel:
         lines: list[tuple[str, str]] = []
         focus_line: int | None = None
         if toast_text:
-            lines.append(("fg:#9ca3af", toast_text))
+            lines.append((themed_style("subtle"), toast_text))
             lines.append(("", ""))
         if item is None or model is None:
-            lines.append(("fg:#9ca3af", "  No model selected"))
+            lines.append((themed_style("subtle"), "  No model selected"))
             return _compose_panel(
                 width=width,
                 height=height,
@@ -1798,19 +1873,21 @@ class ProviderPanel:
             state=self._feature_search,
             placeholder="features",
         )
-        lines.append(("bold fg:#ffffff", f"  Features for {model.model_id}{self._dirty_suffix()}"))
-        lines.append(("fg:#d1d5db", f"  {len(tuple(model.features or ()))} selected · {len(MODEL_FEATURE_CHOICES)} available"))
+        lines.append((themed_style("text", bold=True), f"  Features for {model.model_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("inactive"), f"  {len(tuple(model.features or ()))} selected · {len(MODEL_FEATURE_CHOICES)} available"))
         lines.append(("", ""))
         features = self._visible_feature_choices()
         selected = set(model.features or ())
         if not features:
-            lines.append(("fg:#9ca3af", "  No matching features"))
+            lines.append((themed_style("subtle"), "  No matching features"))
         else:
             for index, feature in enumerate(features, start=1):
                 focused = self._selected_feature_index == index - 1
                 prefix = "❯" if focused else "·"
                 marker = "[x]" if feature in selected else "[ ]"
-                style = "bold fg:#4fc3f7" if focused else ("fg:#34d399" if feature in selected else "fg:#d1d5db")
+                style = themed_style("accent", bold=True) if focused else (
+                    themed_style("success") if feature in selected else themed_style("inactive")
+                )
                 lines.append((style, f"  {prefix} {index}. {marker} {feature}"))
                 if focused:
                     focus_line = len(lines) - 1
@@ -1990,12 +2067,12 @@ class ProviderPanel:
 
     def _list_entry_style(self, entry: ProviderListEntry) -> str:
         if entry.kind == "custom_provider":
-            return "fg:#60a5fa"
+            return themed_style("accent")
         if entry.status == "deleted":
-            return "fg:#fca5a5"
+            return themed_style("error")
         if entry.enabled:
-            return "fg:#34d399"
-        return "fg:#9ca3af"
+            return themed_style("success")
+        return themed_style("subtle")
 
     def _request_repaint(self) -> None:
         try:
@@ -2070,7 +2147,7 @@ class ProviderPanel:
         if field_name == "api_base":
             return _render_editable_value(self._configured_provider_api_base(item), focused)
         if field_name == "api_key":
-            if self._is_api_key_revealed():
+            if self._should_show_provider_edit_api_key_plain(item):
                 return _render_editable_value(self._effective_provider_api_key(item), focused)
             return _render_editable_value(
                 _mask_api_key(self._effective_provider_api_key(item)),
@@ -2485,7 +2562,7 @@ class ProviderPanel:
         if field_name == "api_base":
             return _render_editable_value(draft.api_base, focused)
         if field_name == "api_key":
-            if self._is_api_key_revealed():
+            if self._should_show_custom_provider_api_key_plain(draft):
                 return _render_editable_value(draft.api_key, focused)
             return _render_editable_value(_mask_api_key(draft.api_key), focused)
         if field_name == "enabled":
@@ -2498,6 +2575,8 @@ class ProviderPanel:
 
     def _validate_custom_provider_drafts(self) -> None:
         for draft in self._custom_provider_drafts.values():
+            if not draft.provider_id.strip() and not draft.has_values:
+                continue
             error = self._custom_provider_validation_error(draft)
             if error is not None:
                 raise ValueError(error)
@@ -2508,7 +2587,7 @@ class ProviderPanel:
     ) -> str | None:
         provider_id = draft.provider_id.strip()
         if not provider_id:
-            return "Provider ID is required"
+            return "Custom provider is incomplete" if draft.has_values else None
         if draft.family not in CUSTOM_PROVIDER_FAMILIES:
             return f'Family "{draft.family}" is not supported by LiteLLM'
         reserved_existing_ids = self._existing_provider_ids(excluding_key=draft.key)
@@ -2540,26 +2619,36 @@ class ProviderPanel:
     def _can_reveal_api_key(self) -> bool:
         item = self.current_item()
         if self._view == "provider_edit" and item is not None:
-            return (
-                PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index] == "api_key"
-                and bool(self._effective_provider_api_key(item))
-            )
+            return PROVIDER_EDIT_FIELDS[self._selected_provider_edit_field_index] == "api_key"
         draft = self._editing_custom_provider()
-        return (
-            draft is not None
-            and CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index] == "api_key"
-            and bool(draft.api_key)
-        )
+        return draft is not None and CUSTOM_PROVIDER_FIELDS[self._selected_custom_field_index] == "api_key"
+
+    def _should_show_provider_edit_api_key_plain(self, item: ProviderPanelItem) -> bool:
+        if self._api_key_visibility_override is not None:
+            return self._api_key_visibility_override
+        return not bool(item.api_key or "")
+
+    def _should_show_custom_provider_api_key_plain(self, draft: CustomProviderDraft) -> bool:
+        if self._api_key_visibility_override is not None:
+            return self._api_key_visibility_override
+        return True
 
     def _hide_api_key_reveal(self) -> None:
-        self._api_key_reveal_until = 0.0
-        task = self._api_key_reveal_task
-        if task is not None and not task.done():
-            task.cancel()
-        self._api_key_reveal_task = None
+        self._api_key_visibility_override = None
 
     def _is_api_key_revealed(self) -> bool:
-        return self._api_key_reveal_until > time.monotonic()
+        return self._is_api_key_visible()
+
+    def _is_api_key_visible(self) -> bool:
+        if self._view == "provider_edit":
+            item = self.current_item()
+            if item is None:
+                return False
+            return self._should_show_provider_edit_api_key_plain(item)
+        draft = self._editing_custom_provider()
+        if draft is None:
+            return False
+        return self._should_show_custom_provider_api_key_plain(draft)
 
 
 async def build_provider_snapshot() -> ProviderPanelSnapshot:
@@ -2640,6 +2729,10 @@ def _render_editable_value(value: str, focused: bool) -> str:
     return content
 
 
+def _normalize_panel_pasted_text(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "")
+
+
 def _compose_panel(
     *,
     width: int,
@@ -2650,73 +2743,14 @@ def _compose_panel(
     focus_line: int | None = None,
     pinned_top_line_count: int = 0,
 ) -> FormattedText:
-    visible_lines = _scroll_lines(
-        lines=lines,
-        max_lines=_panel_body_window_size(height),
-        focus_line=focus_line,
-        pinned_top_line_count=pinned_top_line_count,
+    return PromptLocalPanelFormatter.compose(
+        spec=PromptLocalPanelSpec(
+            width=width,
+            height=height,
+            lines=lines,
+            hint=hint,
+            focus_line=focus_line,
+            pinned_top_line_count=pinned_top_line_count,
+        ),
+        input_frame=input_frame,
     )
-    parts: list[tuple[str, str]] = []
-    parts.extend((fragment[0], fragment[1]) for fragment in input_frame.render_top_border_formatted(width))
-    if visible_lines:
-        parts.append(("", "\n"))
-        for index, (style, line) in enumerate(visible_lines):
-            parts.append((style, _truncate(line, width)))
-            if index != len(visible_lines) - 1:
-                parts.append(("", "\n"))
-    parts.append(("", "\n\n"))
-    parts.append(("fg:#6b7280", _truncate(f"  {hint}", width)))
-    return FormattedText(parts)
-
-
-def _panel_body_window_size(height: int) -> int:
-    return min(18, max(height - 6, 3))
-
-
-def _scroll_lines(
-    *,
-    lines: list[tuple[str, str]],
-    max_lines: int,
-    focus_line: int | None,
-    pinned_top_line_count: int = 0,
-) -> list[tuple[str, str]]:
-    if len(lines) <= max_lines:
-        return lines
-
-    if 0 < pinned_top_line_count < max_lines:
-        pinned = lines[:pinned_top_line_count]
-        body_lines = lines[pinned_top_line_count:]
-        if not body_lines:
-            return pinned[:max_lines]
-
-        body_window = max_lines - pinned_top_line_count
-        body_focus = None
-        if focus_line is not None and focus_line >= pinned_top_line_count:
-            body_focus = focus_line - pinned_top_line_count
-        body_visible = _scroll_lines(
-            lines=body_lines,
-            max_lines=body_window,
-            focus_line=body_focus,
-            pinned_top_line_count=0,
-        )
-        return list(pinned) + body_visible
-
-    target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-    start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-    end = start + max_lines
-
-    visible = list(lines[start:end])
-    if start > 0 and visible:
-        visible[0] = ("fg:#6b7280", "  ↑")
-    if end < len(lines) and visible:
-        visible[-1] = ("fg:#6b7280", "  ↓")
-    return visible
-
-
-def _truncate(text: str, width: int) -> str:
-    limit = max(width, 1)
-    if len(text) <= limit:
-        return text
-    if limit <= 1:
-        return text[:1]
-    return text[: limit - 1] + "…"

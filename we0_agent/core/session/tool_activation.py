@@ -45,10 +45,26 @@ class ToolActivationManager:
     @staticmethod
     def _collect_names(messages: Sequence["MessageWithParts"]) -> set[str]:
         """从当前会话上下文里提取仍然有效的 tool_reference 工具名。"""
-        from we0_agent.core.session.message import ToolPart, ToolStateCompleted
+        from we0_agent.core.session.message import (
+            AssistantMessage,
+            CompactionSummaryMetadata,
+            ToolPart,
+            ToolStateCompleted,
+        )
 
         names: set[str] = set()
         for mwp in messages:
+            if isinstance(mwp.info, AssistantMessage):
+                metadata = mwp.info.metadata or {}
+                if isinstance(metadata, dict):
+                    try:
+                        parsed = CompactionSummaryMetadata.model_validate(metadata)
+                    except Exception:
+                        parsed = None
+                    if parsed is not None:
+                        for name in parsed.pre_compact_discovered_tools or []:
+                            if isinstance(name, str) and name.strip():
+                                names.add(name.strip())
             for part in mwp.parts:
                 if not isinstance(part, ToolPart):
                     continue
@@ -78,10 +94,15 @@ class ToolActivationManager:
           {"tool_references": ["get_weather"]}
         """
         from we0_agent.core.session.session import Session
-        from we0_agent.core.session.helper.loop_helper import filter_compacted
+        from we0_agent.core.session.helper.loop_helper import (
+            CompactionModelHistoryBuilder,
+            filter_compacted,
+        )
 
-        history = filter_compacted(list(messages)) if messages is not None else filter_compacted(
-            await Session.stream_messages(session_id)
+        session_history = list(messages) if messages is not None else await Session.stream_messages(session_id)
+        history = CompactionModelHistoryBuilder.build(
+            current_messages=filter_compacted(session_history),
+            session_messages=session_history,
         )
         names = self._collect_names(history)
         if names:

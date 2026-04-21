@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from we0_agent.common.constants.constants import Constants, ToolAccess, ToolAccessSource
 from we0_agent.core.config.layered_config import LayeredConfigHelper
-from we0_agent.core.log import current_log_file
+from we0_agent.core.log.log import current_log_file
 
 
 class ToolFilterConfig(BaseModel):

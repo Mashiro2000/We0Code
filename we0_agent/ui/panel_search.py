@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from we0_agent.ui.theme_tokens import style as themed_style
+
 SEARCH_CURSOR = "█"
 SEARCH_BOX_LINE_COUNT = 6
 
@@ -90,13 +92,13 @@ class PanelSearchRenderer:
         )
         visible = PanelSearchRenderer._fit(content, inner_width - 4)
         padding = max(inner_width - 4 - len(visible), 0)
-        content_style = "fg:#6b7280" if is_placeholder else "fg:#d1d5db"
+        content_style = themed_style("subtle") if is_placeholder else themed_style("inactive")
 
-        lines.append(("fg:#6b7280", f"  ╭{'─' * inner_width}╮"))
+        lines.append((themed_style("subtle"), f"  ╭{'─' * inner_width}╮"))
         lines.append((content_style, f"  │ ⌕ {visible}{' ' * padding} │"))
-        lines.append(("fg:#6b7280", f"  ╰{'─' * inner_width}╯"))
+        lines.append((themed_style("subtle"), f"  ╰{'─' * inner_width}╯"))
         lines.append(("", ""))
-        lines.append(("fg:#6b7280", f"  {PanelSearchRenderer.instruction_text(state)}"))
+        lines.append((themed_style("subtle"), f"  {PanelSearchRenderer.instruction_text(state)}"))
         lines.append(("", ""))
 
     @staticmethod

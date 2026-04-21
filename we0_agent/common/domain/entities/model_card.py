@@ -19,6 +19,8 @@ ModelKind = Literal[
     "image_generation",
     "chat",
     "audio_transcription",
+    "audio_speech",
+    "audio_generation",
     "responses",
 ]
 ModelFeature = Literal["defer_loading"]
@@ -196,6 +198,12 @@ class ModelCard(BaseModel):
                 labels.append(descriptor.label)
         return tuple(labels)
 
+    def supports_prompt_caching(self) -> bool:
+        info = self.get_info()
+        if info is None:
+            return False
+        return info.get("supports_prompt_caching") is True
+
     def resolve_max_tokens(self, requested: int | None = None) -> int | None:
         if requested is not None:
             return requested
@@ -234,6 +242,9 @@ class ProviderCard(BaseModel):
     family: str = Field(..., description="family (e.g. openai, anthropic)")
     base_url: str | None = Field(default=None, description="provider api base url")
     api_key: str | None = Field(default=None, description="provider api key")
+    auth_style: Literal["x_api_key", "bearer"] | None = Field(
+        default=None, description="override auth style for API calls (x_api_key or bearer)"
+    )
     enabled: bool = False
     priority: int = Field(
         default=100,
