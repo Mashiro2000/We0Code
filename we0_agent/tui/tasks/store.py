@@ -75,6 +75,30 @@ class _RuntimeCacheEntry:
     state: TeamRuntimeState | None
 
 
+@dataclass(slots=True)
+class _TaskTokenProgressAccumulator:
+    latest_input_tokens: int = 0
+    cumulative_output_tokens: int = 0
+    fallback_total_tokens: int = 0
+
+    def add(self, tokens: object) -> None:
+        input_tokens, output_tokens, total_tokens = _progress_token_components_from_dict(tokens)
+        if input_tokens > 0 or output_tokens > 0:
+            if input_tokens > 0:
+                self.latest_input_tokens = input_tokens
+            self.cumulative_output_tokens += output_tokens
+            self.fallback_total_tokens = max(self.fallback_total_tokens, total_tokens)
+            return
+        self.fallback_total_tokens = max(self.fallback_total_tokens, total_tokens)
+
+    @property
+    def total(self) -> int:
+        progressed = self.latest_input_tokens + self.cumulative_output_tokens
+        if progressed > 0:
+            return progressed
+        return self.fallback_total_tokens
+
+
 class TaskStore:
     def __init__(
             self,
@@ -420,7 +444,7 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
     tool_counts_by_message: dict[str, set[str]] = defaultdict(set)
     dream_files_touched: list[str] = []
     seen_dream_files: set[str] = set()
-    token_count = 0
+    token_progress = _TaskTokenProgressAccumulator()
     messages_by_id: dict[str, Message] = {}
     message_order: list[str] = []
     parts_by_message: dict[str, OrderedDict[str, Part]] = defaultdict(OrderedDict)
@@ -477,8 +501,7 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
             continue
 
         if part_type == "step-finish":
-            tokens = data.get("tokens") or {}
-            token_count += _token_total_from_dict(tokens)
+            token_progress.add(data.get("tokens") or {})
             continue
 
         if part_type != "tool":
@@ -520,7 +543,7 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
         preview_lines=tuple(preview_lines[-3:]),
         recent_tools=recent_tools,
         tool_use_count=len(tool_states),
-        token_count=token_count,
+        token_count=token_progress.total,
         dream_phase="updating" if dream_files_touched else "starting",
         dream_files_touched=tuple(dream_files_touched),
         dream_turns=tuple(dream_turns),
@@ -596,6 +619,30 @@ def _token_total_from_dict(tokens: object) -> int:
         + _safe_int(cache_dict.get("write")),
         0,
     )
+
+
+def _progress_token_components_from_dict(tokens: object) -> tuple[int, int, int]:
+    total_tokens = _token_total_from_dict(tokens)
+    if not isinstance(tokens, dict):
+        return 0, 0, total_tokens
+
+    token_map: dict[str, object] = {str(key): value for key, value in tokens.items()}
+    cache = token_map.get("cache")
+    cache_dict: dict[str, object] = (
+        {str(key): value for key, value in cache.items()}
+        if isinstance(cache, dict)
+        else {}
+    )
+    input_tokens = (
+        _safe_int(token_map.get("input"))
+        + _safe_int(cache_dict.get("read"))
+        + _safe_int(cache_dict.get("write"))
+    )
+    output_tokens = (
+        _safe_int(token_map.get("output"))
+        + _safe_int(token_map.get("reasoning"))
+    )
+    return input_tokens, output_tokens, total_tokens
 
 
 def _split_prompt_lines(text: str) -> list[str]:

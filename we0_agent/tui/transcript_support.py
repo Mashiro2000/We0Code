@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 from hashlib import md5
 from html import unescape
+from typing import Any
 
 from rich.console import Group, RenderableType
 from rich.text import Text
@@ -22,6 +24,7 @@ _TEAM_MESSAGE_BLOCK_RE = re.compile(
     re.DOTALL,
 )
 _TEAM_MESSAGE_ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
+
 
 def visible_messages(
         messages: list[MessageWithParts],
@@ -45,7 +48,17 @@ def visible_messages(
                     break
                 keep_parts.append(part)
             if keep_parts:
-                visible.append(MessageWithParts(info=msg.info, parts=keep_parts))
+                info = msg.info
+                if (
+                        isinstance(info, AssistantMessage)
+                        and not any(isinstance(part, StepFinishPart) for part in keep_parts)
+                ):
+                    info = info.model_copy(update={
+                        "finish": None,
+                        "tokens": Tokens(),
+                        "cost": 0.0,
+                    })
+                visible.append(MessageWithParts(info=info, parts=keep_parts))
         break
 
     if not found_boundary:
@@ -53,23 +66,114 @@ def visible_messages(
     return visible
 
 
+class SessionContextTokenCounter:
+    @staticmethod
+    def visible_total(
+            messages: list[MessageWithParts],
+            revert: SessionRevert | None,
+    ) -> int:
+        return SessionContextTokenCounter.count(
+            SessionContextTokenCounter._visible_context_messages(messages, revert)
+        )
+
+    @staticmethod
+    def count(messages: list[MessageWithParts]) -> int:
+        usage_index = SessionContextTokenCounter._last_tracked_usage_index(
+            messages,
+            floor_index=SessionContextTokenCounter._baseline_floor_index(messages),
+        )
+        if usage_index < 0:
+            return SessionContextTokenCounter._estimate_message_payload(messages)
+
+        assistant_info = messages[usage_index].info
+        if not isinstance(assistant_info, AssistantMessage):
+            return SessionContextTokenCounter._estimate_message_payload(messages)
+
+        baseline = TokenUsageReader.score(assistant_info.tokens)
+        if baseline <= 0:
+            return SessionContextTokenCounter._estimate_message_payload(messages)
+
+        return baseline + SessionContextTokenCounter._estimate_message_payload(
+            messages[usage_index + 1:]
+        )
+
+    @staticmethod
+    def _visible_context_messages(
+            messages: list[MessageWithParts],
+            revert: SessionRevert | None,
+    ) -> list[MessageWithParts]:
+        visible = visible_messages(messages, revert)
+
+        from we0_agent.core.session.helper.loop_helper import filter_compacted
+
+        return filter_compacted(visible)
+
+    @staticmethod
+    def _baseline_floor_index(messages: list[MessageWithParts]) -> int:
+        from we0_agent.core.session.helper.loop_helper import CompactionModelHistoryBuilder
+
+        boundary = CompactionModelHistoryBuilder._latest_boundary(messages)
+        if boundary is None:
+            return 0
+        return boundary.summary_index + 1
+
+    @staticmethod
+    def _last_tracked_usage_index(
+            messages: list[MessageWithParts],
+            *,
+            floor_index: int = 0,
+    ) -> int:
+        for index in range(len(messages) - 1, floor_index - 1, -1):
+            if SessionContextTokenCounter._has_visible_tracked_usage(messages[index]):
+                return index
+        return -1
+
+    @staticmethod
+    def _has_visible_tracked_usage(message: MessageWithParts) -> bool:
+        info = message.info
+        if not isinstance(info, AssistantMessage):
+            return False
+        if info.error is not None or not info.finish:
+            return False
+        if int(info.tokens.input or 0) <= 0 and TokenUsageReader.score(info.tokens) <= 0:
+            return False
+        return any(isinstance(part, StepFinishPart) for part in message.parts)
+
+    @staticmethod
+    def _estimate_message_payload(messages: list[MessageWithParts]) -> int:
+        if not messages:
+            return 0
+
+        from we0_agent.core.session.helper.loop_helper import messages_to_model
+
+        model_messages = messages_to_model(messages)
+        return sum(
+            SessionContextTokenCounter._estimate_payload_tokens(item)
+            for item in model_messages
+        )
+
+    @staticmethod
+    def _estimate_payload_tokens(payload: Any) -> int:
+        if payload is None:
+            return 0
+        if isinstance(payload, str):
+            return SessionContextTokenCounter._estimate_tokens(payload)
+        try:
+            serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        except TypeError:
+            serialized = str(payload)
+        return SessionContextTokenCounter._estimate_tokens(serialized)
+
+    @staticmethod
+    def _estimate_tokens(text: str) -> int:
+        return max(1, len(text) // 4)
+
+
 def visible_token_total(
         messages: list[MessageWithParts],
         revert: SessionRevert | None,
 ) -> int:
-    total = 0
-    for item in visible_messages(messages, revert):
-        if not isinstance(item.info, AssistantMessage):
-            continue
-        step_finish = next(
-            (part for part in reversed(item.parts) if isinstance(part, StepFinishPart)),
-            None,
-        )
-        if step_finish is not None:
-            total += _extract_tokens_total(step_finish.tokens)
-            continue
-        total += _extract_tokens_total(item.info.tokens)
-    return total
+    return SessionContextTokenCounter.visible_total(messages, revert)
 
 
 async def load_session_visible_token_total(session_id: str) -> int:
@@ -78,7 +182,7 @@ async def load_session_visible_token_total(session_id: str) -> int:
         return 0
     info = Session.from_row(row)
     messages = await Session.stream_messages(session_id)
-    return visible_token_total(messages, revert=info.revert)
+    return SessionContextTokenCounter.visible_total(messages, revert=info.revert)
 
 
 def render_user_message_with_images(text: str, image_labels: list[str]) -> RenderableType:
@@ -160,7 +264,3 @@ def _resolve_member_color(
 def _display_teammate_name(agent_name: str) -> str:
     normalized = agent_name.strip()
     return normalized or "teammate"
-
-
-def _extract_tokens_total(tokens: Tokens | None) -> int:
-    return TokenUsageReader.visible_total(tokens)

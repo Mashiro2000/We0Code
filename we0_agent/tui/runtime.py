@@ -1151,7 +1151,7 @@ class TuiBackendAdapter:
             config = await Session.get_config(session_id)
             permission_mode = config.permission_mode
         last_user_agent = await Session.get_last_user_agent(session_id) if session_id else None
-        tokens = await load_session_visible_token_total(session_id) if session_id else 0
+        tokens = await load_session_visible_token_total(transcript_session_id) if transcript_session_id else 0
         pending_permissions = self._pending_permissions(session_id)
         pending_questions = self._pending_questions(session_id)
         pending_teammate_notices = self._pending_teammate_notices(session_id)

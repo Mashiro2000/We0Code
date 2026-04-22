@@ -401,15 +401,6 @@ class ReplComposerController:
                     state.footer_hint = "Ctrl-X adds :L line selector"
                     return
 
-            mention_fragment = LocalFileMentionCompleter._extract_fragment(text_before_cursor)
-            if mention_fragment is not None:
-                state.footer_hint = "Tab autocompletes @file mentions"
-                return
-
-        if ReplComposerController.is_root_slash_context(text_before_cursor):
-            state.footer_hint = "Tab autocompletes slash commands"
-            return
-
         if composer.buffer.text.strip():
             state.footer_hint = ""
             return

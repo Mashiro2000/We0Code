@@ -58,6 +58,7 @@ class ReplLayoutFactory:
     @staticmethod
     def build(screen: ReplScreen) -> Application[None]:
         top_flex_region = ReplLayoutFactory._build_top_flex_region(screen)
+        prompt_picker_modal = ReplLayoutFactory._build_prompt_floating_picker_modal(screen)
         filter_modal = ReplLayoutFactory._build_root_modal(
             lambda: ReplLayoutFactory._build_root_filter_modal_content(screen),
             max_height=ReplLayoutFactory._root_modal_max_height(),
@@ -173,6 +174,7 @@ class ReplLayoutFactory:
         root = FloatContainer(
             content=fullscreen_shell,
             floats=ReplLayoutFactory._build_root_modal_floats(
+                prompt_picker_modal=prompt_picker_modal,
                 filter_modal=filter_modal,
                 theme_modal=theme_modal,
                 generic_modal=generic_modal,
@@ -282,6 +284,7 @@ class ReplLayoutFactory:
     @staticmethod
     def _build_root_modal_floats(
         *,
+        prompt_picker_modal: ConditionalContainer,
         filter_modal: ConditionalContainer,
         theme_modal: ConditionalContainer,
         generic_modal: ConditionalContainer,
@@ -289,6 +292,7 @@ class ReplLayoutFactory:
         question_modal: ConditionalContainer,
     ) -> list[Float]:
         return [
+            ReplLayoutFactory._modal_sheet_float(prompt_picker_modal, z_index=6),
             ReplLayoutFactory._modal_sheet_float(filter_modal),
             ReplLayoutFactory._modal_sheet_float(theme_modal),
             ReplLayoutFactory._modal_sheet_float(generic_modal),
@@ -297,13 +301,22 @@ class ReplLayoutFactory:
         ]
 
     @staticmethod
-    def _modal_sheet_float(content: ConditionalContainer) -> Float:
+    def _modal_sheet_float(content: ConditionalContainer, *, z_index: int = 10) -> Float:
         return Float(
             content=content,
             left=0,
             right=0,
             bottom=0,
-            z_index=10,
+            z_index=z_index,
+        )
+
+    @staticmethod
+    def _build_prompt_floating_picker_modal(screen: ReplScreen) -> ConditionalContainer:
+        return ConditionalContainer(
+            DynamicContainer(
+                lambda: ReplLayoutFactory._build_prompt_local_picker_overlay(screen)
+            ),
+            filter=Condition(lambda: ReplLayoutFactory._show_prompt_floating_picker(screen)),
         )
 
     @staticmethod
@@ -572,7 +585,7 @@ class ReplLayoutFactory:
                 ],
                 style="class:panel.composer",
             )
-        if screen._prompt_local_picker_active():
+        if screen._prompt_docked_picker_active():
             return HSplit(
                 [
                     ConditionalContainer(
@@ -810,17 +823,16 @@ class ReplLayoutFactory:
 
     @staticmethod
     def _build_prompt_local_picker_overlay(screen: ReplScreen) -> HSplit:
-        if screen._state.overlay.kind == "theme_picker":
-            return ReplLayoutFactory._build_prompt_local_theme_overlay(screen)
         if screen._state.overlay.kind == "rewind_mode":
             return ReplLayoutFactory._build_prompt_local_rewind_overlay(screen)
         return HSplit(
             [
                 PaneChrome.padded(
-                    DynamicContainer(
-                        lambda: ReplLayoutFactory._build_prompt_local_picker_overlay_content(
-                            screen
-                        )
+                    Window(
+                        content=screen._overlay_picker_control,
+                        wrap_lines=False,
+                        always_hide_cursor=True,
+                        style="class:panel.composer",
                     ),
                     padding=screen._BOTTOM_INSET,
                     style="class:panel.composer",
@@ -836,17 +848,9 @@ class ReplLayoutFactory:
 
     @staticmethod
     def _prompt_local_picker_title_style(screen: ReplScreen) -> str:
-        if screen._state.overlay.kind == "model_picker":
-            return "class:prompt.local_picker.title.model"
         if screen._state.overlay.kind == "rewind_mode":
             return "class:prompt.local_picker.title.rewind"
         return "class:prompt.local_picker.title"
-
-    @staticmethod
-    def _prompt_picker_overlay_title_style(screen: ReplScreen) -> str:
-        if screen._state.overlay.kind == "command_palette":
-            return "class:overlay.title.picker"
-        return "class:overlay.title"
 
     @staticmethod
     def _root_picker_modal_title_style(screen: ReplScreen) -> str:
@@ -991,60 +995,6 @@ class ReplLayoutFactory:
         return HSplit(children, style="class:overlay.modal")
 
     @staticmethod
-    def _build_prompt_local_theme_overlay(screen: ReplScreen) -> HSplit:
-        layout_state = screen._prompt_local_picker_layout_state()
-        children: list[AnyContainer] = []
-        if layout_state.show_title:
-            children.extend(
-                [
-                    Window(
-                        height=1,
-                        char="─",
-                        dont_extend_height=True,
-                        style="class:theme.picker.divider",
-                    ),
-                    Window(
-                        content=FormattedTextControl(screen._render_overlay_title),
-                        height=1,
-                        dont_extend_height=True,
-                        style="class:theme.picker.title",
-                    ),
-                    ReplLayoutFactory._title_body_gap("class:prompt.local_picker.body"),
-                ]
-            )
-        if layout_state.body_height > 0:
-            children.append(
-                Window(
-                    content=screen._overlay_picker_control,
-                    height=Dimension(
-                        min=layout_state.body_height,
-                        max=layout_state.body_height,
-                        preferred=layout_state.body_height,
-                    ),
-                    dont_extend_height=True,
-                    align=WindowAlign.LEFT,
-                    wrap_lines=True,
-                    style="class:prompt.local_picker.body",
-                )
-            )
-        owner = HSplit(children, style="class:prompt.local_picker.body")
-        return HSplit(
-            [
-                PaneChrome.padded(
-                    owner,
-                    padding=screen._BOTTOM_INSET,
-                    style="class:panel.composer",
-                ),
-            ],
-            height=Dimension(
-                min=max(screen._prompt_local_picker_height(), 1),
-                max=max(screen._prompt_local_picker_height(), 1),
-                preferred=max(screen._prompt_local_picker_height(), 1),
-            ),
-            style="class:panel.composer",
-        )
-
-    @staticmethod
     def _build_prompt_local_rewind_overlay(screen: ReplScreen) -> HSplit:
         layout_state = screen._prompt_local_picker_layout_state()
         children: list[AnyContainer] = []
@@ -1117,173 +1067,6 @@ class ReplLayoutFactory:
                 )
             )
         return HSplit(children, style="class:prompt.local_picker.body")
-
-    @staticmethod
-    def _build_prompt_local_picker_overlay_content(screen: ReplScreen) -> HSplit:
-        layout_state = screen._prompt_local_picker_layout_state()
-        if screen._state.overlay.kind == "model_picker":
-            children = []
-            if layout_state.show_title:
-                children.append(
-                    Window(
-                        height=1,
-                        char="─",
-                        dont_extend_height=True,
-                        style="class:composer.divider",
-                    )
-                )
-                children.append(
-                    Window(
-                        content=FormattedTextControl(screen._render_overlay_title),
-                        height=1,
-                        dont_extend_height=True,
-                        style=ReplLayoutFactory._prompt_local_picker_title_style(screen),
-                    )
-                )
-                children.append(
-                    ReplLayoutFactory._title_body_gap("class:panel.composer")
-                )
-            if layout_state.body_height > 0:
-                children.append(
-                    Window(
-                        content=screen._overlay_picker_control,
-                        height=Dimension(
-                            min=layout_state.body_height,
-                            max=layout_state.body_height,
-                            preferred=layout_state.body_height,
-                        ),
-                        dont_extend_height=True,
-                        align=WindowAlign.LEFT,
-                        wrap_lines=True,
-                        style="class:prompt.local_picker.body",
-                    )
-                )
-            search_owner = ReplLayoutFactory._build_prompt_local_picker_search_owner(screen)
-            if search_owner is not None:
-                children.insert(
-                    0 if not layout_state.show_title else 3,
-                    search_owner,
-                )
-            if layout_state.show_hint:
-                if layout_state.body_height > 0:
-                    children.append(
-                        Window(
-                            height=1,
-                            dont_extend_height=True,
-                            style="class:panel.composer",
-                        )
-                    )
-                children.append(
-                    Window(
-                        content=FormattedTextControl(screen._prompt_local_picker_hint_text),
-                        height=1,
-                        dont_extend_height=True,
-                        style="class:prompt.local_picker.hint",
-                    )
-                )
-            return HSplit(
-                children,
-                height=Dimension(
-                    min=max(screen._prompt_local_picker_height(), 1),
-                    max=max(screen._prompt_local_picker_height(), 1),
-                    preferred=max(screen._prompt_local_picker_height(), 1),
-                ),
-                style="class:panel.composer",
-            )
-        children = []
-        if layout_state.show_title:
-            children.append(
-                Window(
-                    content=FormattedTextControl(screen._render_overlay_title),
-                    height=1,
-                    dont_extend_height=True,
-                    style=ReplLayoutFactory._prompt_picker_overlay_title_style(screen),
-                )
-            )
-            children.append(
-                ReplLayoutFactory._title_body_gap("class:panel.composer")
-            )
-        search_owner = ReplLayoutFactory._build_prompt_local_picker_search_owner(screen)
-        if search_owner is not None:
-            children.append(search_owner)
-        results_owner = ReplLayoutFactory._build_prompt_local_picker_results_owner(screen)
-        if results_owner is not None:
-            children.append(results_owner)
-        if layout_state.show_hint:
-            children.append(
-                Window(
-                    content=FormattedTextControl(screen._prompt_local_picker_hint_text),
-                    height=1,
-                    dont_extend_height=True,
-                    style="class:overlay.hint",
-                )
-            )
-        if not children:
-            children.append(
-                Window(
-                    height=Dimension(min=0, max=0, preferred=0),
-                    dont_extend_height=True,
-                    style="class:panel.composer",
-                )
-            )
-        return HSplit(
-            children,
-            height=Dimension(
-                min=max(screen._prompt_local_picker_height(), 1),
-                max=max(screen._prompt_local_picker_height(), 1),
-                preferred=max(screen._prompt_local_picker_height(), 1),
-            ),
-            style="class:panel.composer",
-        )
-
-    @staticmethod
-    def _build_prompt_local_picker_search_owner(screen: ReplScreen):
-        layout_state = screen._prompt_local_picker_layout_state()
-        if layout_state.search_mode == "hidden":
-            return None
-        if layout_state.search_mode == "section":
-            return PaneChrome.section(
-                title=" Search ",
-                body=screen._palette_field,
-            )
-        return VSplit(
-            [
-                Window(
-                    content=FormattedTextControl(lambda: "/"),
-                    width=2,
-                    dont_extend_width=True,
-                    style="class:overlay.body",
-                ),
-                screen._palette_field,
-            ],
-            padding=1,
-            style="class:overlay.body",
-        )
-
-    @staticmethod
-    def _build_prompt_local_picker_results_owner(screen: ReplScreen):
-        if not screen._prompt_local_picker_has_results():
-            return None
-        layout_state = screen._prompt_local_picker_layout_state()
-        body = Window(
-            content=screen._overlay_picker_control,
-            height=Dimension(
-                min=max(layout_state.body_height, 1),
-                max=max(layout_state.body_height, 1),
-                preferred=max(layout_state.body_height, 1),
-            ),
-            dont_extend_height=True,
-            align=WindowAlign.LEFT,
-            wrap_lines=True,
-            style="class:overlay.body",
-        )
-        if layout_state.results_mode == "section":
-            return PaneChrome.section(
-                title=lambda: screen._prompt_local_picker_section_title(),
-                body=body,
-                padding=0,
-            )
-        return body
 
     @staticmethod
     def _build_prompt_frame(screen: ReplScreen, body) -> HSplit:
@@ -1670,6 +1453,10 @@ class ReplLayoutFactory:
             and screen._state.screen_mode == "transcript"
             and screen._state.overlay.kind == "theme_picker"
         )
+
+    @staticmethod
+    def _show_prompt_floating_picker(screen: ReplScreen) -> bool:
+        return screen._prompt_floating_picker_active()
 
 
 class ReplStyleFactory:

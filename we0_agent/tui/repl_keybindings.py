@@ -722,8 +722,12 @@ class ReplKeyBindingsFactory:
         def _slash_or_search(event) -> None:
             if screen._state.overlay.visible and screen._state.overlay.kind == "model_picker":
                 screen._clear_pending_escape()
-                screen._state.overlay.search_active = True
-                screen._focus_palette()
+                if screen._prompt_local_model_picker_active():
+                    screen._start_prompt_local_model_picker_search()
+                    screen._focus_overlay_picker()
+                else:
+                    screen._state.overlay.search_active = True
+                    screen._focus_palette()
                 event.app.invalidate()
                 return
             if screen._state.screen_mode == "transcript":
@@ -2516,6 +2520,11 @@ class ReplKeyBindingsFactory:
                 event.app.invalidate()
                 return
             if screen._state.overlay.visible and screen._state.overlay.kind == "model_picker":
+                if screen._prompt_local_model_picker_search_active():
+                    screen._prompt_local_model_picker_accept_search()
+                    screen._focus_overlay_picker()
+                    event.app.invalidate()
+                    return
                 async def _apply_model_picker() -> None:
                     await screen._apply_model_picker_selection()
 
@@ -2861,6 +2870,8 @@ class ReplKeyBindingsFactory:
         if application is None:
             return False
         current_control = application.layout.current_control
+        if screen._prompt_local_model_picker_active() and current_control is screen._overlay_picker_control:
+            return True
         return current_control in {
             screen._btw_panel_control,
             screen._config_panel_control,

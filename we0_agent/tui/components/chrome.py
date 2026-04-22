@@ -141,24 +141,37 @@ class PromptFooterFormatter:
     def prompt_rows(state: ReplViewState) -> tuple[PromptFooterRow, ...]:
         message_fragments = FooterContextFormatter.prompt_message_fragments(state)
         if message_fragments:
-            return (PromptFooterRow(tuple(message_fragments)),)
+            return PromptFooterFormatter._with_right_fragments(
+                (PromptFooterRow(tuple(message_fragments)),),
+                state,
+            )
         bash_mode_fragments = FooterContextFormatter.bash_mode_fragments(state)
         if bash_mode_fragments:
-            return (PromptFooterRow(tuple(bash_mode_fragments)),)
+            return PromptFooterFormatter._with_right_fragments(
+                (PromptFooterRow(tuple(bash_mode_fragments)),),
+                state,
+            )
         left_rows = PromptFooterFormatter._normalized_left_rows(state)
-        if not left_rows:
-            return ()
+        return PromptFooterFormatter._with_right_fragments(left_rows, state)
+
+    @staticmethod
+    def _with_right_fragments(
+            rows: tuple[PromptFooterRow, ...],
+            state: ReplViewState,
+    ) -> tuple[PromptFooterRow, ...]:
         right_fragments = tuple(PromptFooterRightSideFormatter.fragments(state))
         if not right_fragments:
-            return left_rows
-        rows: list[PromptFooterRow] = []
-        for index, row in enumerate(left_rows):
-            rows.append(PromptFooterRow(
+            return rows
+        if not rows:
+            return (PromptFooterRow((), right_fragments=right_fragments),)
+        rendered_rows: list[PromptFooterRow] = []
+        for index, row in enumerate(rows):
+            rendered_rows.append(PromptFooterRow(
                 row.left_fragments,
-                right_fragments=right_fragments if index == len(left_rows) - 1 else (),
+                right_fragments=right_fragments if index == len(rows) - 1 else (),
                 kind=row.kind,
             ))
-        return tuple(rows)
+        return tuple(rendered_rows)
 
     @staticmethod
     def prompt_row(state: ReplViewState, row_index: int) -> PromptFooterRow:
@@ -412,7 +425,10 @@ class PromptHistorySearchRowFormatter:
 class PromptFooterRightSideFormatter:
     @staticmethod
     def fragments(state: ReplViewState) -> list[tuple[str, str]]:
-        return FooterStatusFormatter.secondary_fragments(state)
+        count = max(int(state.context_tokens or 0), 0)
+        if count <= 0:
+            return []
+        return [("class:prompt.footer.meta", f"{count} tokens")]
 
 
 class ModeIndicatorFormatter:

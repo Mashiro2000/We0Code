@@ -45,10 +45,23 @@ def _token_total(tokens: Tokens | None) -> int:
     return TokenUsageReader.score(tokens)
 
 
+def _progress_token_components(tokens: Tokens | None) -> tuple[int, int, int]:
+    if tokens is None:
+        return 0, 0, 0
+
+    input_tokens = (
+        int(tokens.input or 0)
+        + int(tokens.cache.read or 0)
+        + int(tokens.cache.write or 0)
+    )
+    output_tokens = int(tokens.output or 0) + int(tokens.reasoning or 0)
+    return input_tokens, output_tokens, _token_total(tokens)
+
+
 class AgentOutputWriter:
     """
     订阅指定 session 的 Bus 事件，把消息/part 写入 JSONL output 文件。
-    同时累计实时 tool_use_count 和 total_tokens（供 TaskOutput / tasks panel 展示）。
+    同时累计实时 tool_use_count 和 progress_tokens（供 TaskOutput / tasks panel 展示）。
 
     用法：
         writer = AgentOutputWriter(session_id, output_file)
@@ -68,6 +81,8 @@ class AgentOutputWriter:
         self.output_file = output_file
         self.tool_use_count: int = 0
         self.total_tokens: int = 0
+        self._latest_input_tokens: int = 0
+        self._cumulative_output_tokens: int = 0
         self._on_progress = on_progress
         self._un_subs: list[Callable[[], None]] = []
         self._queue: asyncio.Queue[OutputEntry] = asyncio.Queue()
@@ -139,7 +154,14 @@ class AgentOutputWriter:
         # StepFinishPart：累加 tokens
         if isinstance(part, StepFinishPart):
             tokens = part.tokens
-            self.total_tokens += _token_total(tokens)
+            input_tokens, output_tokens, fallback_total = _progress_token_components(tokens)
+            if input_tokens > 0 or output_tokens > 0:
+                if input_tokens > 0:
+                    self._latest_input_tokens = input_tokens
+                self._cumulative_output_tokens += output_tokens
+                self.total_tokens = self._latest_input_tokens + self._cumulative_output_tokens
+            else:
+                self.total_tokens = max(self.total_tokens, fallback_total)
             self._emit_progress()
 
         self._queue.put_nowait(PartEntry(data=part))

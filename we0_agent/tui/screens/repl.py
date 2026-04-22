@@ -89,11 +89,13 @@ from we0_agent.tui.activity_status import format_activity_duration
 from we0_agent.tui.components.overlay import (
     OverlayChromeFormatter,
     model_picker_body_line_count,
+    prompt_local_picker_preferred_height,
     render_permission_overlay_options_formatted_text,
     render_permission_overlay_preview_formatted_text,
     render_overlay,
     render_overlay_formatted_text,
     render_model_picker_panel_formatted_text,
+    render_prompt_local_picker_formatted_text,
     render_question_overlay_options_formatted_text,
     render_question_overlay_preview_formatted_text,
     render_theme_picker_panel_formatted_text,
@@ -111,6 +113,7 @@ from we0_agent.tui.components.message_actions import (
 _MODEL_PICKER_HEADER_LINE_COUNT = 3
 _MODEL_PICKER_MAX_VISIBLE_ITEMS = 10
 _MODEL_PICKER_HINT_GAP_HEIGHT = 1
+_PROMPT_LOCAL_MODEL_PICKER_SEARCH_SECTION_MIN_HEIGHT = 10
 from we0_agent.tui.components.chrome import (
     FooterPillsFormatter,
     PromptFooterFormatter,
@@ -168,6 +171,7 @@ from we0_agent.tui.models import (
     PermissionDialogOption,
     QueuedCommandPreview,
     ReplViewState,
+    SurfaceName,
     TranscriptBlock,
 )
 from we0_agent.tui.runtime import BackendSnapshot, TuiBackendAdapter
@@ -824,6 +828,7 @@ class ReplScreen(TuiScreen):
             on_click=self._handle_overlay_picker_surface_click,
             focusable=True,
             show_cursor=False,
+            key_bindings=self._build_prompt_local_picker_text_bindings(),
         )
         self._overlay_body_control = ScrollableFormattedTextControl(
             self._render_overlay_formatted_text,
@@ -2575,6 +2580,12 @@ class ReplScreen(TuiScreen):
         return self._render_overlay_picker_formatted_text_for_height(body_height)
 
     def _render_overlay_picker_formatted_text_for_height(self, body_height: int) -> FormattedText:
+        if not self._root_picker_modal_active():
+            return render_prompt_local_picker_formatted_text(
+                self._state.overlay,
+                width=max(self._prompt_local_panel_width(), 24),
+                height=max(self._prompt_local_picker_height(), 1),
+            )
         if self._state.overlay.kind == "model_picker":
             return self._render_model_picker_formatted_text_cached(
                 width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 24),
@@ -2606,9 +2617,48 @@ class ReplScreen(TuiScreen):
             return True
         return self._state.overlay.kind == "model_picker" and self._state.overlay.search_active
 
-    def _prompt_local_picker_has_results(self) -> bool:
-        if self._state.overlay.loading and self._state.overlay.kind == "model_picker":
+    def _prompt_local_model_picker_active(self) -> bool:
+        return (
+            self._state.screen_mode == "prompt"
+            and self._state.overlay.visible
+            and self._state.overlay.kind == "model_picker"
+        )
+
+    def _prompt_local_model_picker_search_active(self) -> bool:
+        return self._prompt_local_model_picker_active() and self._state.overlay.search_active
+
+    def _start_prompt_local_model_picker_search(self) -> bool:
+        if not self._prompt_local_model_picker_active():
+            return False
+        self._state.overlay.search_active = True
+        return True
+
+    def _prompt_local_model_picker_search_input(self, text: str) -> bool:
+        if not text or not self._prompt_local_model_picker_search_active():
+            return False
+        self._state.overlay.query += text
+        self._rebuild_model_picker()
+        return True
+
+    def _prompt_local_model_picker_search_backspace(self) -> bool:
+        if not self._prompt_local_model_picker_active():
+            return False
+        if not self._state.overlay.search_active:
+            return False
+        if self._state.overlay.query:
+            self._state.overlay.query = self._state.overlay.query[:-1]
+            self._rebuild_model_picker()
             return True
+        self._state.overlay.search_active = False
+        return True
+
+    def _prompt_local_model_picker_accept_search(self) -> bool:
+        if not self._prompt_local_model_picker_search_active():
+            return False
+        self._state.overlay.search_active = False
+        return True
+
+    def _prompt_local_picker_has_results(self) -> bool:
         return bool(
             self._state.overlay.items
             or self._state.overlay.detail_lines
@@ -2625,13 +2675,13 @@ class ReplScreen(TuiScreen):
         return " Choices "
 
     def _prompt_local_picker_hint_text(self) -> str:
-        if self._state.overlay.loading:
-            return ""
         if self._state.overlay.kind == "model_picker" and self._picker_search_active():
             return ""
         return OverlayChromeFormatter.hint_text(self._state.overlay)
 
     def _prompt_local_picker_available_height(self) -> int:
+        if self._prompt_floating_picker_active():
+            return max(self._terminal_rows() - self._ACTIVE_PANEL_TRANSCRIPT_PEEK, 1)
         return self._prompt_local_panel_available_height()
 
     def _prompt_local_panel_available_height(self) -> int:
@@ -2665,11 +2715,13 @@ class ReplScreen(TuiScreen):
         *,
         width: int,
         include_search_box: bool,
+        pinned_top_line_count: int | None,
     ) -> tuple[Any, ...]:
         overlay = self._state.overlay
         return (
             width,
             include_search_box,
+            pinned_top_line_count,
             overlay.visible,
             overlay.kind,
             overlay.loading,
@@ -2687,10 +2739,12 @@ class ReplScreen(TuiScreen):
         width: int,
         height: int,
         include_search_box: bool,
+        pinned_top_line_count: int | None = None,
     ) -> FormattedText:
         cache_key = self._model_picker_cache_identity(
             width=width,
             include_search_box=include_search_box,
+            pinned_top_line_count=pinned_top_line_count,
         ) + (height,)
         if cache_key == self._model_picker_render_cache_key:
             return self._model_picker_render_cache_value
@@ -2699,6 +2753,7 @@ class ReplScreen(TuiScreen):
             width=width,
             height=height,
             include_search_box=include_search_box,
+            pinned_top_line_count=pinned_top_line_count,
         )
         self._model_picker_render_cache_key = cache_key
         self._model_picker_render_cache_value = rendered
@@ -2713,6 +2768,7 @@ class ReplScreen(TuiScreen):
         cache_key = self._model_picker_cache_identity(
             width=width,
             include_search_box=include_search_box,
+            pinned_top_line_count=None,
         )
         if cache_key == self._model_picker_line_count_cache_key:
             return self._model_picker_line_count_cache_value
@@ -2732,7 +2788,12 @@ class ReplScreen(TuiScreen):
         content_visual_lines = self._prompt_local_picker_content_visual_lines()
         if self._state.overlay.kind == "model_picker":
             search_mode: Literal["hidden", "section"] = (
-                "section" if self._picker_search_active() else "hidden"
+                "section"
+                if (
+                    self._picker_search_active()
+                    and available_height >= _PROMPT_LOCAL_MODEL_PICKER_SEARCH_SECTION_MIN_HEIGHT
+                )
+                else "hidden"
             )
             show_title = available_height >= 7
             show_hint = bool(self._prompt_local_picker_hint_text()) and available_height >= 8
@@ -2742,7 +2803,7 @@ class ReplScreen(TuiScreen):
                 else 0
             )
             chrome_height = (
-                (2 if show_title else 0)
+                (3 if show_title else 0)
                 + (3 if search_mode == "section" else 0)
                 + hint_gap_height
                 + (1 if show_hint else 0)
@@ -2769,8 +2830,8 @@ class ReplScreen(TuiScreen):
                 body_height=body_height,
             )
         if self._state.overlay.kind == "theme_picker":
-            chrome_height = 2 if available_height >= 3 else 0
-            show_title = chrome_height == 2
+            chrome_height = 3 if available_height >= 4 else 0
+            show_title = chrome_height == 3
             body_height = min(content_visual_lines, max(available_height - chrome_height, 0))
             return PromptLocalPickerLayoutState(
                 show_title=show_title,
@@ -2911,6 +2972,37 @@ class ReplScreen(TuiScreen):
                 self._invalidate()
                 return
             if self._prompt_local_config_panel_character(data):
+                self._invalidate()
+
+        return kb
+
+    def _build_prompt_local_picker_text_bindings(self) -> KeyBindings:
+        kb = KeyBindings()
+
+        @kb.add("/")
+        def _handle_slash(_event) -> None:
+            if self._prompt_local_model_picker_search_input("/"):
+                self._invalidate()
+                return
+            if self._start_prompt_local_model_picker_search():
+                self._invalidate()
+
+        @kb.add("backspace")
+        def _handle_backspace(_event) -> None:
+            if self._prompt_local_model_picker_search_backspace():
+                self._invalidate()
+
+        @kb.add("space")
+        def _handle_space(_event) -> None:
+            if self._prompt_local_model_picker_search_input(" "):
+                self._invalidate()
+
+        @kb.add("<any>")
+        def _handle_any(event) -> None:
+            data = event.data
+            if not data or not data.isprintable() or data.isspace():
+                return
+            if self._prompt_local_model_picker_search_input(data):
                 self._invalidate()
 
         return kb
@@ -3909,7 +4001,7 @@ class ReplScreen(TuiScreen):
 
     def _bottom_slot_max_height(self) -> int:
         terminal_rows = self._terminal_rows()
-        if self._prompt_local_panel_active() or self._task_panel_visible():
+        if self._prompt_bottom_dock_panel_active() or self._task_panel_visible():
             return max(terminal_rows - self._ACTIVE_PANEL_TRANSCRIPT_PEEK, 1)
         return max(terminal_rows // 2, 1)
 
@@ -3946,6 +4038,16 @@ class ReplScreen(TuiScreen):
             }
         )
 
+    def _prompt_floating_picker_active(self) -> bool:
+        return (
+            self._state.screen_mode == "prompt"
+            and self._state.overlay.visible
+            and self._state.overlay.kind in {"model_picker", "theme_picker"}
+        )
+
+    def _prompt_docked_picker_active(self) -> bool:
+        return self._prompt_local_picker_active() and not self._prompt_floating_picker_active()
+
     def _prompt_local_config_panel_active(self) -> bool:
         return self._state.screen_mode == "prompt" and bool(
             self._active_prompt_local_config_panel_kind()
@@ -3953,6 +4055,9 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_panel_active(self) -> bool:
         return self._prompt_local_picker_active() or self._prompt_local_config_panel_active()
+
+    def _prompt_bottom_dock_panel_active(self) -> bool:
+        return self._prompt_docked_picker_active() or self._prompt_local_config_panel_active()
 
     def _prompt_local_panel_height(self) -> int:
         active_panel_kind = self._active_prompt_local_config_panel_kind()
@@ -4050,6 +4155,19 @@ class ReplScreen(TuiScreen):
         return max(1, min(measured, available_height))
 
     def _prompt_local_picker_preferred_height(self, available_height: int) -> int:
+        preferred_height = prompt_local_picker_preferred_height(
+            self._state.overlay,
+            width=max(self._prompt_local_panel_width(), 24),
+            max_height=available_height,
+        )
+        if preferred_height > 0:
+            return max(
+                1,
+                min(
+                    preferred_height,
+                    available_height,
+                ),
+            )
         layout_state = self._picker_layout_state_for_available_height(available_height)
         chrome_height = self._prompt_local_picker_chrome_height_for_layout(layout_state)
         measured = layout_state.body_height + chrome_height
@@ -4111,7 +4229,7 @@ class ReplScreen(TuiScreen):
         return self._prompt_dock_layout_state().input_height
 
     def _composer_panel_height(self) -> int:
-        if self._prompt_local_picker_active():
+        if self._prompt_docked_picker_active():
             return self._prompt_local_picker_height() + self._prompt_owner_panel_top_gap_height()
         if self._prompt_local_config_panel_active():
             return self._prompt_local_panel_height() + self._prompt_owner_panel_top_gap_height()
@@ -4249,7 +4367,7 @@ class ReplScreen(TuiScreen):
         return total_height
 
     def _prompt_owner_panel_top_gap_height(self) -> int:
-        if self._prompt_local_picker_active():
+        if self._prompt_docked_picker_active():
             return 1 if self._prompt_local_picker_height() < self._prompt_local_picker_available_height() else 0
         if self._prompt_local_config_panel_active():
             return 1 if self._prompt_local_panel_height() < self._prompt_local_panel_available_height() else 0
@@ -4861,36 +4979,13 @@ class ReplScreen(TuiScreen):
             self._focus_overlay_picker()
             self._invalidate()
             return
-        if self._prompt_local_config_panel_active():
-            self._close_prompt_local_panels()
-        self._state.overlay.visible = True
-        self._state.overlay.kind = "model_picker"
-        self._state.overlay.title = "Select model"
-        self._state.overlay.loading = True
-        self._state.overlay.body = ""
-        self._state.overlay.search_active = False
-        self._state.overlay.query = ""
-        self._state.overlay.selected_index = 0
-        self._state.overlay.items = []
-        self._state.overlay.detail_lines = []
-        self._state.footer_selection = "none"
-        self._state.footer_hint = ""
-        self._state.composer.suggestions = []
-        self._state.composer.selected_suggestion_index = 0
-        self._composer.buffer.set_document(Document(""), bypass_readonly=True)
-        self._palette_field.buffer.set_document(Document(""), bypass_readonly=True)
-        self._focus_overlay_picker()
-        self._force_full_redraw()
-        if arguments.strip():
-            self._state.footer_status = "/model does not take args; opening selector"
-            self._state.footer_display_mode = "message"
         try:
             entries = await self._backend.model_picker_entries()
         except Exception as exc:
-            self._state.overlay.loading = False
-            self._state.overlay.body = f"Failed to load models: {exc}"
-            self._focus_overlay_picker()
-            self._invalidate()
+            self._show_model_picker_overlay(
+                arguments=arguments,
+                body=f"Failed to load models: {exc}",
+            )
             return
         self._model_picker_entries = entries
         self._model_picker_current_value = ""
@@ -4902,10 +4997,38 @@ class ReplScreen(TuiScreen):
             )
         except Exception as exc:
             current_model_warning = str(exc).strip()
+        self._show_model_picker_overlay(arguments=arguments)
         self._rebuild_model_picker()
-        self._state.overlay.loading = False
         if current_model_warning and self._model_picker_entries:
             self._state.overlay.body = "Current model unavailable; showing enabled models."
+        self._focus_overlay_picker()
+        self._invalidate()
+
+    def _show_model_picker_overlay(
+        self,
+        *,
+        arguments: str = "",
+        body: str = "",
+    ) -> None:
+        self._prepare_prompt_local_config_panel_open()
+        self._state.overlay.visible = True
+        self._state.overlay.kind = "model_picker"
+        self._state.overlay.title = "Select model"
+        self._state.overlay.loading = False
+        self._state.overlay.body = body
+        self._state.overlay.search_active = False
+        self._state.overlay.query = ""
+        self._state.overlay.selected_index = 0
+        self._state.overlay.items = []
+        self._state.overlay.detail_lines = []
+        self._state.footer_selection = "none"
+        self._state.footer_hint = ""
+        self._state.composer.suggestions = []
+        self._state.composer.selected_suggestion_index = 0
+        self._palette_field.buffer.set_document(Document(""), bypass_readonly=True)
+        if arguments.strip():
+            self._state.footer_status = "/model does not take args; opening selector"
+            self._state.footer_display_mode = "message"
         self._focus_overlay_picker()
         self._invalidate()
 
@@ -4914,8 +5037,7 @@ class ReplScreen(TuiScreen):
             self._focus_overlay_picker()
             self._invalidate()
             return
-        if self._prompt_local_config_panel_active():
-            self._close_prompt_local_panels()
+        self._prepare_prompt_local_config_panel_open()
         self._state.overlay.visible = True
         self._state.overlay.kind = "theme_picker"
         self._state.overlay.title = "Theme"
@@ -4945,7 +5067,6 @@ class ReplScreen(TuiScreen):
         if arguments.strip():
             self._state.footer_status = "/theme does not take args; opening theme picker"
             self._state.footer_display_mode = "message"
-        self._apply_theme_picker_preview()
         self._focus_overlay_picker()
         self._invalidate()
 
@@ -4959,7 +5080,6 @@ class ReplScreen(TuiScreen):
             return False
         if self._pending_prompt_local_overlay_kind == "model_picker":
             return False
-        self._composer.buffer.set_document(Document(""), bypass_readonly=True)
         self._state.footer_hint = ""
 
         async def _open() -> None:
@@ -5090,7 +5210,7 @@ class ReplScreen(TuiScreen):
         return True
 
     async def _open_rewind_panel(self) -> None:
-        session_id = self._backend.session_id
+        session_id = self._rewind_target_session_id()
         if not session_id:
             self._state.footer_status = "No active session to rewind"
             self._state.footer_display_mode = "message"
@@ -5256,12 +5376,16 @@ class ReplScreen(TuiScreen):
         self._invalidate()
 
     async def _apply_rewind_selection(self, request: RewindRequest) -> bool:
-        session_id = self._backend.session_id
+        session_id = self._rewind_target_session_id()
         if not session_id:
             self._state.footer_status = "No active session to rewind"
             self._state.footer_display_mode = "message"
             self._invalidate()
             return False
+        foreground_session_id = (self._backend.session_id or "").strip()
+        rewinding_foreground_session = bool(
+            foreground_session_id and session_id == foreground_session_id
+        )
         if self._rewind_panel.is_open:
             self._rewind_panel.close()
             self._rewind_panel_toast_text = ""
@@ -5275,19 +5399,28 @@ class ReplScreen(TuiScreen):
             self._clear_pending_images()
             self._close_overlay()
             self._focus_composer()
-            self._set_composer_text(restored_text, preserve_history_navigation=False)
+            if rewinding_foreground_session:
+                self._set_composer_text(restored_text, preserve_history_navigation=False)
             await self._refresh_state()
         except Exception as exc:
             self._state.footer_status = f"Rewind failed: {exc}"
             self._state.footer_display_mode = "message"
             self._invalidate()
             return False
-        if request.choice.current:
-            self._state.footer_status = "Returned to the current session state"
-        elif request.mode == "both":
-            self._state.footer_status = "Restored code and conversation"
+        if rewinding_foreground_session:
+            if request.choice.current:
+                self._state.footer_status = "Returned to the current session state"
+            elif request.mode == "both":
+                self._state.footer_status = "Restored code and conversation"
+            else:
+                self._state.footer_status = "Restored conversation"
         else:
-            self._state.footer_status = "Restored conversation"
+            if request.choice.current:
+                self._state.footer_status = "Returned viewed session to the current state"
+            elif request.mode == "both":
+                self._state.footer_status = "Restored viewed session code and conversation"
+            else:
+                self._state.footer_status = "Restored viewed session conversation"
         self._state.footer_display_mode = "message"
         self._invalidate()
         return True
@@ -6331,11 +6464,6 @@ class ReplScreen(TuiScreen):
             fragments.append(("class:transcript.spinner.meta", " ("))
             fragments.append(("class:transcript.spinner.detail", " · ".join(suffix_parts)))
             fragments.append(("class:transcript.spinner.meta", ")"))
-            fragments = self._append_prompt_activity_right_text(
-                fragments,
-                self._prompt_activity_context_tokens_text(),
-                style="class:transcript.spinner.detail",
-            )
         task_lines = self._prompt_busy_task_lines()
         if task_lines:
             fragments.append(("", "\n"))
@@ -6731,11 +6859,11 @@ class ReplScreen(TuiScreen):
             for item in teammates
         )
         detail = "Idle"
-        return FormattedText(self._append_prompt_activity_right_text([
+        return FormattedText([
             ("class:transcript.gutter", " "),
             ("class:transcript.spinner.prefix", "✻ "),
             ("class:transcript.spinner.detail", detail),
-        ], self._prompt_activity_context_tokens_text(), style="class:transcript.spinner.detail"))
+        ])
 
     def _render_prompt_viewer_status_formatted_text(self) -> FormattedText:
         if self._state.busy or not self._state.sidebar.viewer_active:
@@ -6757,16 +6885,16 @@ class ReplScreen(TuiScreen):
                 if all_idle
                 else "Idle"
             )
-            return FormattedText(self._append_prompt_activity_right_text([
+            return FormattedText([
                 ("class:transcript.gutter", " "),
                 ("class:transcript.spinner.prefix", "✻ "),
                 ("class:transcript.spinner.detail", detail),
-            ], self._prompt_activity_context_tokens_text(), style="class:transcript.spinner.detail"))
-        return FormattedText(self._append_prompt_activity_right_text([
+            ])
+        return FormattedText([
             ("class:transcript.gutter", " "),
             ("class:transcript.spinner.prefix", "✻ "),
             ("class:transcript.spinner.detail", f"Worked for {format_activity_duration(item.duration)}"),
-        ], self._prompt_activity_context_tokens_text(), style="class:transcript.spinner.detail"))
+        ])
 
     def _render_prompt_worker_wait_formatted_text(self) -> FormattedText:
         if self._state.busy or self._state.sidebar.viewer_active:
@@ -6920,31 +7048,6 @@ class ReplScreen(TuiScreen):
             return
         self._state.worker_wait_started_at = None
         self._state.spinner_frame = "·"
-
-    def _prompt_activity_context_tokens_text(self) -> str:
-        count = max(int(self._state.context_tokens or 0), 0)
-        if count <= 0:
-            return ""
-        return f"{count} tokens"
-
-    def _append_prompt_activity_right_text(
-            self,
-            fragments: list[tuple[str, str] | tuple[str, str, Any]],
-            right_text: str,
-            *,
-            style: str,
-    ) -> list[tuple[str, str] | tuple[str, str, Any]]:
-        normalized = right_text.strip()
-        if not normalized:
-            return fragments
-        current_width = sum(get_cwidth(text) for _style, text, *_rest in fragments)
-        target_width = max(self._prompt_activity_content_width(), current_width + get_cwidth(normalized) + 2)
-        padding = max(target_width - current_width - get_cwidth(normalized), 2)
-        return [
-            *fragments,
-            ("", " " * padding),
-            (style, normalized),
-        ]
 
     def _render_prompt_teammate_tree_formatted_text(self) -> FormattedText:
         render_state = self._state
@@ -7722,11 +7825,20 @@ class ReplScreen(TuiScreen):
         return bool(buffer.text or self._has_pending_images())
 
     def _has_rewindable_history(self) -> bool:
-        if self._backend.session_id is None:
+        if self._rewind_target_session_id() is None:
             return False
         if self._state.busy:
             return False
         return True
+
+    def _rewind_target_session_id(self) -> str | None:
+        viewed_session_id = self._requested_viewed_transcript_session_id()
+        if viewed_session_id:
+            return viewed_session_id
+        session_id = self._backend.session_id
+        if session_id is None or isinstance(session_id, str):
+            return session_id
+        return str(session_id)
 
     def _backend_session_id(self) -> str | None:
         session_id = getattr(self._backend, "session_id", None)
@@ -7995,7 +8107,6 @@ class ReplScreen(TuiScreen):
     def _refresh_overlay_detail(self) -> None:
         if self._state.overlay.kind == "theme_picker":
             self._state.overlay.detail_lines = []
-            self._apply_theme_picker_preview()
             return
         if self._state.overlay.kind in {"model_picker", "rewind_mode"}:
             self._state.overlay.detail_lines = []
@@ -8256,11 +8367,41 @@ class ReplScreen(TuiScreen):
             palette_field=self._palette_field,
         )
 
-    def _focus_overlay_picker(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._overlay_picker_control)
-        self._state.focus_label = "palette"
+    def _focus_control_when_available(
+            self,
+            control: Any,
+            *,
+            focus_label: SurfaceName,
+    ) -> None:
+        application = self._application
+        if application is not None:
+            try:
+                application.layout.focus(control)
+            except ValueError:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
+                if loop is not None:
+                    loop.call_soon(self._retry_focus_control, control)
+        self._state.focus_label = focus_label
         self._state.footer_selection = "none"
+
+    def _retry_focus_control(self, control: Any) -> None:
+        application = self._application
+        if application is None:
+            return
+        try:
+            application.layout.focus(control)
+        except ValueError:
+            return
+        application.invalidate()
+
+    def _focus_overlay_picker(self) -> None:
+        self._focus_control_when_available(
+            self._overlay_picker_control,
+            focus_label="palette",
+        )
 
     def _apply_application_theme(self, setting: ThemeSetting) -> None:
         if self._application is not None:
@@ -8275,50 +8416,52 @@ class ReplScreen(TuiScreen):
         self._apply_application_theme(cast(ThemeSetting, selected_value))
 
     def _focus_prompt_question_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._prompt_question_panel_control)
-        self._state.focus_label = "palette"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._prompt_question_panel_control,
+            focus_label="palette",
+        )
 
     def _focus_config_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._config_panel_control)
-        self._state.focus_label = "config_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._config_panel_control,
+            focus_label="config_panel",
+        )
 
     def _focus_mcp_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._mcp_panel_control)
-        self._state.focus_label = "mcp_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._mcp_panel_control,
+            focus_label="mcp_panel",
+        )
 
     def _focus_provider_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._provider_panel_control)
-        self._state.focus_label = "provider_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._provider_panel_control,
+            focus_label="provider_panel",
+        )
 
     def _focus_resume_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._resume_panel_control)
-        self._state.focus_label = "resume_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._resume_panel_control,
+            focus_label="resume_panel",
+        )
 
     def _focus_rewind_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._rewind_panel_control)
-        self._state.focus_label = "rewind_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._rewind_panel_control,
+            focus_label="rewind_panel",
+        )
 
     def _focus_teams_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._teams_panel_control)
-        self._state.focus_label = "teams_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._teams_panel_control,
+            focus_label="teams_panel",
+        )
 
     def _focus_tasks_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._tasks_panel_control)
+        self._focus_control_when_available(
+            self._tasks_panel_control,
+            focus_label="tasks_panel",
+        )
         snapshot = self._state.sidebar.task_snapshot
         if (
             snapshot is not None
@@ -8326,14 +8469,12 @@ class ReplScreen(TuiScreen):
             and self._state.sidebar.selected_index < 0
         ):
             self._state.sidebar.selected_index = TaskPanelFormatter.clamp_viewed_index(snapshot, 0)
-        self._state.focus_label = "tasks_panel"
-        self._state.footer_selection = "none"
 
     def _focus_btw_panel(self) -> None:
-        if self._application is not None:
-            self._application.layout.focus(self._btw_panel_control)
-        self._state.focus_label = "btw_panel"
-        self._state.footer_selection = "none"
+        self._focus_control_when_available(
+            self._btw_panel_control,
+            focus_label="btw_panel",
+        )
 
     def _focus_transcript(self) -> None:
         ReplSurfaceController.focus_transcript(
