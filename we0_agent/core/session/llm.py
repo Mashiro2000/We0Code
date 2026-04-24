@@ -1,11 +1,12 @@
 import asyncio
 import copy
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
 
 import litellm
+from litellm.types.llms.anthropic import AnthropicThinkingParam
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,7 +70,11 @@ def _patch_litellm_tool_result_passthrough():
 
 _patch_litellm_tool_result_passthrough()
 
-from we0_agent.common.domain.entities.model_card import ModelCard
+from we0_agent.common.domain.entities.model_card import (
+    ModelCard,
+    ReasoningEffortSetting,
+    Verbosity,
+)
 from we0_agent.common.exceptions.exceptions import InferenceAbortedError
 from we0_agent.core.plugins.manager import PluginManager
 from we0_agent.core.plugins.types import (
@@ -199,11 +204,10 @@ class StreamInput(LLMInput):
     agent: Optional[str] = None
     tools: Optional[List[Dict[str, Any]]] = None
     tool_choice: Optional[str] = None
-    reasoning_effort: Optional[
-        Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
-    ] = None
-    verbosity: Optional[Literal["low", "medium", "high"]] = None
-    thinking: Optional[Dict[str, Any]] = None
+    apply_reasoning_defaults: bool = True
+    reasoning_effort: ReasoningEffortSetting | None = None
+    verbosity: Verbosity | None = None
+    thinking: AnthropicThinkingParam | None = None
     extra_headers: Optional[Dict[str, str]] = None
     extra_body: Optional[Dict[str, Any]] = None
     cache_strategy: Literal["default", "off", "last_user_only"] = "default"
@@ -213,11 +217,10 @@ class CompletionInput(LLMInput):
     """Input for non-streaming LLM calls (memory extraction, title gen, etc.)."""
     session_id: str = "completion"
     agent: Optional[str] = None
-    reasoning_effort: Optional[
-        Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
-    ] = None
-    verbosity: Optional[Literal["low", "medium", "high"]] = None
-    thinking: Optional[Dict[str, Any]] = None
+    apply_reasoning_defaults: bool = True
+    reasoning_effort: ReasoningEffortSetting | None = None
+    verbosity: Verbosity | None = None
+    thinking: AnthropicThinkingParam | None = None
     extra_headers: Optional[Dict[str, str]] = None
     extra_body: Optional[Dict[str, Any]] = None
     cache_strategy: Literal["default", "off", "last_user_only"] = "off"
@@ -393,7 +396,7 @@ async def stream(stream_input: StreamInput):
         "temperature": prepared.temperature,
         "top_p": prepared.top_p,
         "max_tokens": prepared.max_tokens,
-        "reasoning_effort": prepared.reasoning_effort,
+        "reasoning_effort": _serialize_reasoning_effort(prepared.reasoning_effort),
         "verbosity": prepared.verbosity,
         "thinking": cast(Any, prepared.thinking),
         "extra_headers": prepared.extra_headers,
@@ -488,13 +491,26 @@ class PreparedLLMCall(BaseModel):
     max_tokens: Optional[int] = None
     tools: Optional[List[Dict[str, Any]]] = None
     tool_choice: Optional[str] = None
-    reasoning_effort: Optional[
-        Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
-    ] = None
-    verbosity: Optional[Literal["low", "medium", "high"]] = None
-    thinking: Optional[Dict[str, Any]] = None
+    reasoning_effort: ReasoningEffortSetting | None = None
+    verbosity: Verbosity | None = None
+    thinking: AnthropicThinkingParam | None = None
     extra_headers: Dict[str, str] = Field(default_factory=dict)
     extra_body: Dict[str, Any] = Field(default_factory=dict)
+
+
+def _serialize_reasoning_effort(
+        value: ReasoningEffortSetting | Mapping[str, Any] | None,
+) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, Mapping):
+        return dict(value) or None
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump(exclude_none=True)
+        if isinstance(dumped, Mapping):
+            return dict(dumped) or None
+    return value
 
 
 async def _apply_chat_request_hooks(
@@ -635,9 +651,16 @@ async def _prepare_call(
     if not model_card.supports("defer_loading"):
         all_messages = _downgrade_tool_reference_blocks(all_messages)
 
-    reasoning_effort = model_card.resolve_reasoning_effort(llm_input.reasoning_effort)
-    verbosity = model_card.resolve_verbosity(llm_input.verbosity)
-    thinking = copy.deepcopy(model_card.resolve_thinking(llm_input.thinking))
+    if llm_input.apply_reasoning_defaults:
+        reasoning_effort = copy.deepcopy(
+            model_card.resolve_reasoning_effort(llm_input.reasoning_effort)
+        )
+        verbosity = model_card.resolve_verbosity(llm_input.verbosity)
+        thinking = copy.deepcopy(model_card.resolve_thinking(llm_input.thinking))
+    else:
+        reasoning_effort = copy.deepcopy(llm_input.reasoning_effort)
+        verbosity = llm_input.verbosity
+        thinking = copy.deepcopy(llm_input.thinking)
     tools = llm_input.tools if isinstance(llm_input, StreamInput) else None
     tool_choice = llm_input.tool_choice if isinstance(llm_input, StreamInput) else None
 
@@ -681,7 +704,7 @@ async def completion_full(completion_input: CompletionInput) -> CompletionOutput
         "temperature": prepared.temperature,
         "top_p": prepared.top_p,
         "max_tokens": prepared.max_tokens,
-        "reasoning_effort": prepared.reasoning_effort,
+        "reasoning_effort": _serialize_reasoning_effort(prepared.reasoning_effort),
         "verbosity": prepared.verbosity,
         "thinking": cast(Any, prepared.thinking),
         "extra_headers": prepared.extra_headers,

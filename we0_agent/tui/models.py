@@ -31,7 +31,6 @@ TranscriptActionKind = Literal[
     "user",
     "assistant",
     "tool",
-    "collapsed_tool",
     "team_notice",
 ]
 

@@ -1731,6 +1731,7 @@ class ReplScreen(TuiScreen):
             submitted_block = TranscriptBlockBuilder.submitted_user_input_block(
                 text=display_text,
                 image_labels=image_labels,
+                width=self._message_surface_width(),
             )
             self._append_local_submitted_block(submitted_block)
             self._arm_optimistic_submit_state(submitted_block)
@@ -1798,7 +1799,7 @@ class ReplScreen(TuiScreen):
         identity = self._current_team_identity()
         if identity is None:
             return False
-        direct_message = ReplScreen._parse_direct_teammate_message(payload.command)
+        direct_message = ReplScreen._parse_direct_teammate_message(payload.expanded_command())
         if direct_message is None:
             return False
         delivered_to = await self._send_teammate_mailbox_message(

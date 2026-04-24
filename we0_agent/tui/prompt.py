@@ -27,6 +27,7 @@ from we0_agent.core.session.thinking_state import (
     set_thinking_enabled as _set_thinking_enabled,
 )
 from we0_agent.core.team.teammate_manager import teammate_manager
+from we0_agent.tui.pasted_text_refs import PastedTextReferenceCodec
 from we0_agent.tui.theme import TuiThemeCatalog
 
 
@@ -101,6 +102,16 @@ class UserInput(BaseModel):
     images: list[dict[str, Any]] = Field(default_factory=list)
     pasted_texts: list[dict[str, Any]] = Field(default_factory=list)
     system_reminders: list[str] = Field(default_factory=list)
+
+    def expanded_command(self) -> str:
+        if not self.pasted_texts:
+            return self.command
+        contents_by_id = {
+            int(item.get("id") or 0): str(item.get("content") or "")
+            for item in self.pasted_texts
+            if int(item.get("id") or 0) > 0
+        }
+        return PastedTextReferenceCodec.expand(self.command, contents_by_id)
 
     def __str__(self) -> str:
         return self.command

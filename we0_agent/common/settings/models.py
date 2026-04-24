@@ -26,9 +26,6 @@ class ChatTierSettings(BaseModel):
 
 class ChatReasoningSettings(BaseModel):
     enabled: bool = False
-    budget_tokens: int = Field(default=2048, ge=128)
-    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"] | None = None
-    verbosity: Literal["low", "medium", "high"] | None = None
 
 
 class ChatSettings(BaseModel):

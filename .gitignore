@@ -224,4 +224,9 @@ resources/plugin.local.json
 # Local only (not pushed)
 scripts/
 tests/
+!tests/
+tests/*
+!tests/core/
+tests/core/*
+!tests/core/test_litellm_tool_result_patch.py
 plugins/

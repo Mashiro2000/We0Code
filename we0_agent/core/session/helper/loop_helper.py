@@ -9,12 +9,13 @@ from typing import Any, Dict, List, Optional, Union, cast
 from urllib.parse import urlparse, unquote
 
 import aiofiles
+from litellm.types.llms.anthropic import AnthropicThinkingParam
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource
+from we0_agent.common.domain.entities.model_card import ReasoningEffortSetting, Verbosity
 from we0_agent.common.domain.entities.runtime_context import RuntimeExecutionContext, RuntimeLabel
-from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.agent.agent import Agent, AgentInfo
 from we0_agent.core.background.notification import notification_manager
 from we0_agent.core.file.time import FileTime
@@ -109,6 +110,13 @@ class TruncateResult(BaseModel):
     content: str
     truncated: bool
     output_path: Optional[str] = None
+
+
+class AgentReasoningOptions(BaseModel):
+    apply_reasoning_defaults: bool = True
+    thinking: AnthropicThinkingParam | None = None
+    reasoning_effort: ReasoningEffortSetting | None = None
+    verbosity: Verbosity | None = None
 
 
 class IMTurnPromptInjection:
@@ -348,36 +356,34 @@ async def resolve_stream_reasoning_options(
         provider_id: str,
         session_id: str | None = None,
 ) -> Dict[str, Any]:
+    del provider_id
     options = dict(agent.options or {}) if agent is not None else {}
-    if any(key in options for key in ("thinking", "reasoning_effort", "verbosity")):
-        return {
+    if any(
+            key in options
+            for key in ("apply_reasoning_defaults", "thinking", "reasoning_effort", "verbosity")
+    ):
+        payload = {
             key: options[key]
-            for key in ("thinking", "reasoning_effort", "verbosity")
+            for key in ("apply_reasoning_defaults", "thinking", "reasoning_effort", "verbosity")
             if key in options
         }
+        try:
+            parsed = AgentReasoningOptions.model_validate(payload)
+        except ValidationError as exc:
+            logger.warning(
+                "invalid reasoning options on agent name={}: {}",
+                agent.name if agent is not None else "",
+                exc,
+            )
+        else:
+            return parsed.model_dump(exclude_none=True)
 
-    from we0_agent.core.session.tool_resolver import ToolResolver
-
-    thinking_enabled = (
+    thinking_enabled = bool(
         (await Session.get_config(session_id)).thinking_enabled
         if session_id
         else get_thinking_enabled()
     )
-    if not thinking_enabled:
-        return {}
-
-    reasoning = SettingsStore.current().common.chat.reasoning
-    resolved: Dict[str, Any] = {}
-    if reasoning.reasoning_effort is not None:
-        resolved["reasoning_effort"] = reasoning.reasoning_effort
-    if reasoning.verbosity is not None:
-        resolved["verbosity"] = reasoning.verbosity
-    if ToolResolver.get_provider_family(provider_id) == "anthropic":
-        resolved["thinking"] = {
-            "type": "enabled",
-            "budget_tokens": reasoning.budget_tokens,
-        }
-    return resolved
+    return {"apply_reasoning_defaults": thinking_enabled}
 
 
 def resolve_mention_candidate(candidate: str) -> Optional[Path]:

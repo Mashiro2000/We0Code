@@ -491,7 +491,7 @@ class Shell:
 
     async def _resolve_user_parts(self, user_input: UserInput | str) -> list[Any]:
         if isinstance(user_input, UserInput):
-            command = user_input.command
+            command = user_input.expanded_command()
             images = user_input.images
             mode = user_input.mode
             system_reminders = list(user_input.system_reminders)

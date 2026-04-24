@@ -20,10 +20,7 @@
         }
       },
       "reasoning": {
-        "enabled": false,
-        "budget_tokens": 2048,
-        "reasoning_effort": null,
-        "verbosity": null
+        "enabled": true
       },
       "on_missing": "error"
     },
@@ -58,7 +55,11 @@
           "claude-sonnet-4-6": {
             "features": [
               "defer_loading"
-            ]
+            ],
+            "thinking": {
+              "type": "enabled",
+              "budget_tokens": 1024
+            }
           }
         }
       },
@@ -89,7 +90,29 @@
         ],
         "enabled": false,
         "apiFormat": null,
-        "modelOptions": {}
+        "modelOptions": {
+          "gpt-5.4": {
+            "reasoning_effort": {
+              "effort": "high",
+              "summary": "auto"
+            },
+            "verbosity": "low"
+          },
+          "gpt-5.4-mini": {
+            "reasoning_effort": {
+              "effort": "medium",
+              "summary": "auto"
+            },
+            "verbosity": "low"
+          },
+          "gpt-5.4-nano": {
+            "reasoning_effort": {
+              "effort": "low",
+              "summary": "auto"
+            },
+            "verbosity": "low"
+          }
+        }
       },
       "gemini": {
         "apiKey": "",

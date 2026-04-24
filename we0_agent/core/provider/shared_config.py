@@ -9,6 +9,7 @@ from copy import deepcopy
 from typing import Any, ClassVar, Literal, cast
 
 from litellm import LITELLM_CHAT_PROVIDERS
+from litellm.types.llms.anthropic import AnthropicThinkingParam
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -20,6 +21,7 @@ from we0_agent.common.domain.entities.model_card import (
     ModelRequestOptions,
     ProviderCard,
     ReasoningEffort,
+    ReasoningEffortSetting,
     Verbosity,
     clear_model_info_cache,
 )
@@ -38,8 +40,8 @@ class ModelOverride(BaseModel):
     context_window: int | None = None
     features: list[ModelFeature] | None = None
     extra_headers: dict[str, str] | None = None
-    thinking: dict[str, Any] | None = None
-    reasoning_effort: ReasoningEffort | None = None
+    thinking: AnthropicThinkingParam | None = None
+    reasoning_effort: ReasoningEffortSetting | None = None
     verbosity: Verbosity | None = None
 
     def to_model_options(self) -> ModelRequestOptions:
@@ -64,11 +66,10 @@ class ProviderModelEntry(ModelOverride):
     id: str
 
 
-class ProviderConfigEntry(BaseModel):
+class ProviderConfigEntry(ModelOverride):
     model_config = ConfigDict(extra="ignore")
 
     enabled: bool = False
-    name: str | None = None
     api_key: SecretStr | None = None
     api_base: str | None = None
     api_format: str | None = None
@@ -104,6 +105,7 @@ class ProviderConfigNormalizer:
         ProviderConfigNormalizer._rename_key(provider, "apiBase", "api_base")
         ProviderConfigNormalizer._rename_key(provider, "apiFormat", "api_format")
         ProviderConfigNormalizer._rename_key(provider, "authStyle", "auth_style")
+        ProviderConfigNormalizer._normalize_reasoning_fields(provider)
         provider["models"] = ProviderConfigNormalizer.normalize_model_entries(
             provider.get("models"),
             provider.get("modelOptions"),
@@ -175,9 +177,42 @@ class ProviderConfigNormalizer:
             model["id"] = model_id
         ProviderConfigNormalizer._rename_key(model, "maxOutputTokens", "max_tokens")
         ProviderConfigNormalizer._rename_key(model, "contextWindow", "context_window")
-        ProviderConfigNormalizer._rename_key(model, "extraHeaders", "extra_headers")
-        ProviderConfigNormalizer._rename_key(model, "reasoningEffort", "reasoning_effort")
+        ProviderConfigNormalizer._normalize_reasoning_fields(model)
         return model
+
+    @staticmethod
+    def _normalize_reasoning_fields(mapping: dict[str, object]) -> None:
+        ProviderConfigNormalizer._rename_key(mapping, "extraHeaders", "extra_headers")
+        ProviderConfigNormalizer._rename_key(mapping, "reasoningEffort", "reasoning_effort")
+
+        reasoning_raw = mapping.get("reasoning")
+        if isinstance(reasoning_raw, Mapping):
+            reasoning = LayeredConfigHelper.mapping_to_object_dict(
+                cast(Mapping[Any, Any], reasoning_raw)
+            )
+            ProviderConfigNormalizer._rename_key(reasoning, "reasoningEffort", "reasoning_effort")
+            if "reasoning_effort" in reasoning and "reasoning_effort" not in mapping:
+                mapping["reasoning_effort"] = deepcopy(reasoning["reasoning_effort"])
+            if "verbosity" in reasoning and "verbosity" not in mapping:
+                mapping["verbosity"] = deepcopy(reasoning["verbosity"])
+            if "thinking" in reasoning and "thinking" not in mapping:
+                mapping["thinking"] = ProviderConfigNormalizer._normalize_thinking_payload(
+                    reasoning.get("thinking")
+                )
+        mapping.pop("reasoning", None)
+
+        if "thinking" in mapping:
+            mapping["thinking"] = ProviderConfigNormalizer._normalize_thinking_payload(
+                mapping.get("thinking")
+            )
+
+    @staticmethod
+    def _normalize_thinking_payload(value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        normalized = LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], value))
+        ProviderConfigNormalizer._rename_key(normalized, "budgetTokens", "budget_tokens")
+        return normalized
 
     @staticmethod
     def _rename_key(
@@ -335,6 +370,7 @@ class ProviderRuntimeStore:
                 continue
 
             family = ProviderRuntimeBuilder.resolve_family(provider_id, entry.api_format)
+            provider_model_options = entry.to_model_options()
             api_key = (
                 entry.api_key.get_secret_value().strip() if entry.api_key is not None else ""
             )
@@ -357,6 +393,7 @@ class ProviderRuntimeStore:
                     api_base=api_base,
                     api_key=api_key or None,
                     override=model,
+                    provider_model_options=provider_model_options,
                 )
                 for model in entry.models
             ]
@@ -416,8 +453,13 @@ class ProviderRuntimeBuilder:
         api_base: str | None,
         api_key: str | None,
         override: ProviderModelEntry | None,
+        provider_model_options: ModelRequestOptions | None = None,
     ) -> ModelCard:
         model_override = override or ProviderModelEntry(id=model_id)
+        merged_model_options = ProviderRuntimeBuilder.merge_model_options(
+            provider_options=provider_model_options,
+            model_options=model_override.to_model_options(),
+        )
         return ModelCard(
             id=model_id,
             name=model_override.name or model_id,
@@ -428,8 +470,43 @@ class ProviderRuntimeBuilder:
             provider_base_url=api_base,
             provider_api_key=api_key,
             features=ProviderRuntimeBuilder.normalize_features(model_override.features),
-            model_options=model_override.to_model_options(),
+            model_options=merged_model_options,
             mode=model_override.mode,
             max_tokens=model_override.max_tokens,
             context_window=model_override.context_window,
+        )
+
+    @staticmethod
+    def merge_model_options(
+        *,
+        provider_options: ModelRequestOptions | None,
+        model_options: ModelRequestOptions,
+    ) -> ModelRequestOptions:
+        provider_headers = (
+            dict(provider_options.extra_headers) if provider_options is not None else {}
+        )
+        merged_headers = {
+            **provider_headers,
+            **dict(model_options.extra_headers),
+        }
+        provider_thinking = provider_options.thinking if provider_options is not None else None
+        provider_reasoning_effort = (
+            provider_options.reasoning_effort if provider_options is not None else None
+        )
+        provider_verbosity = provider_options.verbosity if provider_options is not None else None
+        return ModelRequestOptions(
+            extra_headers=merged_headers,
+            thinking=deepcopy(
+                model_options.thinking if model_options.thinking is not None else provider_thinking
+            ),
+            reasoning_effort=(
+                model_options.reasoning_effort
+                if model_options.reasoning_effort is not None
+                else provider_reasoning_effort
+            ),
+            verbosity=(
+                model_options.verbosity
+                if model_options.verbosity is not None
+                else provider_verbosity
+            ),
         )

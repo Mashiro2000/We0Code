@@ -2552,7 +2552,6 @@ class ProviderPanel:
                 self._effective_provider_family(item),
                 self._configured_provider_api_base(item) or None,
             )
-            and any(model.enabled for model in self._effective_models(item))
         )
 
     def _effective_models(self, item: ProviderPanelItem | None) -> tuple[ProviderPanelModelItem, ...]:

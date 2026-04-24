@@ -60,7 +60,6 @@ from we0_agent.tui.models import (
     SessionTaskPreviewItem,
     TranscriptBlock,
 )
-from we0_agent.tui.pasted_text_refs import PastedTextReferenceCodec
 from we0_agent.tui.prompt import (
     PromptMode,
     PromptStatus,
@@ -911,7 +910,7 @@ class TuiBackendAdapter:
         command = payload.command.strip()
         if payload.mode != PromptMode.AGENT or not command:
             return False
-        if payload.images or payload.system_reminders:
+        if payload.images or payload.pasted_texts or payload.system_reminders:
             return False
         if payload.switch_session_id or payload.resume_background_live_view:
             return False
@@ -1011,14 +1010,7 @@ class TuiBackendAdapter:
 
     @staticmethod
     def _expanded_command(payload: UserInput) -> str:
-        if not payload.pasted_texts:
-            return payload.command
-        contents_by_id = {
-            int(item.get("id") or 0): str(item.get("content") or "")
-            for item in payload.pasted_texts
-            if int(item.get("id") or 0) > 0
-        }
-        return PastedTextReferenceCodec.expand(payload.command, contents_by_id)
+        return payload.expanded_command()
 
     async def _dispatch_follow_up_user_input(self, payload: UserInput) -> None:
         if self._submit_lock.locked():

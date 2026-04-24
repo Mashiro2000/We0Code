@@ -155,7 +155,7 @@ class TranscriptBlockBuilder:
             tail_collapsed_group_active: bool = False,
             collapse_tool_groups: bool = True,
     ) -> list[TranscriptBlock]:
-        del session_id
+        del session_id, tail_collapsed_group_active, collapse_tool_groups
         visible = visible_messages(messages, revert)
         blocks: list[TranscriptBlock] = []
         team_message_turn_ids = TeamMessageVisibility.collect_turn_ids(visible)
@@ -273,26 +273,6 @@ class TranscriptBlockBuilder:
                 continue
 
             assistant_display_meta = TranscriptBlockBuilder._assistant_display_meta(message)
-            if collapse_tool_groups:
-                collapsed_tool_group, next_index = SearchReadTranscriptFormatter.collect_message_group(
-                    visible,
-                    start_index=index,
-                    tail_collapsed_group_active=tail_collapsed_group_active,
-                )
-                if collapsed_tool_group is not None:
-                    if collapsed_tool_group.summary_lines:
-                        append(
-                            collapsed_tool_group.summary_lines,
-                            kind="tool",
-                            expanded_lines=collapsed_tool_group.expanded_lines,
-                            source_message_id=message.info.id,
-                            source_role="assistant",
-                            display_meta="",
-                            action_kind="collapsed_tool",
-                        )
-                    index = next_index
-                    continue
-
             content_counts_as_unseen_message = False
             content_lines: list[TranscriptLine] = []
             if (
@@ -344,87 +324,6 @@ class TranscriptBlockBuilder:
                     part_index += 1
                     continue
                 if isinstance(part, ToolPart):
-                    if collapse_tool_groups:
-                        grouped_agent_tools, next_index = GroupedAgentToolRenderer.collect_group(
-                            ordered_parts,
-                            start_index=part_index,
-                            width=max((width or 120) - 8, 24),
-                        )
-                        if grouped_agent_tools is not None:
-                            flushed_content = bool(content_lines)
-                            append(
-                                content_lines,
-                                kind="content",
-                                source_message_id=message.info.id,
-                                source_role="assistant",
-                                counts_as_unseen_message=content_counts_as_unseen_message,
-                                display_meta=assistant_display_meta,
-                            )
-                            if flushed_content:
-                                assistant_display_meta = ""
-                            content_lines = []
-                            content_counts_as_unseen_message = False
-                            append(
-                                grouped_agent_tools.summary_lines,
-                                kind="tool",
-                                expanded_lines=grouped_agent_tools.expanded_lines,
-                                source_message_id=message.info.id,
-                                source_role="assistant",
-                                display_meta="",
-                                primary_action_text=ToolCallFormatter.primary_action_text(
-                                    part.tool,
-                                    part.state.input,
-                                ),
-                                primary_action_label=ToolCallFormatter.primary_action_label(
-                                    part.tool,
-                                    part.state.input,
-                                ),
-                                action_kind="collapsed_tool",
-                            )
-                            part_index = next_index
-                            continue
-                        collapsed_group, next_index = SearchReadTranscriptFormatter.collect_group(
-                            message.parts,
-                            start_index=part_index,
-                            tail_collapsed_group_active=(
-                                tail_collapsed_group_active
-                                and index == len(visible) - 1
-                            ),
-                        )
-                        if collapsed_group is not None:
-                            if collapsed_group.summary_lines:
-                                flushed_content = bool(content_lines)
-                                append(
-                                    content_lines,
-                                    kind="content",
-                                    source_message_id=message.info.id,
-                                    source_role="assistant",
-                                    counts_as_unseen_message=content_counts_as_unseen_message,
-                                    display_meta=assistant_display_meta,
-                                )
-                                if flushed_content:
-                                    assistant_display_meta = ""
-                                content_lines = []
-                                content_counts_as_unseen_message = False
-                                append(
-                                    collapsed_group.summary_lines,
-                                    kind="tool",
-                                    expanded_lines=collapsed_group.expanded_lines,
-                                    source_message_id=message.info.id,
-                                    source_role="assistant",
-                                    display_meta="",
-                                    primary_action_text=ToolCallFormatter.primary_action_text(
-                                        part.tool,
-                                        part.state.input,
-                                    ),
-                                    primary_action_label=ToolCallFormatter.primary_action_label(
-                                        part.tool,
-                                        part.state.input,
-                                    ),
-                                    action_kind="collapsed_tool",
-                                )
-                            part_index = next_index
-                            continue
                     tool_lines = TranscriptBlockBuilder._build_tool_lines(part, width=width)
                     if tool_lines:
                         flushed_content = bool(content_lines)
@@ -612,6 +511,7 @@ class TranscriptBlockBuilder:
         lines = TranscriptBlockBuilder._build_submitted_user_lines(
             stripped,
             labels,
+            width=width,
         )
         return TranscriptBlock(
             kind="content",
@@ -784,6 +684,7 @@ class TranscriptBlockBuilder:
         lines = TranscriptBlockBuilder._build_submitted_user_lines(
             TranscriptBlockBuilder._truncate_user_display_text(display_text),
             image_labels,
+            width=width,
         )
         lines.extend(notification_lines)
         return lines
@@ -792,11 +693,16 @@ class TranscriptBlockBuilder:
     def _build_submitted_user_lines(
         text: str,
         image_labels: Sequence[str],
+        *,
+        width: int | None = None,
     ) -> list[TranscriptLine]:
         lines: list[TranscriptLine] = []
         stripped = text.strip()
         if stripped:
-            text_lines = TranscriptBlockBuilder._build_highlighted_user_lines(stripped)
+            text_lines = TranscriptBlockBuilder._build_highlighted_user_lines(
+                stripped,
+                width=width,
+            )
             lines.extend(TranscriptChromeRefiner.refine_user_lines(text_lines))
         if image_labels:
             if not lines:
@@ -819,7 +725,7 @@ class TranscriptBlockBuilder:
         return lines
 
     @staticmethod
-    def _build_highlighted_user_lines(text: str) -> list[TranscriptLine]:
+    def _build_highlighted_user_lines(text: str, *, width: int | None) -> list[TranscriptLine]:
         palette = TuiThemeCatalog.palette()
         rainbow_colors = (
             palette.rainbow_red,
@@ -830,21 +736,29 @@ class TranscriptBlockBuilder:
             palette.rainbow_indigo,
             palette.rainbow_violet,
         )
+        # Leave room for the transcript gutter prepended during final rendering.
+        row_width = max((width or 120) - 1, 8)
         lines: list[TranscriptLine] = []
-        for index, raw_line in enumerate(text.splitlines() or [""]):
-            prefix = (
+        is_first_output_line = True
+        for raw_line in text.splitlines() or [""]:
+            first_prefix = (
                 TranscriptGlyphs.USER_PREFIX
-                if index == 0
+                if is_first_output_line
                 else TranscriptGlyphs.CONTINUATION_PREFIX
             )
-            chunks = [
-                TranscriptChunk(prefix, "class:transcript.user.prefix"),
-                *TranscriptBlockBuilder._highlighted_user_chunks(
-                    raw_line,
-                    rainbow_colors=rainbow_colors,
-                ),
-            ]
-            lines.append(TranscriptLine(chunks=tuple(chunks)))
+            lines.extend(
+                TranscriptBlockBuilder._wrap_prefixed_chunks(
+                    TranscriptBlockBuilder._highlighted_user_chunks(
+                        raw_line,
+                        rainbow_colors=rainbow_colors,
+                    ),
+                    row_width=row_width,
+                    first_prefix=first_prefix,
+                    continuation_prefix=TranscriptGlyphs.CONTINUATION_PREFIX,
+                    prefix_style="class:transcript.user.prefix",
+                )
+            )
+            is_first_output_line = False
         return lines
 
     @staticmethod
@@ -879,6 +793,37 @@ class TranscriptBlockBuilder:
                 )
             )
         return chunks or [TranscriptChunk(text, "class:transcript.user.text")]
+
+    @staticmethod
+    def _wrap_prefixed_chunks(
+            chunks: list[TranscriptChunk],
+            *,
+            row_width: int,
+            first_prefix: str,
+            continuation_prefix: str,
+            prefix_style: str,
+    ) -> list[TranscriptLine]:
+        safe_row_width = max(row_width, 1)
+        reserved_prefix_width = max(
+            get_cwidth(first_prefix),
+            get_cwidth(continuation_prefix),
+            1,
+        )
+        content_width = max(safe_row_width - reserved_prefix_width, 1)
+        wrapped_chunks = FileUpdateToolRenderer._wrap_chunks(chunks, width=content_width)
+        if not wrapped_chunks:
+            wrapped_chunks = [[]]
+
+        rendered: list[TranscriptLine] = []
+        for index, wrapped_line_chunks in enumerate(wrapped_chunks):
+            prefix = first_prefix if index == 0 else continuation_prefix
+            rendered.append(
+                TranscriptLineFactory.line(
+                    TranscriptChunk(prefix, prefix_style),
+                    *wrapped_line_chunks,
+                )
+            )
+        return rendered
 
     @staticmethod
     def _truncate_user_display_text(text: str) -> str:
@@ -1521,13 +1466,6 @@ class AssistantMetadataFormatter:
             return 0.0
         return normalized
 
-
-@dataclass(slots=True, frozen=True)
-class _CollapsedToolGroupRender:
-    summary_lines: tuple[TranscriptLine, ...]
-    expanded_lines: tuple[TranscriptLine, ...]
-
-
 class TranscriptLineFactory:
     @staticmethod
     def line(*chunks: TranscriptChunk) -> TranscriptLine:
@@ -1825,13 +1763,6 @@ class NotificationTranscriptFormatter:
         if status == "cancelled":
             return "class:transcript.notification.text.cancelled"
         return "class:transcript.notification.text"
-
-
-@dataclass(frozen=True)
-class _CollapsedSummaryPart:
-    kind: str
-    count: int
-
 
 @dataclass(frozen=True)
 class ToolHeaderLabel:
@@ -2306,15 +2237,6 @@ class ToolChromeFormatter:
         return TranscriptChunk("  ⎿  ", "class:transcript.tool.hint.prefix")
 
     @staticmethod
-    def summary_prefix(*, active: bool = False) -> TranscriptChunk:
-        return TranscriptChunk(
-            TranscriptGlyphs.ASSISTANT_PREFIX,
-            "class:transcript.tool.summary.prefix.running.dynamic"
-            if active
-            else "class:transcript.tool.summary.prefix",
-        )
-
-    @staticmethod
     def status_tail(state: ToolState) -> TranscriptChunk | None:
         del state
         return None
@@ -2640,53 +2562,6 @@ class AgentToolRenderer:
             start /= 1000.0
             end /= 1000.0
         return max(end - start, 0.0)
-
-
-class GroupedAgentToolRenderer:
-    @classmethod
-    def collect_group(
-        cls,
-        parts: Sequence[object],
-        *,
-        start_index: int,
-        width: int,
-    ) -> tuple[_CollapsedToolGroupRender | None, int]:
-        if start_index >= len(parts):
-            return None, start_index
-        current = parts[start_index]
-        if not isinstance(current, ToolPart):
-            return None, start_index
-        if (current.tool or "").strip().lower() != Constants.ToolNames.AGENT.lower():
-            return None, start_index
-
-        grouped_parts: list[ToolPart] = []
-        index = start_index
-        while index < len(parts):
-            candidate = parts[index]
-            if not isinstance(candidate, ToolPart):
-                break
-            if (candidate.tool or "").strip().lower() != Constants.ToolNames.AGENT.lower():
-                break
-            grouped_parts.append(candidate)
-            index += 1
-
-        if len(grouped_parts) < 2:
-            return None, start_index
-
-        expanded_lines: list[TranscriptLine] = []
-        for offset, part in enumerate(grouped_parts):
-            if offset > 0:
-                expanded_lines.append(TranscriptLineFactory.line())
-            expanded_lines.extend(
-                TranscriptBlockBuilder._build_tool_lines(part, width=width)
-            )
-        return (
-            _CollapsedToolGroupRender(
-                summary_lines=tuple(expanded_lines),
-                expanded_lines=tuple(expanded_lines),
-            ),
-            index,
-        )
 
 
 class BashToolRenderer:
@@ -3522,408 +3397,6 @@ class FileUpdateToolRenderer:
         if current_line or not wrapped:
             wrapped.append(current_line)
         return wrapped
-
-
-class SearchReadTranscriptFormatter:
-    _COLLAPSIBLE_TOOLS = frozenset({
-        Constants.ToolNames.READ.lower(),
-        Constants.ToolNames.GLOB.lower(),
-        Constants.ToolNames.GREP.lower(),
-        Constants.ToolNames.BASH.lower(),
-        Constants.ToolNames.RECALL.lower(),
-    })
-    _ABSORBED_SILENT_TOOLS = frozenset({
-        Constants.ToolNames.TOOL_SEARCH.lower(),
-        "repl",
-    })
-    _BASH_SEARCH_COMMANDS = frozenset({"grep", "rg", "findstr", "ack", "ag"})
-    _BASH_READ_COMMANDS = frozenset({"cat", "head", "tail"})
-    _BASH_LIST_COMMANDS = frozenset({"ls", "tree", "du"})
-
-    @classmethod
-    def collect_group(
-            cls,
-            parts: list,
-            *,
-            start_index: int,
-            tail_collapsed_group_active: bool = False,
-    ) -> tuple[_CollapsedToolGroupRender | None, int]:
-        group: list[ToolPart] = []
-        counted_group: list[ToolPart] = []
-        index = start_index
-        while index < len(parts):
-            part = parts[index]
-            if not isinstance(part, ToolPart):
-                break
-            if cls._is_groupable_collapsible(part):
-                counted_group.append(part)
-                group.append(part)
-                index += 1
-                continue
-            if cls._is_absorbed_silent(part):
-                group.append(part)
-                index += 1
-                continue
-            break
-        if not counted_group and group:
-            return _CollapsedToolGroupRender(summary_lines=(), expanded_lines=()), index
-        if not counted_group:
-            return None, start_index
-        return cls._build_group(
-            group,
-            counted_group,
-            force_active=tail_collapsed_group_active and index == len(parts),
-        ), index
-
-    @classmethod
-    def collect_message_group(
-            cls,
-            messages: list[MessageWithParts],
-            *,
-            start_index: int,
-            tail_collapsed_group_active: bool = False,
-    ) -> tuple[_CollapsedToolGroupRender | None, int]:
-        group: list[ToolPart] = []
-        counted_group: list[ToolPart] = []
-        index = start_index
-        while index < len(messages):
-            tool_parts = cls._tool_only_collapsible_parts(messages[index])
-            if tool_parts is None:
-                break
-            all_parts, counted_parts = tool_parts
-            group.extend(all_parts)
-            counted_group.extend(counted_parts)
-            index += 1
-        if not counted_group and group:
-            return _CollapsedToolGroupRender(summary_lines=(), expanded_lines=()), index
-        if not counted_group:
-            return None, start_index
-        return cls._build_group(
-            group,
-            counted_group,
-            force_active=tail_collapsed_group_active and index == len(messages),
-        ), index
-
-    @classmethod
-    def _tool_only_collapsible_parts(
-            cls,
-            message: MessageWithParts,
-    ) -> tuple[list[ToolPart], list[ToolPart]] | None:
-        if not isinstance(message.info, AssistantMessage):
-            return None
-        if message.info.error is not None:
-            return None
-
-        group: list[ToolPart] = []
-        counted_group: list[ToolPart] = []
-        for part in message.parts:
-            if isinstance(part, ToolPart):
-                if cls._is_groupable_collapsible(part):
-                    group.append(part)
-                    counted_group.append(part)
-                    continue
-                if cls._is_absorbed_silent(part):
-                    group.append(part)
-                    continue
-                return None
-            if isinstance(part, ReasoningPart):
-                return None
-            if isinstance(part, TextPart) and part.text.strip():
-                return None
-            if isinstance(part, FilePart):
-                return None
-        if not group:
-            return None
-        return group, counted_group
-
-    @classmethod
-    def _is_groupable_collapsible(cls, part: ToolPart) -> bool:
-        tool_name = (part.tool or "").strip().lower()
-        if not isinstance(part.state, (ToolStateCompleted, ToolStateRunning)):
-            return False
-        return tool_name in cls._COLLAPSIBLE_TOOLS
-
-    @classmethod
-    def _is_absorbed_silent(cls, part: ToolPart) -> bool:
-        tool_name = (part.tool or "").strip().lower()
-        return tool_name in cls._ABSORBED_SILENT_TOOLS
-
-    @classmethod
-    def _build_group(
-            cls,
-            group: list[ToolPart],
-            counted_group: list[ToolPart],
-            *,
-            force_active: bool = False,
-    ) -> _CollapsedToolGroupRender:
-        is_active_group = force_active or any(
-            isinstance(part.state, ToolStateRunning) for part in counted_group
-        )
-        single_tool_lines = cls._single_tool_lines(group, counted_group)
-        if single_tool_lines is not None:
-            return _CollapsedToolGroupRender(
-                summary_lines=tuple(single_tool_lines),
-                expanded_lines=tuple(cls._expanded_lines(group)),
-            )
-        if not is_active_group:
-            expanded_lines = tuple(cls._expanded_lines(group))
-            return _CollapsedToolGroupRender(
-                summary_lines=expanded_lines,
-                expanded_lines=expanded_lines,
-            )
-        if cls._prefer_real_rows_for_active_bash_group(counted_group):
-            expanded_lines = tuple(cls._expanded_lines(group))
-            return _CollapsedToolGroupRender(
-                summary_lines=expanded_lines,
-                expanded_lines=expanded_lines,
-            )
-
-        counts: dict[str, int] = {
-            "read": 0,
-            "search": 0,
-            "memory": 0,
-            "list": 0,
-            "bash": 0,
-        }
-        latest_hint = ""
-        for part in counted_group:
-            if (
-                isinstance(part.state, ToolStateRunning)
-                and not ToolCallFormatter.running_input_ready(part.tool, part.state)
-            ):
-                continue
-            tool_name = (part.tool or "").strip().lower()
-            label = cls._hint_for_part(part)
-            if label:
-                latest_hint = label
-            if tool_name == Constants.ToolNames.READ.lower():
-                counts["read"] += 1
-            elif tool_name == Constants.ToolNames.GLOB.lower():
-                counts["list"] += 1
-            elif tool_name == Constants.ToolNames.GREP.lower():
-                counts["search"] += 1
-            elif tool_name == Constants.ToolNames.RECALL.lower():
-                counts["memory"] += 1
-            elif tool_name == Constants.ToolNames.BASH.lower():
-                bucket = cls._bash_bucket(part)
-                if bucket is not None:
-                    counts[bucket] += 1
-
-        summary_parts = cls._summary_parts(counts)
-        if not summary_parts:
-            return _CollapsedToolGroupRender(summary_lines=(), expanded_lines=())
-
-        summary_lines = [
-            cls._summary_line(summary_parts, is_active_group=is_active_group),
-        ]
-        if is_active_group and latest_hint:
-            summary_lines.append(
-                TranscriptLineFactory.line(
-                    ToolChromeFormatter.hint_prefix(),
-                    TranscriptChunk(latest_hint, "class:transcript.tool.hint"),
-                )
-            )
-        return _CollapsedToolGroupRender(
-            summary_lines=tuple(summary_lines),
-            expanded_lines=tuple(cls._expanded_lines(group)),
-        )
-
-    @classmethod
-    def _single_tool_lines(
-            cls,
-            group: list[ToolPart],
-            counted_group: list[ToolPart],
-    ) -> list[TranscriptLine] | None:
-        if len(counted_group) != 1:
-            return None
-        part = counted_group[0]
-        return TranscriptBlockBuilder._build_tool_lines(part)
-
-    @classmethod
-    def _prefer_real_rows_for_small_completed_group(
-            cls,
-            counted_group: list[ToolPart],
-    ) -> bool:
-        if len(counted_group) > 3:
-            return False
-        allowed_tools = {
-            Constants.ToolNames.READ.lower(),
-            Constants.ToolNames.GLOB.lower(),
-            Constants.ToolNames.GREP.lower(),
-        }
-        for part in counted_group:
-            if not isinstance(part.state, ToolStateCompleted):
-                return False
-            tool_name = (part.tool or "").strip().lower()
-            if tool_name not in allowed_tools:
-                return False
-        return len(counted_group) >= 2
-
-    @classmethod
-    def _prefer_real_rows_for_active_bash_group(
-            cls,
-            counted_group: list[ToolPart],
-    ) -> bool:
-        if len(counted_group) < 2:
-            return False
-        bash_tool = Constants.ToolNames.BASH.lower()
-        for part in counted_group:
-            if (part.tool or "").strip().lower() != bash_tool:
-                return False
-        return True
-
-    @staticmethod
-    def _expanded_lines(group: list[ToolPart]) -> list[TranscriptLine]:
-        lines: list[TranscriptLine] = []
-        visible_parts = [
-            part for part in group if not SearchReadTranscriptFormatter._is_absorbed_silent(part)
-        ]
-        for index, part in enumerate(visible_parts):
-            if index > 0 and lines:
-                lines.append(TranscriptLineFactory.line())
-            lines.extend(TranscriptBlockBuilder._build_tool_lines(part))
-        return lines
-
-    @classmethod
-    def _summary_parts(cls, counts: dict[str, int]) -> list[_CollapsedSummaryPart]:
-        parts: list[_CollapsedSummaryPart] = []
-        for kind in ("memory", "search", "read", "list", "bash"):
-            part = cls._summary_part(kind=kind, count=counts.get(kind, 0))
-            if part:
-                parts.append(part)
-        return parts
-
-    @staticmethod
-    def _summary_part(*, kind: str, count: int) -> _CollapsedSummaryPart | None:
-        if count <= 0:
-            return None
-        return _CollapsedSummaryPart(kind=kind, count=count)
-
-    @classmethod
-    def _summary_line(
-            cls,
-            parts: list[_CollapsedSummaryPart],
-            *,
-            is_active_group: bool,
-    ) -> TranscriptLine:
-        text_style = (
-            "class:transcript.tool.summary.text.running"
-            if is_active_group
-            else "class:transcript.tool.summary.text"
-        )
-        count_style = (
-            "class:transcript.tool.count.running"
-            if is_active_group
-            else "class:transcript.tool.count"
-        )
-        chunks: list[TranscriptChunk] = [
-            ToolChromeFormatter.summary_prefix(active=is_active_group),
-        ]
-        for index, part in enumerate(parts):
-            if index > 0:
-                chunks.append(TranscriptChunk(", ", "class:transcript.tool.meta"))
-            leading_text, count_text, trailing_text = cls._summary_text(
-                part,
-                is_active_group=is_active_group,
-                is_first=index == 0,
-            )
-            chunks.append(TranscriptChunk(leading_text, text_style))
-            chunks.append(TranscriptChunk(count_text, count_style))
-            chunks.append(TranscriptChunk(trailing_text, text_style))
-        if is_active_group:
-            chunks.append(TranscriptChunk("…", text_style))
-        return TranscriptLineFactory.line(*chunks)
-
-    @staticmethod
-    def _summary_text(
-            part: _CollapsedSummaryPart,
-            *,
-            is_active_group: bool,
-            is_first: bool,
-    ) -> tuple[str, str, str]:
-        count = part.count
-        if part.kind == "search":
-            noun = "pattern" if count == 1 else "patterns"
-            if is_active_group:
-                return (
-                    "Searching for " if is_first else "searching for ",
-                    str(count),
-                    f" {noun}",
-                )
-            return (
-                "Searched for " if is_first else "searched for ",
-                str(count),
-                f" {noun}",
-            )
-        if part.kind == "read":
-            noun = "file" if count == 1 else "files"
-            if is_active_group:
-                return (
-                    "Reading " if is_first else "reading ",
-                    str(count),
-                    f" {noun}",
-                )
-            return (
-                "Read " if is_first else "read ",
-                str(count),
-                f" {noun}",
-            )
-        if part.kind == "list":
-            noun = "directory" if count == 1 else "directories"
-            if is_active_group:
-                return (
-                    "Listing " if is_first else "listing ",
-                    str(count),
-                    f" {noun}",
-                )
-            return (
-                "Listed " if is_first else "listed ",
-                str(count),
-                f" {noun}",
-            )
-        if part.kind == "bash":
-            noun = "command" if count == 1 else "commands"
-            if is_active_group:
-                return (
-                    "Running " if is_first else "running ",
-                    str(count),
-                    f" bash {noun}",
-                )
-            return (
-                "Ran " if is_first else "ran ",
-                str(count),
-                f" bash {noun}",
-            )
-        noun = "memory" if count == 1 else "memories"
-        if is_active_group:
-            return (
-                "Recalling " if is_first else "recalling ",
-                str(count),
-                f" {noun}",
-            )
-        return (
-            "Recalled " if is_first else "recalled ",
-            str(count),
-            f" {noun}",
-        )
-
-    @classmethod
-    def _hint_for_part(cls, part: ToolPart) -> str:
-        return ToolCallFormatter.hint_text(part.tool, part.state.input)
-
-    @classmethod
-    def _bash_bucket(cls, part: ToolPart) -> str | None:
-        command = str(part.state.input.get("command") or "").strip()
-        if not command:
-            return None
-        command_name = first_command_line(command, max_length=120).split(" ", 1)[0].lower()
-        if command_name in cls._BASH_SEARCH_COMMANDS:
-            return "search"
-        if command_name in cls._BASH_READ_COMMANDS:
-            return "read"
-        if command_name in cls._BASH_LIST_COMMANDS:
-            return "list"
-        return "bash"
 
 
 class TeammateTranscriptFormatter:

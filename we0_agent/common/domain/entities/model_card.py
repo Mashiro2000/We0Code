@@ -5,6 +5,8 @@ from functools import lru_cache
 from typing import Any, Literal, Optional, cast
 
 from litellm import LITELLM_CHAT_PROVIDERS, get_model_info
+from litellm.types.llms.anthropic import AnthropicThinkingParam
+from openai.types.shared import Reasoning as OpenAIReasoning
 from litellm.types.utils import ModelInfoBase
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -25,6 +27,7 @@ ModelKind = Literal[
 ]
 ModelFeature = Literal["defer_loading"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "default"]
+ReasoningEffortSetting = ReasoningEffort | OpenAIReasoning
 Verbosity = Literal["low", "medium", "high"]
 
 _MODEL_CAPABILITY_DESCRIPTORS: tuple[ModelCapabilityDescriptor, ...] = (
@@ -85,8 +88,8 @@ class ModelRequestOptions(BaseModel):
     model_config = ConfigDict()
 
     extra_headers: dict[str, str] = Field(default_factory=dict)
-    thinking: dict[str, Any] | None = None
-    reasoning_effort: ReasoningEffort | None = None
+    thinking: AnthropicThinkingParam | None = None
+    reasoning_effort: ReasoningEffortSetting | None = None
     verbosity: Verbosity | None = None
 
 
@@ -211,8 +214,8 @@ class ModelCard(BaseModel):
 
     def resolve_reasoning_effort(
         self,
-        requested: ReasoningEffort | None = None,
-    ) -> ReasoningEffort | None:
+        requested: ReasoningEffortSetting | None = None,
+    ) -> ReasoningEffortSetting | None:
         return requested or self.model_options.reasoning_effort
 
     def resolve_verbosity(
@@ -223,8 +226,8 @@ class ModelCard(BaseModel):
 
     def resolve_thinking(
         self,
-        requested: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
+        requested: AnthropicThinkingParam | None = None,
+    ) -> AnthropicThinkingParam | None:
         return requested or self.model_options.thinking
 
     def resolve_extra_headers(

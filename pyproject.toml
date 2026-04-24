@@ -18,7 +18,7 @@ dependencies = [
     "google-genai>=1.70.0",
     "greenlet>=3.3.2",
     "httpx[socks]>=0.28.1",
-    "litellm==1.82.6",
+    "litellm==1.83.0",
     "loguru>=0.7.3",
     "lsprotocol>=2025.0.0",
     "openai>=2.26.0",
