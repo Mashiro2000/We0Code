@@ -2979,7 +2979,7 @@ class ReplScreen(TuiScreen):
         self._invalidate()
 
     def _notify_provider_panel(self, message: str) -> None:
-        self._provider_panel_toast_text = message
+        del message
         self._invalidate()
 
     def _notify_resume_panel(self, message: str) -> None:
@@ -3023,42 +3023,42 @@ class ReplScreen(TuiScreen):
     def _render_config_panel_formatted_text(self) -> FormattedText:
         return self._config_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
+            height=self._prompt_local_config_panel_render_height("config_panel"),
             toast_text=self._config_panel_toast_text,
         )
 
     def _render_provider_panel_formatted_text(self) -> FormattedText:
         return self._provider_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
-            toast_text=self._provider_panel_toast_text,
+            height=self._prompt_local_config_panel_render_height("provider_panel"),
+            toast_text="",
         )
 
     def _render_resume_panel_formatted_text(self) -> FormattedText:
         return self._resume_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
+            height=self._prompt_local_config_panel_render_height("resume_panel"),
             toast_text=self._resume_panel_toast_text,
         )
 
     def _render_rewind_panel_formatted_text(self) -> FormattedText:
         return self._rewind_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
+            height=self._prompt_local_config_panel_render_height("rewind_panel"),
             toast_text=self._rewind_panel_toast_text,
         )
 
     def _render_teams_panel_formatted_text(self) -> FormattedText:
         return self._teams_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
+            height=self._prompt_local_config_panel_render_height("teams_panel"),
             toast_text=self._teams_panel_toast_text,
         )
 
     def _render_mcp_panel_formatted_text(self) -> FormattedText:
         return self._mcp_panel.render(
             width=self._prompt_local_panel_width(),
-            height=self._prompt_local_panel_height(),
+            height=self._prompt_local_config_panel_render_height("mcp_panel"),
             toast_text=self._mcp_panel_toast_text,
         )
 
@@ -3822,23 +3822,49 @@ class ReplScreen(TuiScreen):
     def _prompt_bottom_dock_panel_active(self) -> bool:
         return self._prompt_docked_picker_active() or self._prompt_local_config_panel_active()
 
+    @staticmethod
+    def _prompt_local_config_panel_outer_chrome_height_for_kind(panel_kind: str) -> int:
+        if panel_kind in {
+            "config_panel",
+            "provider_panel",
+            "resume_panel",
+            "rewind_panel",
+            "mcp_panel",
+            "teams_panel",
+        }:
+            return 1
+        return 0
+
+    def _prompt_local_config_panel_render_height(self, panel_kind: str) -> int:
+        total_height = self._prompt_local_panel_height()
+        chrome_height = self._prompt_local_config_panel_outer_chrome_height_for_kind(panel_kind)
+        return max(total_height - chrome_height, 1)
+
     def _prompt_local_panel_height(self) -> int:
         active_panel_kind = self._active_prompt_local_config_panel_kind()
         available_height = self._prompt_local_panel_available_height()
         if active_panel_kind == "tasks_panel":
             return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+        panel_chrome_height = self._prompt_local_config_panel_outer_chrome_height_for_kind(active_panel_kind)
+        body_available_height = max(available_height - panel_chrome_height, 1)
         if active_panel_kind == "config_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "provider_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "resume_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "rewind_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "mcp_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "teams_panel":
-            return self._prompt_local_config_panel_preferred_height(active_panel_kind, available_height)
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "btw_panel":
             return self._btw_panel.preferred_height(
                 width=self._prompt_local_panel_width(),
@@ -5182,14 +5208,11 @@ class ReplScreen(TuiScreen):
     async def _save_provider_panel(self) -> bool:
         if not self._provider_panel.is_open:
             return False
-        saved_view = self._provider_panel.view
-        message = await self._provider_panel.save()
-        self._provider_panel_toast_text = message
+        await self._provider_panel.save()
         if isinstance(self._backend, TuiBackendAdapter):
             await self._backend.sync_runtime_preferences()
         self._refresh_composer_state()
         await self._refresh_state()
-        self._provider_panel.restore_view(saved_view)
         self._focus_provider_panel()
         self._invalidate()
         return True
@@ -5762,6 +5785,9 @@ class ReplScreen(TuiScreen):
             if self._provider_panel.is_custom_provider_open:
                 self._provider_panel.custom_provider_space()
                 return True
+            if self._provider_panel.is_custom_model_open:
+                self._provider_panel.custom_model_space()
+                return True
         if self._tasks_panel_open and self._sidebar_viewer_active():
             return self._dismiss_tasks_panel()
         if self._config_panel.is_open and self._config_panel.view == "list":
@@ -5786,6 +5812,8 @@ class ReplScreen(TuiScreen):
                     self._provider_panel.provider_edit_backspace()
                 elif self._provider_panel.is_custom_provider_open:
                     self._provider_panel.custom_provider_backspace()
+                elif self._provider_panel.is_custom_model_open:
+                    self._provider_panel.custom_model_backspace()
                 return True
             if self._provider_panel.in_detail:
                 self._provider_panel.go_back()
@@ -5878,6 +5906,9 @@ class ReplScreen(TuiScreen):
             if self._provider_panel.is_custom_provider_open:
                 self._provider_panel.custom_provider_input(text)
                 return True
+            if self._provider_panel.is_custom_model_open:
+                self._provider_panel.custom_model_input(text)
+                return True
         if self._config_panel.is_open and self._config_panel.view == "language":
             self._config_panel.language_input(text)
             return True
@@ -5892,6 +5923,9 @@ class ReplScreen(TuiScreen):
                 return True
             if self._provider_panel.is_custom_provider_open:
                 self._provider_panel.custom_provider_paste(text)
+                return True
+            if self._provider_panel.is_custom_model_open:
+                self._provider_panel.custom_model_paste(text)
                 return True
         if self._config_panel.is_open and self._config_panel.view == "language":
             for character in text.replace("\r\n", "\n").replace("\r", "\n"):

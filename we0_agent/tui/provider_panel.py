@@ -42,12 +42,15 @@ ProviderView = Literal[
     "model_features",
     "custom_provider",
     "custom_provider_family",
+    "custom_model",
 ]
 ProviderListEntryKind = Literal["provider", "custom_provider", "custom_provider_draft"]
-ProviderPanelTextInputScope = Literal["provider_edit", "custom_provider"]
-ProviderPanelTextInputField = Literal["provider_id", "api_base", "api_key"]
+ProviderModelListEntryKind = Literal["model", "custom_model"]
+ProviderPanelTextInputScope = Literal["provider_edit", "custom_provider", "custom_model"]
+ProviderPanelTextInputField = Literal["provider_id", "api_base", "api_key", "model_id"]
 
 CUSTOM_PROVIDER_ROW_KEY = "__custom_provider__"
+CUSTOM_MODEL_ROW_KEY = "__custom_model__"
 CUSTOM_PROVIDER_FAMILIES: tuple[str, ...] = tuple(
     sorted(
         {
@@ -68,6 +71,12 @@ CUSTOM_PROVIDER_FIELDS: tuple[str, ...] = (
     "api_base",
     "api_key",
     "enabled",
+)
+CUSTOM_MODEL_FIELDS: tuple[str, ...] = (
+    "model_id",
+    "enabled",
+    "features",
+    "mode",
 )
 PROVIDER_EDIT_FIELDS: tuple[str, ...] = (
     "family",
@@ -112,6 +121,7 @@ class ProviderPanelModelItem:
     mode: ModelKind | None = None
     max_tokens: int | None = None
     context_window: int | None = None
+    draft_key: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -155,6 +165,7 @@ class ProviderPanelSaveRestoreState:
     selected_custom_provider_id: str | None
     provider_edit_field_index: int
     custom_field_index: int
+    custom_model_field_index: int
 
 
 @dataclass(slots=True, frozen=True)
@@ -211,6 +222,13 @@ class ProviderListEntry:
     api_base: str | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class ProviderModelListEntry:
+    key: str
+    kind: ProviderModelListEntryKind
+    model: ProviderPanelModelItem | None = None
+
+
 @dataclass(slots=True)
 class CustomProviderDraft:
     key: str
@@ -229,6 +247,20 @@ class CustomProviderDraft:
                 self.api_key.strip(),
             )
         ) or self.family != DEFAULT_CUSTOM_PROVIDER_FAMILY or self.enabled
+
+
+@dataclass(slots=True)
+class CustomModelDraft:
+    key: str
+    provider_id: str
+    model_id: str = ""
+    enabled: bool = False
+    features: tuple[ModelFeature, ...] | None = None
+    mode: ModelKind | None = None
+
+    @property
+    def has_values(self) -> bool:
+        return bool(self.model_id.strip()) or self.enabled or bool(self.features) or self.mode is not None
 
 
 def _model_status_text(enabled: bool) -> str:
@@ -457,12 +489,14 @@ class ProviderPanel:
         self._snapshot = ProviderPanelSnapshot()
         self._drafts: dict[str, ProviderPanelDraft] = {}
         self._custom_provider_drafts: dict[str, CustomProviderDraft] = {}
+        self._custom_model_drafts: dict[str, CustomModelDraft] = {}
         self._provider_search = PanelSearchState()
         self._model_search = PanelSearchState()
         self._feature_search = PanelSearchState()
         self._family_search = PanelSearchState()
         self._selected_key: str | None = None
         self._editing_custom_provider_key: str | None = None
+        self._editing_custom_model_key: str | None = None
         self._view: ProviderView = "list"
         self._selected_action_index = 0
         self._selected_model_index = 0
@@ -471,8 +505,10 @@ class ProviderPanel:
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
         self._selected_custom_field_index = 0
+        self._selected_custom_model_field_index = 0
         self._selected_family_index = 0
         self._custom_provider_counter = 0
+        self._custom_model_counter = 0
         self._api_key_visibility_override: bool | None = None
         self._text_cursor_pos: int | None = None
         self._render_cache_key: tuple[object, ...] | None = None
@@ -499,6 +535,10 @@ class ProviderPanel:
     def is_custom_provider_family_open(self) -> bool:
         return self._view == "custom_provider_family"
 
+    @property
+    def is_custom_model_open(self) -> bool:
+        return self._view == "custom_model"
+
     def restore_view(self, view: ProviderView) -> None:
         if self._selected_key is not None:
             self._view = view
@@ -516,6 +556,7 @@ class ProviderPanel:
         return (
             any(draft.has_changes for draft in self._drafts.values())
             or bool(self._custom_provider_drafts)
+            or bool(self._custom_model_drafts)
         )
 
     @property
@@ -540,12 +581,14 @@ class ProviderPanel:
         self._controller.open()
         self._drafts = {}
         self._custom_provider_drafts = {}
+        self._custom_model_drafts = {}
         self._provider_search.reset()
         self._model_search.reset()
         self._feature_search.reset()
         self._family_search.reset()
         self._selected_key = None
         self._editing_custom_provider_key = None
+        self._editing_custom_model_key = None
         self._hide_api_key_reveal()
         self._view = "list"
         self._selected_action_index = 0
@@ -555,6 +598,7 @@ class ProviderPanel:
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
         self._selected_custom_field_index = 0
+        self._selected_custom_model_field_index = 0
         self._selected_family_index = 0
         self._ensure_selection()
 
@@ -562,12 +606,14 @@ class ProviderPanel:
         self._controller.close()
         self._drafts = {}
         self._custom_provider_drafts = {}
+        self._custom_model_drafts = {}
         self._provider_search.reset()
         self._model_search.reset()
         self._feature_search.reset()
         self._family_search.reset()
         self._selected_key = None
         self._editing_custom_provider_key = None
+        self._editing_custom_model_key = None
         self._hide_api_key_reveal()
         self._view = "list"
         self._selected_action_index = 0
@@ -577,6 +623,7 @@ class ProviderPanel:
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
         self._selected_custom_field_index = 0
+        self._selected_custom_model_field_index = 0
         self._selected_family_index = 0
 
     async def refresh(self) -> bool:
@@ -622,6 +669,14 @@ class ProviderPanel:
             self._text_cursor_pos = None
             self._hide_api_key_reveal()
             return
+        if self._view == "custom_model":
+            self._selected_custom_model_field_index = max(
+                0,
+                min(len(CUSTOM_MODEL_FIELDS) - 1, self._selected_custom_model_field_index + delta),
+            )
+            self._text_cursor_pos = None
+            self._hide_api_key_reveal()
+            return
         if self._view in {"custom_provider_family", "provider_edit_family"}:
             families = self._visible_family_options()
             if not families:
@@ -653,12 +708,12 @@ class ProviderPanel:
             return
 
         item = self.current_item()
-        models = self._visible_models(item) if item is not None else ()
-        if not models:
+        entries = self._visible_model_entries(item) if item is not None else ()
+        if not entries:
             return
-        self._selected_model_index = max(0, min(len(models) - 1, self._selected_model_index + delta))
+        self._selected_model_index = max(0, min(len(entries) - 1, self._selected_model_index + delta))
         self._model_window_start = FixedWindowViewport.next_start(
-            total_items=len(models),
+            total_items=len(entries),
             focus_index=self._selected_model_index,
             current_start=self._model_window_start,
             max_visible=10,
@@ -689,6 +744,10 @@ class ProviderPanel:
             self._activate_custom_provider_field()
             return
 
+        if self._view == "custom_model":
+            self._activate_custom_model_field()
+            return
+
         if self._view == "custom_provider_family":
             self._confirm_custom_provider_family()
             return
@@ -703,13 +762,20 @@ class ProviderPanel:
             return
 
         if self._view == "models":
-            if self._selected_model(item) is None:
+            entry = self.current_model_entry()
+            if entry is None:
+                return
+            if entry.kind == "custom_model":
+                if entry.model is None:
+                    self._start_custom_model(item)
+                    return
+                self._edit_custom_model(entry.model)
                 return
             self._view = "model_detail"
             return
 
         if self._view == "model_detail":
-            model = self._selected_model(item)
+            model = self.current_model()
             if model is None:
                 return
             actions = self._model_detail_actions()
@@ -760,7 +826,7 @@ class ProviderPanel:
             self._toggle_enabled(item)
             return
         if action == "delete":
-            self._toggle_deleted(item)
+            await self._delete_provider(item)
             return
 
     async def save(self) -> str:
@@ -771,6 +837,7 @@ class ProviderPanel:
 
         try:
             self._validate_custom_provider_drafts()
+            self._validate_custom_model_drafts()
         except ValueError as exc:
             self._notify(str(exc))
             return str(exc)
@@ -778,10 +845,11 @@ class ProviderPanel:
         messages: list[str] = []
         for item in self._snapshot.items:
             draft = self._drafts.get(item.provider_id)
-            if draft is None or not draft.has_changes:
+            custom_model_drafts = self._custom_model_drafts_for_provider(item.provider_id)
+            if (draft is None or not draft.has_changes) and not custom_model_drafts:
                 continue
 
-            if draft.deleted:
+            if draft is not None and draft.deleted:
                 messages.append(
                     await ProviderPanelActions.delete_provider(
                         item.provider_id,
@@ -790,7 +858,7 @@ class ProviderPanel:
                 )
                 continue
 
-            if draft.provider_connection is not None:
+            if draft is not None and draft.provider_connection is not None:
                 original_family = item.family.strip()
                 current_family = draft.provider_connection.family.strip()
                 if current_family and current_family != original_family:
@@ -839,7 +907,7 @@ class ProviderPanel:
                         )
                     )
 
-            if draft.enabled is not None and draft.enabled != item.enabled:
+            if draft is not None and draft.enabled is not None and draft.enabled != item.enabled:
                 messages.append(
                     await ProviderPanelActions.set_enabled(
                         item.provider_id,
@@ -849,7 +917,7 @@ class ProviderPanel:
                 )
 
             effective_model_ids = self._effective_model_ids(item)
-            if draft.model_ids is not None and effective_model_ids != item.model_ids:
+            if ((draft is not None and draft.model_ids is not None) or custom_model_drafts) and effective_model_ids != item.model_ids:
                 if effective_model_ids:
                     messages.append(
                         await ProviderPanelActions.replace_models(
@@ -916,7 +984,9 @@ class ProviderPanel:
         await self.refresh()
         self._drafts = {}
         self._custom_provider_drafts = {}
+        self._custom_model_drafts = {}
         self._editing_custom_provider_key = None
+        self._editing_custom_model_key = None
         self._restore_save_restore_state(restore_state)
         self._request_repaint()
 
@@ -930,7 +1000,7 @@ class ProviderPanel:
         self._hide_api_key_reveal()
         if self._view == "model_features":
             self._feature_search.reset()
-            self._view = "model_detail"
+            self._view = "custom_model" if self._editing_custom_model_key is not None else "model_detail"
             return
         if self._view == "provider_edit":
             item = self.current_item()
@@ -956,6 +1026,9 @@ class ProviderPanel:
             return
         if self._view == "custom_provider":
             self._finish_custom_provider_edit()
+            return
+        if self._view == "custom_model":
+            self._finish_custom_model_edit()
             return
         if self._view == "custom_provider_family":
             self._family_search.reset()
@@ -1059,6 +1132,38 @@ class ProviderPanel:
         self._text_cursor_pos = pos + len(pasted_text)
         self.set_current_text_input_value(new_value)
 
+    def custom_model_input(self, char: str) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_model":
+            return
+        pos = self._resolve_cursor_pos(text_input.value)
+        new_value = text_input.value[:pos] + char + text_input.value[pos:]
+        self._text_cursor_pos = pos + len(char)
+        self.set_current_text_input_value(new_value)
+
+    def custom_model_backspace(self) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_model":
+            return
+        pos = self._resolve_cursor_pos(text_input.value)
+        if pos == 0:
+            return
+        new_value = text_input.value[: pos - 1] + text_input.value[pos:]
+        self._text_cursor_pos = pos - 1
+        self.set_current_text_input_value(new_value)
+
+    def custom_model_paste(self, text: str) -> None:
+        text_input = self.current_text_input()
+        if text_input is None or text_input.scope != "custom_model":
+            return
+        pasted_text = _normalize_panel_pasted_text(text)
+        if not pasted_text:
+            return
+        pos = self._resolve_cursor_pos(text_input.value)
+        new_value = text_input.value[:pos] + pasted_text + text_input.value[pos:]
+        self._text_cursor_pos = pos + len(pasted_text)
+        self.set_current_text_input_value(new_value)
+
     def provider_edit_input(self, char: str) -> None:
         text_input = self.current_text_input()
         if text_input is None or text_input.scope != "provider_edit":
@@ -1116,6 +1221,19 @@ class ProviderPanel:
                 )
             return None
 
+        if self._view == "custom_model":
+            draft = self._editing_custom_model()
+            if draft is None:
+                return None
+            field_name = CUSTOM_MODEL_FIELDS[self._selected_custom_model_field_index]
+            if field_name == "model_id":
+                return ProviderPanelTextInput(
+                    scope="custom_model",
+                    field_name="model_id",
+                    value=draft.model_id,
+                )
+            return None
+
         if self._view != "custom_provider":
             return None
 
@@ -1150,6 +1268,14 @@ class ProviderPanel:
 
         if text_input.scope == "custom_provider":
             draft = self._editing_custom_provider()
+            if draft is None:
+                return False
+            setattr(draft, text_input.field_name, value)
+            self._request_repaint()
+            return True
+
+        if text_input.scope == "custom_model":
+            draft = self._editing_custom_model()
             if draft is None:
                 return False
             setattr(draft, text_input.field_name, value)
@@ -1219,6 +1345,9 @@ class ProviderPanel:
             draft.enabled = not draft.enabled
             self._request_repaint()
 
+    def custom_model_space(self) -> None:
+        self._activate_custom_model_field()
+
     def provider_edit_space(self) -> None:
         item = self.current_item()
         if item is None:
@@ -1255,10 +1384,14 @@ class ProviderPanel:
         return None
 
     def current_model(self) -> ProviderPanelModelItem | None:
+        entry = self.current_model_entry()
+        return None if entry is None else entry.model
+
+    def current_model_entry(self) -> ProviderModelListEntry | None:
         item = self.current_item()
         if item is None:
             return None
-        return self._selected_model(item)
+        return self._selected_model_entry(item)
 
     def _capture_save_restore_state(self) -> ProviderPanelSaveRestoreState:
         detail_actions = self._detail_actions()
@@ -1308,6 +1441,7 @@ class ProviderPanel:
             selected_custom_provider_id=selected_custom_provider_id,
             provider_edit_field_index=self._selected_provider_edit_field_index,
             custom_field_index=self._selected_custom_field_index,
+            custom_model_field_index=self._selected_custom_model_field_index,
         )
 
     def _restore_save_restore_state(self, state: ProviderPanelSaveRestoreState) -> None:
@@ -1318,6 +1452,7 @@ class ProviderPanel:
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = state.provider_edit_field_index
         self._selected_custom_field_index = state.custom_field_index
+        self._selected_custom_model_field_index = state.custom_model_field_index
         self._selected_family_index = 0
 
         restored_custom_provider = (
@@ -1329,6 +1464,9 @@ class ProviderPanel:
         if state.view in {"custom_provider", "custom_provider_family"} and restored_custom_provider:
             self._selected_key = restored_custom_provider
             self._view = "detail"
+        elif state.view == "custom_model":
+            self._selected_key = state.provider_id or state.selected_key
+            self._view = "models"
         else:
             self._selected_key = restored_custom_provider or state.provider_id or state.selected_key
             self._view = state.view
@@ -1345,9 +1483,19 @@ class ProviderPanel:
         if model_id is None:
             return
         item = self.current_item()
-        models = self._visible_models(item) if item is not None else ()
-        for index, model in enumerate(models):
-            if model.model_id == model_id:
+        entries = self._visible_model_entries(item) if item is not None else ()
+        for index, entry in enumerate(entries):
+            if entry.model is not None and entry.model.model_id == model_id:
+                self._selected_model_index = index
+                return
+
+    def _restore_model_selection_by_entry_key(self, entry_key: str | None) -> None:
+        if entry_key is None:
+            return
+        item = self.current_item()
+        entries = self._visible_model_entries(item) if item is not None else ()
+        for index, entry in enumerate(entries):
+            if entry.key == entry_key:
                 self._selected_model_index = index
                 return
 
@@ -1387,9 +1535,10 @@ class ProviderPanel:
                 self._selected_family_index = index
                 return
 
-    def _render_state_key(self, *, width: int, toast_text: str) -> tuple[object, ...]:
+    def _render_state_key(self, *, width: int, height: int, toast_text: str) -> tuple[object, ...]:
         return (
             width,
+            height,
             toast_text,
             self._snapshot,
             tuple(
@@ -1427,6 +1576,19 @@ class ProviderPanel:
                     for key, draft in self._custom_provider_drafts.items()
                 )
             ),
+            tuple(
+                sorted(
+                    (
+                        key,
+                        draft.provider_id,
+                        draft.model_id,
+                        draft.enabled,
+                        tuple(draft.features or ()),
+                        draft.mode,
+                    )
+                    for key, draft in self._custom_model_drafts.items()
+                )
+            ),
             self._provider_search.query,
             self._provider_search.active,
             self._model_search.query,
@@ -1437,6 +1599,7 @@ class ProviderPanel:
             self._family_search.active,
             self._selected_key,
             self._editing_custom_provider_key,
+            self._editing_custom_model_key,
             self._view,
             self._selected_action_index,
             self._selected_model_index,
@@ -1445,17 +1608,17 @@ class ProviderPanel:
             self._selected_feature_index,
             self._selected_provider_edit_field_index,
             self._selected_custom_field_index,
+            self._selected_custom_model_field_index,
             self._selected_family_index,
             self._custom_provider_counter,
+            self._custom_model_counter,
             self._api_key_visibility_override,
             self._text_cursor_pos,
         )
 
     def _cached_render(self, *, width: int, height: int, toast_text: str) -> FormattedText | None:
-        key = self._render_state_key(width=width, toast_text=toast_text)
+        key = self._render_state_key(width=width, height=height, toast_text=toast_text)
         if key != self._render_cache_key:
-            return None
-        if height < self._render_cache_line_count:
             return None
         return self._render_cache_value
 
@@ -1463,10 +1626,11 @@ class ProviderPanel:
         self,
         *,
         width: int,
+        height: int,
         toast_text: str,
         rendered: FormattedText,
     ) -> None:
-        self._render_cache_key = self._render_state_key(width=width, toast_text=toast_text)
+        self._render_cache_key = self._render_state_key(width=width, height=height, toast_text=toast_text)
         self._render_cache_value = rendered
         self._render_cache_line_count = _formatted_text_line_count(rendered)
 
@@ -1476,38 +1640,42 @@ class ProviderPanel:
             return cached
         if self._view == "model_features":
             rendered = self._render_model_features(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "model_detail":
             rendered = self._render_model_detail(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "provider_edit":
             rendered = self._render_provider_edit(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "provider_edit_family":
             rendered = self._render_provider_edit_family(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "custom_provider_family":
             rendered = self._render_custom_provider_family(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "custom_provider":
             rendered = self._render_custom_provider(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
+            return rendered
+        if self._view == "custom_model":
+            rendered = self._render_custom_model(width=width, height=height, toast_text=toast_text)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "detail":
             rendered = self._render_detail(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "models":
             rendered = self._render_models(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         rendered = self._render_list(width=width, height=height, toast_text=toast_text)
-        self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+        self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
         return rendered
 
     def preferred_height(self, *, width: int, max_height: int, toast_text: str = "") -> int:
@@ -1543,6 +1711,9 @@ class ProviderPanel:
                 self._view = "list"
                 preferred = self._preferred_list_entry(visible_entries)
                 self._selected_key = preferred.key if preferred is not None else None
+        elif self._view == "custom_model":
+            if self._editing_custom_model_key not in self._custom_model_drafts:
+                self._view = "models"
         elif self._view == "provider_edit_family":
             if self._selected_key not in all_keys:
                 self._view = "list"
@@ -1578,18 +1749,24 @@ class ProviderPanel:
                 self._selected_provider_edit_field_index,
                 len(visible) - 1,
             )
-        if self._view in {"models", "model_detail", "model_features"}:
+        if self._view == "custom_model":
+            self._selected_custom_model_field_index = min(
+                self._selected_custom_model_field_index,
+                len(CUSTOM_MODEL_FIELDS) - 1,
+            )
+        if self._view in {"models", "model_detail", "model_features", "custom_model"}:
             item = self.current_item()
-            models = self._visible_models(item) if item is not None else ()
-            if not models:
+            entries = self._visible_model_entries(item) if item is not None else ()
+            selectable_entries = tuple(entry for entry in entries if entry.model is not None or entry.kind == "custom_model")
+            if not selectable_entries:
                 self._selected_model_index = 0
                 self._model_window_start = 0
-                if self._view in {"model_detail", "model_features"}:
+                if self._view in {"model_detail", "model_features", "custom_model"}:
                     self._view = "models"
             else:
-                self._selected_model_index = min(self._selected_model_index, len(models) - 1)
+                self._selected_model_index = min(self._selected_model_index, len(selectable_entries) - 1)
                 self._model_window_start = FixedWindowViewport.next_start(
-                    total_items=len(models),
+                    total_items=len(selectable_entries),
                     focus_index=self._selected_model_index,
                     current_start=self._model_window_start,
                     max_visible=10,
@@ -1905,12 +2082,13 @@ class ProviderPanel:
             placeholder="models",
         )
         lines.append((themed_style("text", bold=True), f"  Models for {item.provider_id}{self._dirty_suffix()}"))
-        models = self._visible_models(item)
+        entries = self._visible_model_entries(item)
+        model_entries = tuple(entry for entry in entries if entry.model is not None)
         lines.append((
             themed_style("inactive"),
             (
-                f"  {len(models)} model"
-                + ("s" if len(models) != 1 else "")
+                f"  {len(model_entries)} model"
+                + ("s" if len(model_entries) != 1 else "")
                 + f" · {self._enabled_model_count(item)} active"
             ),
         ))
@@ -1918,42 +2096,57 @@ class ProviderPanel:
         has_above = False
         has_below = False
         first_item_line_index: int | None = None
-        if not models:
+        if not entries:
             message = "  No models configured"
             if self._model_search.has_query:
                 message = "  No matching models"
             lines.append((themed_style("subtle"), message))
         else:
-            number_width = max(len(str(len(models))), 1)
-            windowed_models, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
-                list(models),
+            number_width = max(len(str(len(entries))), 1)
+            windowed_entries, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
+                list(entries),
                 focus_index=self._selected_model_index,
                 current_start=self._model_window_start,
                 max_visible=10,
             )
-            for index, model in windowed_models:
+            for index, entry in windowed_entries:
                 if first_item_line_index is None:
                     first_item_line_index = len(lines)
                 focused = self._selected_model_index == index
-                status = _model_status_text(model.enabled)
                 prefix_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
                 number_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
-                label_style = (
-                    themed_style("accent", bold=True)
-                    if focused
-                    else (themed_style("success") if model.enabled else themed_style("inactive"))
-                )
-                status_style = themed_style("success") if model.enabled else themed_style("inactive")
-                lines.append(
-                    [
-                        ("", "  "),
-                        (prefix_style, "❯ " if focused else "  "),
-                        (number_style, f"{index + 1:>{number_width}}. "),
-                        (label_style, model.model_id),
-                        (themed_style("subtle"), " · "),
-                        (status_style, status),
-                    ]
-                )
+                if entry.kind == "custom_model":
+                    label_style = themed_style("accent", bold=True) if focused else themed_style("accent")
+                    lines.append(
+                        [
+                            ("", "  "),
+                            (prefix_style, "❯ " if focused else "  "),
+                            (number_style, f"{index + 1:>{number_width}}. "),
+                            (label_style, "+ Custom model"),
+                        ]
+                    )
+                else:
+                    model = entry.model
+                    assert model is not None
+                    status = _model_status_text(model.enabled)
+                    label_style = (
+                        themed_style("accent", bold=True)
+                        if focused
+                        else (themed_style("success") if model.enabled else themed_style("inactive"))
+                    )
+                    status_style = themed_style("success") if model.enabled else themed_style("inactive")
+                    draft_suffix = " · draft" if model.draft_key is not None else ""
+                    lines.append(
+                        [
+                            ("", "  "),
+                            (prefix_style, "❯ " if focused else "  "),
+                            (number_style, f"{index + 1:>{number_width}}. "),
+                            (label_style, self._model_list_entry_label(entry)),
+                            (themed_style("subtle"), " · "),
+                            (status_style, status),
+                            (themed_style("subtle"), draft_suffix),
+                        ]
+                    )
                 if focused:
                     focus_line = len(lines) - 1
         return _compose_panel(
@@ -1963,9 +2156,63 @@ class ProviderPanel:
             lines=lines,
             hint="↑↓ to navigate · Enter to inspect · / to search · Ctrl-S to save · Esc to back",
             focus_line=focus_line,
-            hidden_above=has_above if models else False,
-            hidden_below=has_below if models else False,
+            hidden_above=has_above if entries else False,
+            hidden_below=has_below if entries else False,
             pinned_top_line_count=first_item_line_index if first_item_line_index is not None else SEARCH_BOX_LINE_COUNT,
+        )
+
+    def _render_custom_model(self, *, width: int, height: int, toast_text: str) -> FormattedText:
+        item = self.current_item()
+        draft = self._editing_custom_model()
+        lines: list[PromptLocalPanelLine] = []
+        focus_line: int | None = None
+        if toast_text:
+            lines.append((themed_style("subtle"), toast_text))
+            lines.append(("", ""))
+        if item is None or draft is None:
+            lines.append((themed_style("subtle"), "  No custom model selected"))
+            return _compose_panel(
+                width=width,
+                height=height,
+                input_frame=self._input_frame,
+                lines=lines,
+                hint="Esc to back",
+            )
+
+        lines.append((themed_style("text", bold=True), f"  Custom model for {item.provider_id}{self._dirty_suffix()}"))
+        lines.append((themed_style("inactive"), "  User scope"))
+        lines.append(("", ""))
+        for index, field_name in enumerate(CUSTOM_MODEL_FIELDS):
+            focused = index == self._selected_custom_model_field_index
+            prefix = "❯" if focused else " "
+            style = themed_style("accent", bold=True) if focused else themed_style("inactive")
+            text_fragments = self._custom_model_text_fragments(draft, field_name, style, focused)
+            label_text = f"  {prefix} {_custom_field_label(field_name)}: "
+            if text_fragments is not None:
+                line_fragments: list[tuple[str, str]] = [(style, label_text)]
+                line_fragments.extend(text_fragments)
+                lines.append(line_fragments)
+            else:
+                lines.append((style, f"{label_text}{self._custom_model_field_value(draft, field_name, focused)}"))
+            if focused:
+                focus_line = len(lines) - 1
+        validation_error = self._custom_model_validation_error(draft)
+        if validation_error is not None:
+            lines.append(("", ""))
+            lines.append((themed_style("warning"), f"  {validation_error}"))
+        current_field = CUSTOM_MODEL_FIELDS[self._selected_custom_model_field_index]
+        hint = "↑↓ to navigate · Enter to toggle/select · Ctrl-S to save · Esc to back"
+        if current_field == "model_id":
+            hint = "↑↓ to navigate · Type to edit · Ctrl-S to save · Esc to back"
+        elif current_field == "mode":
+            hint = "↑↓ to navigate · Enter/Space to cycle · Ctrl-S to save · Esc to back"
+        return _compose_panel(
+            width=width,
+            height=height,
+            input_frame=self._input_frame,
+            lines=lines,
+            hint=hint,
+            focus_line=focus_line,
         )
 
     def _render_custom_provider(self, *, width: int, height: int, toast_text: str) -> FormattedText:
@@ -2338,10 +2585,20 @@ class ProviderPanel:
                     context_window=base_model.context_window,
                 )
             )
+        for custom_draft in self._custom_model_drafts_for_provider(item.provider_id):
+            models.append(
+                ProviderPanelModelItem(
+                    model_id=custom_draft.model_id.strip(),
+                    enabled=custom_draft.enabled,
+                    features=custom_draft.features,
+                    mode=custom_draft.mode,
+                    draft_key=custom_draft.key,
+                )
+            )
         return tuple(models)
 
     def _effective_model_ids(self, item: ProviderPanelItem) -> tuple[str, ...]:
-        return tuple(model.model_id for model in self._effective_models(item))
+        return tuple(model.model_id.strip() for model in self._effective_models(item))
 
     def _original_model_enabled(self, item: ProviderPanelItem, model_id: str) -> bool:
         for model in item.models:
@@ -2369,12 +2626,12 @@ class ProviderPanel:
                 return model.mode
         return None
 
-    def _selected_model(self, item: ProviderPanelItem) -> ProviderPanelModelItem | None:
-        models = self._visible_models(item)
-        if not models:
+    def _selected_model_entry(self, item: ProviderPanelItem) -> ProviderModelListEntry | None:
+        entries = self._visible_model_entries(item)
+        if not entries:
             return None
-        index = max(0, min(len(models) - 1, self._selected_model_index))
-        return models[index]
+        index = max(0, min(len(entries) - 1, self._selected_model_index))
+        return entries[index]
 
     def _enabled_model_count(self, item: ProviderPanelItem | None) -> int:
         return sum(1 for model in self._effective_models(item) if model.enabled)
@@ -2540,6 +2797,27 @@ class ProviderPanel:
         self._prune_draft(item.provider_id)
         self._request_repaint()
 
+    async def _delete_provider(self, item: ProviderPanelItem) -> None:
+        await ProviderPanelActions.delete_provider(
+            item.provider_id,
+            reload_runtime=False,
+        )
+        self._drafts.pop(item.provider_id, None)
+        self._custom_model_drafts = {
+            key: draft
+            for key, draft in self._custom_model_drafts.items()
+            if draft.provider_id != item.provider_id
+        }
+        if self._editing_custom_model_key is not None:
+            draft = self._custom_model_drafts.get(self._editing_custom_model_key)
+            if draft is None or draft.provider_id == item.provider_id:
+                self._editing_custom_model_key = None
+        model_card_manager.reload_from_shared_config()
+        self._view = "list"
+        self._selected_action_index = 0
+        await self.refresh()
+        self._request_repaint()
+
     async def _fetch_models(self, item: ProviderPanelItem) -> None:
         model_ids = await ProviderPanelActions.fetch_model_ids(item.provider_id)
         draft = self._draft(item.provider_id)
@@ -2588,6 +2866,13 @@ class ProviderPanel:
         item: ProviderPanelItem,
         model: ProviderPanelModelItem,
     ) -> None:
+        if model.draft_key is not None:
+            custom_draft = self._custom_model_drafts.get(model.draft_key)
+            if custom_draft is None:
+                return
+            custom_draft.enabled = not custom_draft.enabled
+            self._request_repaint()
+            return
         draft = self._draft(item.provider_id)
         original_enabled = self._original_model_enabled(item, model.model_id)
         next_value = not model.enabled
@@ -2615,6 +2900,13 @@ class ProviderPanel:
             for choice in MODEL_FEATURE_CHOICES
             if choice in current_features
         )
+        if model.draft_key is not None:
+            custom_draft = self._custom_model_drafts.get(model.draft_key)
+            if custom_draft is None:
+                return
+            custom_draft.features = normalized_features or None
+            self._request_repaint()
+            return
         original_features = tuple(self._original_model_features(item, model.model_id) or ())
         draft = self._draft(item.provider_id)
         if normalized_features == original_features:
@@ -2635,6 +2927,13 @@ class ProviderPanel:
             next_mode = MODEL_KIND_CHOICES[(current_index + 1) % len(MODEL_KIND_CHOICES)]
         else:
             next_mode = MODEL_KIND_CHOICES[0]
+        if model.draft_key is not None:
+            custom_draft = self._custom_model_drafts.get(model.draft_key)
+            if custom_draft is None:
+                return
+            custom_draft.mode = next_mode
+            self._request_repaint()
+            return
         original_mode = self._original_model_mode(item, model.model_id)
         draft = self._draft(item.provider_id)
         if next_mode == original_mode:
@@ -2794,21 +3093,73 @@ class ProviderPanel:
             )
         )
 
-    def _visible_models(
+    def _all_model_entries(
         self,
         item: ProviderPanelItem | None,
-    ) -> tuple[ProviderPanelModelItem, ...]:
-        visible_models = [
-            (index, model)
-            for index, model in enumerate(self._effective_models(item))
-            if self._model_search.matches(
-                model.model_id,
-                _model_status_text(model.enabled),
-                "enabled" if model.enabled else "disabled",
+    ) -> tuple[ProviderModelListEntry, ...]:
+        if item is None:
+            return ()
+        entries: list[ProviderModelListEntry] = [
+            ProviderModelListEntry(
+                key=model.draft_key or model.model_id,
+                kind="model",
+                model=model,
+            )
+            for model in self._effective_models(item)
+        ]
+        entries.append(
+            ProviderModelListEntry(
+                key=CUSTOM_MODEL_ROW_KEY,
+                kind="custom_model",
+                model=None,
+            )
+        )
+        return tuple(entries)
+
+    def _visible_model_entries(
+        self,
+        item: ProviderPanelItem | None,
+    ) -> tuple[ProviderModelListEntry, ...]:
+        entries = [
+            entry
+            for entry in self._all_model_entries(item)
+            if (
+                self._model_search.matches(
+                    self._model_list_entry_label(entry),
+                    _model_status_text(entry.model.enabled) if entry.model is not None else None,
+                    "enabled" if entry.model is not None and entry.model.enabled else None,
+                    "disabled" if entry.model is not None and not entry.model.enabled else None,
+                    "draft" if entry.model is not None and entry.model.draft_key is not None else None,
+                    "custom model" if entry.kind == "custom_model" else None,
+                )
             )
         ]
-        visible_models.sort(key=lambda entry: (not entry[1].enabled, entry[0]))
-        return tuple(model for _index, model in visible_models)
+        entries.sort(
+            key=lambda entry: (
+                entry.kind == "custom_model",
+                not (entry.model.enabled if entry.model is not None else False),
+                self._model_list_entry_label(entry).lower(),
+            )
+        )
+        return tuple(entries)
+
+    def _model_list_entry_label(self, entry: ProviderModelListEntry) -> str:
+        if entry.kind == "custom_model":
+            return "custom model"
+        model = entry.model
+        if model is None:
+            return "(new model)"
+        return model.model_id or "(new model)"
+
+    def _custom_model_drafts_for_provider(
+        self,
+        provider_id: str,
+    ) -> tuple[CustomModelDraft, ...]:
+        return tuple(
+            draft
+            for draft in self._custom_model_drafts.values()
+            if draft.provider_id == provider_id
+        )
 
     def _visible_feature_choices(self) -> tuple[ModelFeature, ...]:
         return tuple(
@@ -2910,6 +3261,101 @@ class ProviderPanel:
         self._view = "custom_provider"
         self._request_repaint()
 
+    def _editing_custom_model(self) -> CustomModelDraft | None:
+        if self._editing_custom_model_key is None:
+            return None
+        return self._custom_model_drafts.get(self._editing_custom_model_key)
+
+    def _start_custom_model(self, item: ProviderPanelItem) -> None:
+        self._custom_model_counter += 1
+        draft = CustomModelDraft(
+            key=f"{item.provider_id}:custom_model:{self._custom_model_counter}",
+            provider_id=item.provider_id,
+        )
+        self._custom_model_drafts[draft.key] = draft
+        self._editing_custom_model_key = draft.key
+        self._selected_custom_model_field_index = 0
+        self._hide_api_key_reveal()
+        self._restore_model_selection_by_entry_key(draft.key)
+        self._view = "custom_model"
+
+    def _edit_custom_model(self, model: ProviderPanelModelItem) -> None:
+        if model.draft_key is None or model.draft_key not in self._custom_model_drafts:
+            return
+        self._editing_custom_model_key = model.draft_key
+        self._selected_custom_model_field_index = 0
+        self._hide_api_key_reveal()
+        self._restore_model_selection_by_entry_key(model.draft_key)
+        self._view = "custom_model"
+
+    def _finish_custom_model_edit(self) -> None:
+        draft = self._editing_custom_model()
+        self._view = "models"
+        self._selected_custom_model_field_index = 0
+        if draft is None:
+            self._editing_custom_model_key = None
+            self._ensure_selection()
+            return
+        selected_entry_key = draft.key if draft.has_values else CUSTOM_MODEL_ROW_KEY
+        if not draft.has_values:
+            self._custom_model_drafts.pop(draft.key, None)
+        self._editing_custom_model_key = None
+        self._restore_model_selection_by_entry_key(selected_entry_key)
+        self._ensure_selection()
+
+    def _activate_custom_model_field(self) -> None:
+        item = self.current_item()
+        draft = self._editing_custom_model()
+        model = self.current_model()
+        if item is None or draft is None or model is None:
+            return
+        field_name = CUSTOM_MODEL_FIELDS[self._selected_custom_model_field_index]
+        if field_name == "enabled":
+            self._toggle_model_enabled(item, model)
+            return
+        if field_name == "features":
+            self._feature_search.reset()
+            self._selected_feature_index = 0
+            self._view = "model_features"
+            self._ensure_selection()
+            return
+        if field_name == "mode":
+            self._cycle_model_mode(item, model)
+
+    def _custom_model_field_value(
+        self,
+        draft: CustomModelDraft,
+        field_name: str,
+        focused: bool,
+    ) -> str:
+        cursor_pos = self._resolve_cursor_pos_or_none() if focused else None
+        if field_name == "model_id":
+            return _render_editable_value(draft.model_id, focused, cursor_pos)
+        if field_name == "enabled":
+            return "true" if draft.enabled else "false"
+        if field_name == "features":
+            return f"[{', '.join(draft.features or ())}]" if draft.features else "[]"
+        if field_name == "mode":
+            return draft.mode or "unknown"
+        return ""
+
+    def _custom_model_text_fragments(
+        self,
+        draft: CustomModelDraft,
+        field_name: str,
+        base_style: str,
+        focused: bool,
+    ) -> list[tuple[str, str]] | None:
+        cursor_pos = self._resolve_cursor_pos_or_none() if focused else None
+        if field_name == "model_id":
+            return _render_editable_fragments(
+                draft.model_id,
+                focused,
+                base_style,
+                cursor_pos,
+            )
+        return None
+
     def _custom_field_value(
         self,
         draft: CustomProviderDraft,
@@ -2966,6 +3412,14 @@ class ProviderPanel:
             if error is not None:
                 raise ValueError(error)
 
+    def _validate_custom_model_drafts(self) -> None:
+        for draft in self._custom_model_drafts.values():
+            if not draft.model_id.strip() and not draft.has_values:
+                continue
+            error = self._custom_model_validation_error(draft)
+            if error is not None:
+                raise ValueError(error)
+
     def _custom_provider_validation_error(
         self,
         draft: CustomProviderDraft,
@@ -3000,6 +3454,36 @@ class ProviderPanel:
             if provider_id:
                 existing.add(provider_id)
         return existing
+
+    def _custom_model_validation_error(
+        self,
+        draft: CustomModelDraft,
+    ) -> str | None:
+        model_id = draft.model_id.strip()
+        if not model_id:
+            return "Custom model is incomplete" if draft.has_values else None
+        item = next(
+            (candidate for candidate in self._snapshot.items if candidate.provider_id == draft.provider_id),
+            None,
+        )
+        if item is None:
+            return "Provider is no longer available"
+        existing_ids = self._existing_model_ids(item, excluding_key=draft.key)
+        if model_id in existing_ids:
+            return f'Model "{model_id}" already exists'
+        return None
+
+    def _existing_model_ids(
+        self,
+        item: ProviderPanelItem,
+        *,
+        excluding_key: str | None = None,
+    ) -> set[str]:
+        return {
+            model.model_id.strip()
+            for model in self._effective_models(item)
+            if model.model_id.strip() and model.draft_key != excluding_key
+        }
 
     def _can_reveal_api_key(self) -> bool:
         item = self.current_item()
@@ -3095,11 +3579,14 @@ def _format_csv(values: tuple[str, ...] | list[str] | None, *, fallback: str) ->
 def _custom_field_label(field_name: str) -> str:
     labels = {
         "provider_id": "Provider ID",
+        "model_id": "Model ID",
         "family": "Family",
         "api_base": "Base URL",
         "api_key": "API Key",
         "auth_style": "Auth Style",
         "enabled": "Enabled",
+        "features": "Features",
+        "mode": "Mode",
     }
     return labels.get(field_name, field_name)
 

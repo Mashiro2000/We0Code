@@ -631,6 +631,7 @@ class ReplKeyBindingsFactory:
                 elif not (
                     screen._provider_panel.is_provider_edit_open
                     or screen._provider_panel.is_custom_provider_open
+                    or screen._provider_panel.is_custom_model_open
                 ):
                     screen._provider_panel.move(1)
                 event.app.invalidate()
@@ -1424,6 +1425,10 @@ class ReplKeyBindingsFactory:
                 return
             if screen._provider_panel.is_custom_provider_open:
                 screen._provider_panel.custom_provider_space()
+                event.app.invalidate()
+                return
+            if screen._provider_panel.is_custom_model_open:
+                screen._provider_panel.custom_model_space()
                 event.app.invalidate()
                 return
             if screen._provider_panel.is_model_features_open:

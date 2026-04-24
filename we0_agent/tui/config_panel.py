@@ -463,14 +463,14 @@ class ConfigPanel:
             return cached
         if self._view == "language":
             rendered = self._render_language(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         if self._view == "model":
             rendered = self._render_model(width=width, height=height, toast_text=toast_text)
-            self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+            self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
             return rendered
         rendered = self._render_list(width=width, height=height, toast_text=toast_text)
-        self._store_render_cache(width=width, toast_text=toast_text, rendered=rendered)
+        self._store_render_cache(width=width, height=height, toast_text=toast_text, rendered=rendered)
         return rendered
 
     def preferred_height(self, *, width: int, max_height: int, toast_text: str = "") -> int:
@@ -657,10 +657,11 @@ class ConfigPanel:
             return self._model_search
         return self._list_search
 
-    def _render_state_key(self, *, width: int, toast_text: str) -> tuple[object, ...]:
+    def _render_state_key(self, *, width: int, height: int, toast_text: str) -> tuple[object, ...]:
         draft = self._draft
         return (
             width,
+            height,
             toast_text,
             self._view,
             self._selected_index,
@@ -691,10 +692,8 @@ class ConfigPanel:
         )
 
     def _cached_render(self, *, width: int, height: int, toast_text: str) -> FormattedText | None:
-        key = self._render_state_key(width=width, toast_text=toast_text)
+        key = self._render_state_key(width=width, height=height, toast_text=toast_text)
         if key != self._render_cache_key:
-            return None
-        if height < self._render_cache_line_count:
             return None
         return self._render_cache_value
 
@@ -702,10 +701,11 @@ class ConfigPanel:
         self,
         *,
         width: int,
+        height: int,
         toast_text: str,
         rendered: FormattedText,
     ) -> None:
-        self._render_cache_key = self._render_state_key(width=width, toast_text=toast_text)
+        self._render_cache_key = self._render_state_key(width=width, height=height, toast_text=toast_text)
         self._render_cache_value = rendered
         self._render_cache_line_count = _formatted_text_line_count(rendered)
 

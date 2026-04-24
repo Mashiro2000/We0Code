@@ -40,9 +40,14 @@ class PromptLocalPanelSpec:
     hidden_below: bool = False
 
 
-class PromptLocalPanelFormatter:
-    _PROMPT_LOCAL_VERTICAL_CHROME = 3
+@dataclass(slots=True, frozen=True)
+class _PromptLocalPanelLayout:
+    body_window_size: int
+    show_hint: bool
+    hint_gap_lines: int
 
+
+class PromptLocalPanelFormatter:
     @staticmethod
     def preferred_height(
             *,
@@ -58,7 +63,10 @@ class PromptLocalPanelFormatter:
             PromptLocalPanelFormatter._line_visual_line_count(line, width)
             for line in themed_lines
         )
-        chrome_height = 3 if hint.strip() else 1
+        chrome_height = PromptLocalPanelFormatter._preferred_chrome_height(
+            body_visual_lines=body_visual_lines,
+            hint=hint,
+        )
         return max(1, min(body_visual_lines + chrome_height, max_height))
 
     @staticmethod
@@ -69,32 +77,85 @@ class PromptLocalPanelFormatter:
     ) -> FormattedText:
         del input_frame
         themed_lines = PromptLocalPanelFormatter._themed_lines(spec.lines)
-        visible_lines = PromptLocalPanelFormatter._scroll_lines(
-            lines=themed_lines,
-            max_lines=PromptLocalPanelFormatter._prompt_local_body_window_size(spec.height),
-            focus_line=spec.focus_line,
-            hidden_above=spec.hidden_above,
-            hidden_below=spec.hidden_below,
-            pinned_top_line_count=spec.pinned_top_line_count,
+        layout = PromptLocalPanelFormatter._layout(
+            height=spec.height,
+            has_body_lines=bool(themed_lines),
+            hint=spec.hint,
+        )
+        visible_lines = (
+            PromptLocalPanelFormatter._scroll_lines(
+                lines=themed_lines,
+                max_lines=layout.body_window_size,
+                focus_line=spec.focus_line,
+                hidden_above=spec.hidden_above,
+                hidden_below=spec.hidden_below,
+                pinned_top_line_count=spec.pinned_top_line_count,
+            )
+            if layout.body_window_size > 0
+            else []
         )
         palette = TuiThemeCatalog.palette()
         hint_style = f"fg:{palette.inactive}"
 
         parts: list[tuple[str, str]] = []
         if visible_lines:
-            parts.append(("", "\n\n"))
             for index, line_fragments in enumerate(visible_lines):
                 parts.extend(PromptLocalPanelFormatter._truncate_fragments(line_fragments, spec.width))
                 if index != len(visible_lines) - 1:
                     parts.append(("", "\n"))
-        if spec.hint.strip():
-            parts.append(("", "\n\n"))
+        if layout.show_hint:
+            if visible_lines:
+                parts.append(("", "\n" * (layout.hint_gap_lines + 1)))
             parts.append((hint_style, PromptLocalPanelFormatter._truncate(f"  {spec.hint}", spec.width)))
         return FormattedText(parts)
 
     @staticmethod
-    def _prompt_local_body_window_size(height: int) -> int:
-        return max(height - PromptLocalPanelFormatter._PROMPT_LOCAL_VERTICAL_CHROME, 1)
+    def _layout(
+            *,
+            height: int,
+            has_body_lines: bool,
+            hint: str,
+    ) -> _PromptLocalPanelLayout:
+        if height <= 0:
+            return _PromptLocalPanelLayout(
+                body_window_size=0,
+                show_hint=False,
+                hint_gap_lines=0,
+            )
+
+        if not hint.strip():
+            return _PromptLocalPanelLayout(
+                body_window_size=max(height, 1) if has_body_lines else 0,
+                show_hint=False,
+                hint_gap_lines=0,
+            )
+
+        if not has_body_lines:
+            return _PromptLocalPanelLayout(
+                body_window_size=0,
+                show_hint=True,
+                hint_gap_lines=0,
+            )
+
+        if height <= 1:
+            return _PromptLocalPanelLayout(
+                body_window_size=1,
+                show_hint=False,
+                hint_gap_lines=0,
+            )
+
+        hint_gap_lines = 1 if height >= 3 else 0
+        return _PromptLocalPanelLayout(
+            body_window_size=max(height - (hint_gap_lines + 1), 1),
+            show_hint=True,
+            hint_gap_lines=hint_gap_lines,
+        )
+
+    @staticmethod
+    def _preferred_chrome_height(*, body_visual_lines: int, hint: str) -> int:
+        if not hint.strip():
+            return 0
+        return 2 if body_visual_lines > 0 else 1
 
     @staticmethod
     def _scroll_lines(
@@ -201,12 +262,10 @@ class PromptLocalPanelFormatter:
             fragments: list[PromptLocalPanelFragment],
             width: int,
     ) -> int:
-        limit = max(width, 1)
-        if not fragments:
-            return 1
-        plain = "".join(text for _style, text in fragments)
-        display_width = max(get_cwidth(plain), 0)
-        return max((display_width + limit - 1) // limit, 1)
+        del fragments, width
+        # Prompt-local config panels always render one logical row per entry and
+        # truncate horizontally inside that row rather than wrapping.
+        return 1
 
 
 class PromptLocalInputFrameRenderer(InputFrameRenderer):
