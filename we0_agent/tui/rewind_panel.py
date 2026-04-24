@@ -15,6 +15,7 @@ from we0_agent.tui.prompt_local_panel import (
     PromptLocalPanelSpec,
 )
 from we0_agent.tui.theme_tokens import style as themed_style
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 
 _REWIND_DIFF_SUMMARY_RE = re.compile(
     r"^(?P<name>.+?)\s+(?P<added>\+\d+)\s+(?P<removed>-\d+)(?P<rest>(?:\s+·\s+\+\d+\s+more)?)$"
@@ -122,11 +123,12 @@ class RewindPanel:
         if not items:
             return
         self._selected_index = max(0, min(len(items) - 1, self._selected_index + delta))
-        window_end = self._window_start + self._MAX_VISIBLE_ITEMS
-        if self._selected_index < self._window_start:
-            self._window_start = self._selected_index
-        elif self._selected_index >= window_end:
-            self._window_start = self._selected_index - self._MAX_VISIBLE_ITEMS + 1
+        self._window_start = FixedWindowViewport.next_start(
+            total_items=len(items),
+            focus_index=self._selected_index,
+            current_start=self._window_start,
+            max_visible=self._MAX_VISIBLE_ITEMS,
+        )
 
     def current_item(self) -> OverlayItem | None:
         items = self._snapshot.items
@@ -136,12 +138,15 @@ class RewindPanel:
 
     def preferred_height(self, *, width: int, max_height: int, toast_text: str = "") -> int:
         spec = self._build_spec(width=width, height=max_height, toast_text=toast_text)
-        return PromptLocalPanelFormatter.preferred_height(
+        preferred = PromptLocalPanelFormatter.preferred_height(
             lines=spec.lines,
             width=width,
             max_height=max_height,
             hint=spec.hint,
         )
+        if spec.hidden_above or spec.hidden_below:
+            preferred = min(preferred + 2, max_height)
+        return preferred
 
     def render(self, *, width: int, height: int, toast_text: str = "") -> FormattedText:
         spec = self._build_spec(width=width, height=height, toast_text=toast_text)
@@ -153,6 +158,8 @@ class RewindPanel:
     def _build_spec(self, *, width: int, height: int, toast_text: str) -> PromptLocalPanelSpec:
         lines: list[PromptLocalPanelLine] = []
         focus_line: int | None = None
+        has_above = False
+        has_below = False
 
         if toast_text:
             lines.append((themed_style("subtle"), toast_text))
@@ -168,10 +175,13 @@ class RewindPanel:
         elif not self._snapshot.items:
             lines.append((themed_style("subtle"), "  Nothing to rewind to yet."))
         else:
-            window_end = min(self._window_start + self._MAX_VISIBLE_ITEMS, len(self._snapshot.items))
-            visible_items = self._snapshot.items[self._window_start:window_end]
-            for offset, item in enumerate(visible_items):
-                index = self._window_start + offset
+            windowed_items, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
+                list(self._snapshot.items),
+                focus_index=self._selected_index,
+                current_start=self._window_start,
+                max_visible=self._MAX_VISIBLE_ITEMS,
+            )
+            for offset, (index, item) in enumerate(windowed_items):
                 selected = index == self._selected_index
                 prefix = "❯" if selected else " "
                 title_style = themed_style("accent", bold=True) if selected else themed_style("text", bold=True)
@@ -180,7 +190,7 @@ class RewindPanel:
                 if selected:
                     focus_line = len(lines) - 1
                 lines.extend(self._metadata_render_lines(item, meta_style=meta_style))
-                if offset != len(visible_items) - 1:
+                if offset != len(windowed_items) - 1:
                     lines.append(("", ""))
 
         return PromptLocalPanelSpec(
@@ -189,6 +199,8 @@ class RewindPanel:
             lines=lines,
             hint="↑↓ to navigate · Enter to inspect · Esc to cancel",
             focus_line=focus_line,
+            hidden_above=has_above if self._snapshot.items else False,
+            hidden_below=has_below if self._snapshot.items else False,
         )
 
     @staticmethod
@@ -218,6 +230,8 @@ class RewindPanel:
         lines: list[PromptLocalPanelLine] = []
         for meta_line in RewindPanel._metadata_lines(item):
             lines.append(RewindPanel._metadata_line_fragments(meta_line, meta_style=meta_style))
+        if not lines:
+            lines.append([(meta_style, "")])
         return lines
 
     @staticmethod
@@ -251,6 +265,8 @@ class RewindPanel:
         return fragments
 
     def _initial_window_start(self, item_count: int) -> int:
-        if item_count <= self._MAX_VISIBLE_ITEMS:
-            return 0
-        return max(item_count - self._MAX_VISIBLE_ITEMS, 0)
+        return FixedWindowViewport.clamp_start(
+            total_items=item_count,
+            current_start=max(item_count - self._MAX_VISIBLE_ITEMS, 0),
+            max_visible=self._MAX_VISIBLE_ITEMS,
+        )

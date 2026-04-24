@@ -8,10 +8,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from prompt_toolkit.application import Application
-from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion, merge_completers
 from prompt_toolkit.document import Document
-from prompt_toolkit.layout import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.widgets import TextArea
 
@@ -19,7 +17,7 @@ from we0_agent.common.domain.entities.permission import PermissionRequest
 from we0_agent.common.domain.entities.question import QuestionAskedPayload
 from we0_agent.core.project.instance import Instance
 from we0_agent.tui.backend import ReplBackend
-from we0_agent.tui.components.transcript_lines import RichStyleAdapter, TranscriptLineFactory
+from we0_agent.tui.components.message_surface_lines import RichStyleAdapter, TranscriptLineFactory
 from we0_agent.tui.models import (
     CompletionSuggestion,
     CompletionSuggestionKind,
@@ -30,7 +28,6 @@ from we0_agent.tui.models import (
     PermissionDialogViewState,
     PermissionWorkerBadge,
     ReplViewState,
-    ScreenMode,
     SurfaceName,
     TranscriptLine,
 )
@@ -150,7 +147,7 @@ class ReplComposerController:
         snapshot = state.sidebar.task_snapshot
         if snapshot is None:
             return ""
-        viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             for item in snapshot.items:
                 if item.kind != "agent" or item.session_id.strip() != viewed_session_id:
@@ -382,11 +379,11 @@ class ReplComposerController:
             )
             if composer.buffer.complete_state is not None:
                 if ReplComposerController.is_root_slash_context(text_before_cursor):
-                    state.footer_hint = "Tab / ↑↓ cycle slash commands"
+                    state.footer_hint = ""
                     return
                 mention_fragment = LocalFileMentionCompleter._extract_fragment(text_before_cursor)
                 if mention_fragment is not None:
-                    state.footer_hint = "Tab / ↑↓ cycle @file mentions"
+                    state.footer_hint = ""
                     return
 
             line_match = ReplComposerController._LINE_SELECTOR_ACTIVE_RE.search(text_before_cursor)
@@ -562,26 +559,12 @@ class ReplOverlayController:
         overlay.kind = "help"
         overlay.title = "Shortcuts"
         overlay.body = "\n".join([
-            "Ctrl-_  undo last edit",
-            "Ctrl-L  redraw",
-            "Ctrl-O  enter or leave transcript mode",
-            "Esc p  model picker",
-            "Ctrl-R  search recent prompts",
             "Ctrl-S  stash or restore prompt",
             "Shift-Tab  cycle approval mode",
             "!  for bash mode",
-            "Ctrl-G  edit prompt in $EDITOR",
-            "Ctrl-X Ctrl-E  edit prompt in $EDITOR",
             "Ctrl-X  add :L line selector to completed @file",
             "Tab  complete slash commands and @file mentions",
             "Shift-Enter / Opt-Enter  newline without submit",
-            "Ctrl-T  show or hide task strip",
-            "/  transcript search",
-            "Transcript: [ dump to scrollback  v open in editor",
-            "Transcript/task strip: ↑↓ or j/k line move",
-            "Ctrl-N/P line move  Ctrl-U/D half-page",
-            "Ctrl-B/F or b/Space page  g/G top/bottom",
-            "Transcript: q / Esc / Ctrl-C leaves reading mode",
             "Enter  open selected task or submit input",
             "Esc  step back, close, interrupt, or clear input",
             "Esc Esc  rewind from empty prompt",
@@ -622,19 +605,6 @@ class ReplOverlayController:
             overlay.detail_lines = (
                 ReplOverlayController._detail_lines_from_text(description) if description else []
             )
-            return
-
-        if overlay.kind == "history_search":
-            index = max(0, min(overlay.selected_index, len(overlay.items) - 1))
-            if index >= len(overlay.items):
-                overlay.detail_lines = []
-                return
-            item = overlay.items[index]
-            text = item.value.strip()
-            if not text:
-                overlay.detail_lines = []
-                return
-            overlay.detail_lines = ReplOverlayController._history_detail_lines(text)
             return
 
         if overlay.kind == "model_picker":
@@ -743,45 +713,6 @@ class ReplOverlayController:
             overlay.selected_index = 0
             return
         overlay.selected_index = min(overlay.selected_index, len(items) - 1)
-
-    @staticmethod
-    def rebuild_history_search(*, overlay: OverlayState, history_entries: list[str]) -> None:
-        if overlay.kind != "history_search":
-            return
-
-        query = overlay.query.strip().lower()
-        exact_matches: list[OverlayItem] = []
-        fuzzy_matches: list[OverlayItem] = []
-        seen: set[str] = set()
-
-        for entry in reversed(history_entries):
-            text = entry.strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-
-            normalized = " ".join(text.split())
-            lowered = normalized.lower()
-            if query and query not in lowered:
-                if not ReplOverlayController._is_subsequence(lowered, query):
-                    continue
-                target = fuzzy_matches
-            else:
-                target = exact_matches
-
-            first_line = text.splitlines()[0].strip()
-            label = first_line if len(first_line) <= 80 else first_line[:79] + "…"
-            description = f"{len(text.splitlines())} lines" if "\n" in text else ""
-            target.append(
-                OverlayItem(
-                    label=label,
-                    value=text,
-                    description=description,
-                )
-            )
-
-        overlay.items = [*exact_matches, *fuzzy_matches]
-        overlay.selected_index = min(overlay.selected_index, max(len(overlay.items) - 1, 0))
 
     @staticmethod
     def _is_subsequence(text: str, query: str) -> bool:
@@ -984,7 +915,6 @@ class ReplOverlayController:
                     value="once",
                     label="Yes",
                     amend_target="once",
-                    placeholder="and tell Claude what to do next",
                 ),
                 PermissionDialogOption(
                     value="always",
@@ -994,7 +924,8 @@ class ReplOverlayController:
                     value="reject",
                     label="No",
                     amend_target="reject",
-                    placeholder="and tell Claude what to do differently",
+
+
                 ),
             ),
         )
@@ -1031,7 +962,6 @@ class ReplOverlayController:
                     value="once",
                     label="Yes",
                     amend_target="once",
-                    placeholder="and tell Claude what to do next",
                 ),
                 PermissionDialogOption(
                     value="always",
@@ -1041,7 +971,8 @@ class ReplOverlayController:
                     value="reject",
                     label="No",
                     amend_target="reject",
-                    placeholder="and tell Claude what to do differently",
+
+
                 ),
             ),
         )
@@ -1108,7 +1039,6 @@ class ReplOverlayController:
                     value="once",
                     label="Yes",
                     amend_target="once",
-                    placeholder="and tell Claude what to do next",
                 ),
                 PermissionDialogOption(
                     value="always",
@@ -1118,7 +1048,8 @@ class ReplOverlayController:
                     value="reject",
                     label="No",
                     amend_target="reject",
-                    placeholder="and tell Claude what to do differently",
+
+
                 ),
             ),
         )
@@ -1182,13 +1113,13 @@ class ReplOverlayController:
                     value="once",
                     label="Yes, start implementing",
                     amend_target="once",
-                    placeholder="and tell Claude what to do next",
                 ),
                 PermissionDialogOption(
                     value="reject",
                     label="No, keep planning",
                     amend_target="reject",
-                    placeholder="and tell Claude what to do differently",
+
+
                 ),
             ),
         )
@@ -1226,7 +1157,6 @@ class ReplOverlayController:
                     value="once",
                     label="Yes",
                     amend_target="once",
-                    placeholder="and tell Claude what to do next",
                 ),
                 PermissionDialogOption(
                     value="always",
@@ -1236,7 +1166,8 @@ class ReplOverlayController:
                     value="reject",
                     label="No",
                     amend_target="reject",
-                    placeholder="and tell Claude what to do differently",
+
+
                 ),
             ),
         )
@@ -1413,7 +1344,7 @@ class ReplOverlayController:
             new_lines=False,
         )
         lines = [
-            RichStyleAdapter.to_transcript_line(
+            RichStyleAdapter.to_message_line(
                 segments,
                 fallback_style="class:overlay.preview",
                 first_prefix_style="class:overlay.preview",
@@ -1474,7 +1405,6 @@ class ReplSurfaceController:
         preserve_task_footer = (
             state.footer_selection == "tasks"
             and not state.sidebar.visible
-            and state.screen_mode == "prompt"
         )
         if not preserve_task_footer:
             state.footer_selection = "none"
@@ -1508,8 +1438,6 @@ class ReplSurfaceController:
             search_field: TextArea,
             composer: TextArea,
             clear_query: bool,
-            return_mode: ScreenMode = "prompt",
-            transcript_window: Window | None = None,
             restore_previous: bool = False,
     ) -> None:
         state.search.open = False
@@ -1526,13 +1454,6 @@ class ReplSurfaceController:
             state.search.match_count = 0
             state.search.current_index = 0
             search_field.buffer.set_document(Document(""), bypass_readonly=True)
-        if return_mode == "transcript" and transcript_window is not None:
-            ReplSurfaceController.focus_transcript(
-                application=application,
-                state=state,
-                transcript_window=transcript_window,
-            )
-            return
         ReplSurfaceController.focus_composer(
             application=application,
             state=state,
@@ -1551,19 +1472,6 @@ class ReplSurfaceController:
         state.focus_label = "palette"
         state.footer_selection = "none"
 
-    @staticmethod
-    def focus_transcript(
-            *,
-            application: Application[None] | None,
-            state: ReplViewState,
-            transcript_window: Window,
-    ) -> None:
-        if application is not None:
-            application.layout.focus(transcript_window)
-        state.focus_label = "transcript"
-        state.footer_selection = "none"
-
-    @staticmethod
     def focus_sidebar(
             *,
             application: Application[None] | None,
@@ -1588,7 +1496,6 @@ class ReplSurfaceController:
             footer_control: FormattedTextControl,
             search_field: TextArea,
             palette_field: TextArea,
-            transcript_control: FormattedTextControl,
             sidebar_control: FormattedTextControl,
             config_panel_control: FormattedTextControl,
             mcp_panel_control: FormattedTextControl,
@@ -1605,7 +1512,6 @@ class ReplSurfaceController:
             footer_control=footer_control,
             search_field=search_field,
             palette_field=palette_field,
-            transcript_control=transcript_control,
             sidebar_control=sidebar_control,
             config_panel_control=config_panel_control,
             mcp_panel_control=mcp_panel_control,
@@ -1648,7 +1554,6 @@ class ReplSurfaceController:
             footer_control: FormattedTextControl,
             search_field: TextArea,
             palette_field: TextArea,
-            transcript_control: FormattedTextControl,
             sidebar_control: FormattedTextControl,
             config_panel_control: FormattedTextControl,
             mcp_panel_control: FormattedTextControl,
@@ -1666,8 +1571,6 @@ class ReplSurfaceController:
             return "search"
         if control is palette_field.control:
             return "palette"
-        if control is transcript_control:
-            return "transcript"
         if control is sidebar_control:
             return "sidebar"
         if control is config_panel_control:

@@ -21,12 +21,15 @@ class PaneChrome:
     def modal_shell(
             body: AnyContainer,
             *,
+            min_height: int | None = None,
             max_height: int | None = None,
             preferred_height: int | None = None,
             width: int | None = None,
             top_divider: str | PaneTitleProvider | None = None,
             top_divider_style: str = "class:overlay.divider",
+            show_top_divider: bool = True,
     ) -> HSplit:
+        default_min_height = max(min_height or PaneChrome._DEFAULT_MODAL_MIN_HEIGHT, 1)
         default_preferred_height = (
             preferred_height
             if preferred_height is not None
@@ -37,7 +40,7 @@ class PaneChrome:
             # Clamp the modal Dimension so layout construction never raises max < min.
             clamped_max_height = max(max_height, 1)
             clamped_min_height = min(
-                PaneChrome._DEFAULT_MODAL_MIN_HEIGHT,
+                default_min_height,
                 clamped_max_height,
             )
             clamped_preferred_height = min(
@@ -51,10 +54,10 @@ class PaneChrome:
             )
         else:
             shell_height = Dimension(
-                min=PaneChrome._DEFAULT_MODAL_MIN_HEIGHT,
+                min=default_min_height,
                 preferred=max(
                     default_preferred_height,
-                    PaneChrome._DEFAULT_MODAL_MIN_HEIGHT,
+                    default_min_height,
                 ),
             )
         divider_provider: PaneTitleProvider | None = None
@@ -114,14 +117,16 @@ class PaneChrome:
                 ],
                 style="class:overlay.modal",
             )
-        return HSplit(
-            [
-                Window(
-                    height=1,
-                    char=" ",
-                    dont_extend_height=True,
-                    style="class:overlay.modal",
-                ),
+        children: list[AnyContainer] = [
+            Window(
+                height=1,
+                char=" ",
+                dont_extend_height=True,
+                style="class:overlay.modal",
+            ),
+        ]
+        if show_top_divider:
+            children.append(
                 Window(
                     content=FormattedTextControl(divider_provider),
                     height=1,
@@ -132,14 +137,20 @@ class PaneChrome:
                     char="▔",
                     dont_extend_height=True,
                     style="class:overlay.divider",
-                ),
+                )
+            )
+        children.extend(
+            [
                 centered_body,
                 Window(
                     height=Dimension(weight=1),
                     char=" ",
                     style="class:overlay.modal",
                 ),
-            ],
+            ]
+        )
+        return HSplit(
+            children,
             height=shell_height,
             style="class:overlay.modal",
         )

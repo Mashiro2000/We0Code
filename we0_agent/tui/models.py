@@ -11,7 +11,6 @@ SurfaceName = Literal[
     "composer",
     "search",
     "palette",
-    "transcript",
     "sidebar",
     "config_panel",
     "mcp_panel",
@@ -26,7 +25,6 @@ FooterDisplayMode = Literal["context", "message"]
 FooterSelection = Literal["none", "tasks"]
 PermissionModeLabel = Literal["ask", "allow_once", "bypass", "reject"]
 StickyPromptMode = Literal["default", "clicked"]
-ScreenMode = Literal["prompt", "transcript"]
 TeammateTreeMode = Literal["hidden", "expanded", "selecting"]
 TranscriptActionKind = Literal[
     "none",
@@ -131,6 +129,7 @@ class OverlayState:
     items: list[OverlayItem] = field(default_factory=list)
     detail_lines: list[TranscriptLine] = field(default_factory=list)
     selected_index: int = 0
+    window_start: int = 0
     original_text: str = ""
     original_cursor_position: int = 0
     original_mode: str = ""
@@ -177,7 +176,7 @@ class SidebarState:
     selected_index: int = -1
     viewed_index: int = 0
     viewer_active: bool = False
-    viewed_transcript_session_id: str = ""
+    viewed_session_id: str = ""
     user_override_visible: bool | None = None
 
 
@@ -307,7 +306,6 @@ class ComposerState:
     mode_label: str = "Agent"
     status_label: str = "default"
     stashed_text: str = ""
-    external_editor_active: bool = False
     pending_images: list[PendingImageAttachment] = field(default_factory=list)
     pending_pasted_texts: list[PendingPastedTextAttachment] = field(default_factory=list)
     queued_commands: list[QueuedCommandPreview] = field(default_factory=list)
@@ -344,8 +342,7 @@ class ReplViewState:
     model_label: str = ""
     log_path: str = ""
     status_label: str = "idle"
-    screen_mode: ScreenMode = "prompt"
-    show_transcript_intro: bool = False
+    show_message_surface_intro: bool = False
     focus_label: SurfaceName = "composer"
     busy: bool = False
     busy_started_at: float | None = None
@@ -354,9 +351,9 @@ class ReplViewState:
     thinking_enabled: bool = False
     permission_mode: PermissionModeLabel = "ask"
     transcript: str = ""
-    transcript_blocks: list[TranscriptBlock] = field(default_factory=list)
-    transcript_render_width: int = 0
-    transcript_cursor: int = 0
+    message_blocks: list[TranscriptBlock] = field(default_factory=list)
+    message_surface_width: int = 0
+    message_surface_cursor: int = 0
     pending_user_echo: str = ""
     session_tasks: list[SessionTaskPreviewItem] = field(default_factory=list)
     pending_teammate_notices: list[PendingTeammateNotice] = field(default_factory=list)
@@ -380,14 +377,12 @@ class ReplViewState:
     active_agent_count: int = 0
     local_agent_count: int = 0
     active_shell_count: int = 0
-    transcript_scroll_anchor_total_lines: int | None = None
-    transcript_new_line_count: int = 0
-    transcript_unseen_block_index: int | None = None
-    transcript_unseen_anchor_message_id: str = ""
-    transcript_unseen_message_count: int = 0
-    transcript_sticky_prompt_mode: StickyPromptMode = "default"
-    message_actions_block_index: int | None = None
-    message_actions_expanded: bool = False
+    message_surface_scroll_anchor_total_lines: int | None = None
+    message_surface_new_line_count: int = 0
+    message_surface_unseen_block_index: int | None = None
+    message_surface_unseen_anchor_message_id: str = ""
+    message_surface_unseen_message_count: int = 0
+    message_surface_sticky_prompt_mode: StickyPromptMode = "default"
     sidebar: SidebarState = field(default_factory=SidebarState)
     composer: ComposerState = field(default_factory=ComposerState)
     overlay: OverlayState = field(default_factory=OverlayState)

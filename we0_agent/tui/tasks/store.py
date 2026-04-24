@@ -445,6 +445,7 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
     dream_files_touched: list[str] = []
     seen_dream_files: set[str] = set()
     token_progress = _TaskTokenProgressAccumulator()
+    assistant_token_fallback = 0
     messages_by_id: dict[str, Message] = {}
     message_order: list[str] = []
     parts_by_message: dict[str, OrderedDict[str, Part]] = defaultdict(OrderedDict)
@@ -477,6 +478,11 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
                 first_user_message_id = message_id
             if message_id and role == "assistant" and message_id not in assistant_message_order:
                 assistant_message_order.append(message_id)
+            if role == "assistant":
+                assistant_token_fallback = max(
+                    assistant_token_fallback,
+                    _token_total_from_dict(data.get("tokens") or {}),
+                )
             continue
 
         if entry_type != "part":
@@ -543,7 +549,7 @@ def _parse_agent_output(content: str) -> tuple[AgentDetail, tuple[MessageWithPar
         preview_lines=tuple(preview_lines[-3:]),
         recent_tools=recent_tools,
         tool_use_count=len(tool_states),
-        token_count=token_progress.total,
+        token_count=max(token_progress.total, assistant_token_fallback),
         dream_phase="updating" if dream_files_touched else "starting",
         dream_files_touched=tuple(dream_files_touched),
         dream_turns=tuple(dream_turns),

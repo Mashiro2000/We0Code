@@ -10,21 +10,15 @@ from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, VSplit,
 from prompt_toolkit.layout.containers import AnyContainer, ConditionalContainer, DynamicContainer, WindowAlign
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.layout.margins import ScrollbarMargin
 from prompt_toolkit.styles import Style
 
 from we0_agent.common.settings.ui_theme import ThemeSetting
 from we0_agent.tui.components.chrome import (
-    HistorySearchFormatter,
     PromptHelpMenuFormatter,
     PromptFooterFormatter,
-    prompt_footer_row_count,
     prompt_footer_row_has_right_section,
     prompt_footer_row_right_width,
-    render_prompt_footer_row_left,
-    render_prompt_footer_row_right,
 )
-from we0_agent.tui.components.message_actions import render_message_actions_bar
 from we0_agent.tui.components.pane import PaneChrome
 from we0_agent.tui.components.suggestions import render_suggestions
 from we0_agent.tui.fullscreen import SmoothResizeApplication
@@ -59,20 +53,6 @@ class ReplLayoutFactory:
     def build(screen: ReplScreen) -> Application[None]:
         top_flex_region = ReplLayoutFactory._build_top_flex_region(screen)
         prompt_picker_modal = ReplLayoutFactory._build_prompt_floating_picker_modal(screen)
-        filter_modal = ReplLayoutFactory._build_root_modal(
-            lambda: ReplLayoutFactory._build_root_filter_modal_content(screen),
-            max_height=ReplLayoutFactory._root_modal_max_height(),
-            filter=Condition(
-                lambda: screen._state.overlay.visible
-                and screen._state.screen_mode == "transcript"
-                and screen._state.overlay.kind in {"command_palette", "model_picker"}
-            ),
-        )
-        theme_modal = ReplLayoutFactory._build_root_modal(
-            lambda: ReplLayoutFactory._build_root_theme_modal_content(screen),
-            max_height=ReplLayoutFactory._root_modal_max_height(),
-            filter=Condition(lambda: ReplLayoutFactory._show_root_theme_modal(screen)),
-        )
         generic_modal = ReplLayoutFactory._build_root_modal(
             lambda: HSplit(
                 [
@@ -97,19 +77,18 @@ class ReplLayoutFactory:
             lambda: HSplit(
                 [
                     Window(
+                        height=1,
+                        char="─",
+                        dont_extend_height=True,
+                        style="class:overlay.divider",
+                    ),
+                    Window(
                         content=FormattedTextControl(screen._render_overlay_title),
                         height=1,
                         dont_extend_height=True,
                         style="class:overlay.title",
                     ),
-                    Window(
-                        content=FormattedTextControl(
-                            screen._render_permission_overlay_top_divider_formatted_text
-                        ),
-                        height=1,
-                        dont_extend_height=True,
-                        style="class:overlay.modal",
-                    ),
+                    ReplLayoutFactory._title_body_gap("class:overlay.modal"),
                     ConditionalContainer(
                         screen._permission_overlay_detail_window,
                         filter=Condition(screen._permission_overlay_detail_has_content),
@@ -145,8 +124,7 @@ class ReplLayoutFactory:
                 style="class:overlay.modal",
             ),
             max_height=ReplLayoutFactory._root_modal_max_height(),
-            top_divider=screen._render_permission_overlay_hidden_top_divider_formatted_text,
-            top_divider_style="class:overlay.modal",
+            show_top_divider=False,
             filter=Condition(
                 lambda: screen._state.overlay.visible and screen._state.overlay.kind == "permission"
             ),
@@ -154,6 +132,12 @@ class ReplLayoutFactory:
         question_modal = ReplLayoutFactory._build_root_modal(
             lambda: HSplit(
                 [
+                    Window(
+                        height=1,
+                        char="─",
+                        dont_extend_height=True,
+                        style="class:overlay.divider",
+                    ),
                     Window(
                         content=screen._prompt_question_panel_control,
                         wrap_lines=False,
@@ -164,7 +148,9 @@ class ReplLayoutFactory:
                 style="class:overlay.modal",
             ),
             max_height=ReplLayoutFactory._root_modal_max_height(),
+            min_height=screen._prompt_question_panel_shell_height,
             preferred_height=screen._prompt_question_panel_preferred_height,
+            show_top_divider=False,
             filter=Condition(lambda: screen._prompt_question_panel is not None),
         )
         fullscreen_shell = ReplLayoutFactory._build_fullscreen_shell(
@@ -174,9 +160,8 @@ class ReplLayoutFactory:
         root = FloatContainer(
             content=fullscreen_shell,
             floats=ReplLayoutFactory._build_root_modal_floats(
+                screen=screen,
                 prompt_picker_modal=prompt_picker_modal,
-                filter_modal=filter_modal,
-                theme_modal=theme_modal,
                 generic_modal=generic_modal,
                 permission_modal=permission_modal,
                 question_modal=question_modal,
@@ -198,6 +183,8 @@ class ReplLayoutFactory:
 
     @staticmethod
     def _focused_element(screen: ReplScreen):
+        if screen._prompt_local_config_panel_search_active():
+            return screen._search_field
         if screen._config_panel.is_open:
             return screen._config_panel_control
         if screen._mcp_panel.is_open:
@@ -214,27 +201,16 @@ class ReplLayoutFactory:
             return screen._overlay_picker_control
         if screen._state.overlay.visible and screen._state.overlay.kind == "rewind_mode":
             return screen._overlay_picker_control
-        if (
-            screen._state.overlay.visible
-            and screen._state.overlay.kind in {"history_search", "command_palette"}
-        ):
-            return screen._palette_field
+        if screen._state.overlay.visible and screen._state.overlay.kind == "command_palette":
+            return screen._overlay_picker_control
         if screen._state.overlay.visible and screen._state.overlay.kind == "permission":
             return screen._permission_overlay_options_control
         if screen._prompt_question_panel is not None:
             return screen._prompt_question_panel_control
         if screen._state.overlay.visible and screen._state.overlay.kind == "shell_result":
-            return screen._transcript_window
+            return screen._composer
         if screen._state.overlay.visible and screen._state.overlay.kind == "help":
-            return screen._transcript_window
-        if screen._message_actions_active():
-            return screen._transcript_window
-        if screen._state.screen_mode == "transcript":
-            if screen._state.search.open:
-                return screen._search_field
-            return screen._transcript_window
-        if screen._state.composer.external_editor_active:
-            return screen._transcript_window
+            return screen._composer
         if screen._task_panel_visible():
             return screen._sidebar_control
         return screen._composer
@@ -244,15 +220,15 @@ class ReplLayoutFactory:
         return FloatContainer(
             content=HSplit(
                 [
-                    DynamicContainer(lambda: screen._transcript_header_window),
-                    screen._transcript_window,
+                    DynamicContainer(lambda: screen._message_surface_header_window),
+                    screen._message_surface_window,
                     screen._prompt_activity_window,
                 ],
                 style="class:panel.transcript",
             ),
             floats=[
                 Float(
-                    content=ReplLayoutFactory._build_transcript_jump_notice(screen),
+                    content=ReplLayoutFactory._build_message_surface_jump_notice(screen),
                     left=0,
                     right=0,
                     bottom=0,
@@ -261,20 +237,16 @@ class ReplLayoutFactory:
         )
 
     @staticmethod
-    def _build_transcript_header_owner(screen: ReplScreen):
-        return screen._transcript_header_window
-
-    @staticmethod
-    def _build_transcript_jump_notice(screen: ReplScreen) -> ConditionalContainer:
+    def _build_message_surface_jump_notice(screen: ReplScreen) -> ConditionalContainer:
         return ConditionalContainer(
             Window(
-                content=FormattedTextControl(screen._render_transcript_jump_notice_formatted_text),
+                content=FormattedTextControl(screen._render_message_surface_jump_notice_formatted_text),
                 height=1,
                 dont_extend_height=True,
                 align=WindowAlign.CENTER,
                 style="class:transcript.jump",
             ),
-            filter=Condition(lambda: bool(screen._render_transcript_jump_notice())),
+            filter=Condition(lambda: bool(screen._render_message_surface_jump_notice())),
         )
 
     @staticmethod
@@ -284,17 +256,52 @@ class ReplLayoutFactory:
     @staticmethod
     def _build_root_modal_floats(
         *,
+        screen: ReplScreen,
         prompt_picker_modal: ConditionalContainer,
-        filter_modal: ConditionalContainer,
-        theme_modal: ConditionalContainer,
         generic_modal: ConditionalContainer,
         permission_modal: ConditionalContainer,
         question_modal: ConditionalContainer,
     ) -> list[Float]:
         return [
+            Float(
+                content=ConditionalContainer(
+                    Window(
+                        content=screen._palette_field.control,
+                        width=1,
+                        height=1,
+                        dont_extend_width=True,
+                        dont_extend_height=True,
+                        wrap_lines=False,
+                        style="class:ime.anchor",
+                    ),
+                    filter=Condition(screen._ime_cursor_anchor_active),
+                ),
+                left=0,
+                bottom=0,
+                z_index=30,
+            ),
+            Float(
+                content=ConditionalContainer(
+                    Window(
+                        content=screen._search_field.control,
+                        width=1,
+                        height=1,
+                        dont_extend_width=True,
+                        dont_extend_height=True,
+                        wrap_lines=False,
+                        style="class:ime.anchor",
+                    ),
+                    filter=Condition(
+                        lambda: screen._ime_cursor_anchor_active()
+                        and screen._application is not None
+                        and screen._application.layout.current_control is screen._search_field.control
+                    ),
+                ),
+                left=0,
+                bottom=0,
+                z_index=30,
+            ),
             ReplLayoutFactory._modal_sheet_float(prompt_picker_modal, z_index=6),
-            ReplLayoutFactory._modal_sheet_float(filter_modal),
-            ReplLayoutFactory._modal_sheet_float(theme_modal),
             ReplLayoutFactory._modal_sheet_float(generic_modal),
             ReplLayoutFactory._modal_sheet_float(permission_modal),
             ReplLayoutFactory._modal_sheet_float(question_modal),
@@ -356,25 +363,7 @@ class ReplLayoutFactory:
 
     @staticmethod
     def _build_active_bottom_slot(screen: ReplScreen):
-        if screen._state.screen_mode == "transcript":
-            return ReplLayoutFactory._build_transcript_mode_bottom_slot(screen)
         return ReplLayoutFactory._build_prompt_mode_bottom_slot(screen=screen)
-
-    @staticmethod
-    def _build_transcript_shell(
-        *,
-        screen: ReplScreen,
-        top_flex_region: FloatContainer,
-    ) -> FloatContainer:
-        return FloatContainer(
-            content=HSplit(
-                [
-                    top_flex_region,
-                    ReplLayoutFactory._build_transcript_mode_bottom_slot(screen),
-                ]
-            ),
-            floats=[],
-        )
 
     @staticmethod
     def _build_prompt_mode_bottom_slot(
@@ -414,88 +403,6 @@ class ReplLayoutFactory:
     @staticmethod
     def _build_prompt_mode_overlay_portal(screen: ReplScreen) -> ConditionalContainer:
         return ReplLayoutFactory._build_composer_suggestions_overlay(screen)
-
-    @staticmethod
-    def _build_transcript_mode_bottom_slot(screen: ReplScreen) -> HSplit:
-        if screen._task_panel_visible():
-            panel_height = max(screen._task_panel_total_height(), 1)
-            return HSplit(
-                [
-                    ConditionalContainer(
-                        ReplLayoutFactory._panel_top_gap("class:panel.sidebar"),
-                        filter=Condition(lambda: screen._task_panel_top_gap_height() > 0),
-                    ),
-                    ReplLayoutFactory._build_task_panel(screen),
-                ],
-                height=Dimension(
-                    min=panel_height,
-                    max=panel_height,
-                    preferred=panel_height,
-                ),
-                style="class:panel.sidebar",
-            )
-        if screen._state.search.open:
-            return HSplit(
-                [
-                    PaneChrome.padded(
-                        VSplit(
-                            [
-                                Window(
-                                    content=FormattedTextControl(lambda: "/"),
-                                    width=2,
-                                    dont_extend_width=True,
-                                    style="class:search.inline_label.transcript",
-                                ),
-                                screen._search_field,
-                                Window(
-                                    content=FormattedTextControl(screen._render_transcript_search_status),
-                                    width=12,
-                                    dont_extend_width=True,
-                                    align=WindowAlign.RIGHT,
-                                    style="class:search.meta.transcript",
-                                ),
-                            ],
-                            padding=1,
-                            style="class:search.inline.transcript",
-                        ),
-                        padding=screen._BOTTOM_INSET,
-                        style="class:panel.transcript",
-                    ),
-                ],
-                height=Dimension(min=1, max=1, preferred=1),
-                style="class:panel.transcript",
-            )
-        return HSplit(
-            [
-                PaneChrome.padded(
-                    VSplit(
-                        [
-                            Window(
-                                content=FormattedTextControl(screen._render_transcript_mode_footer),
-                                height=1,
-                                dont_extend_height=True,
-                                style="class:transcript.footer",
-                            ),
-                            Window(
-                                content=FormattedTextControl(
-                                    screen._render_transcript_mode_footer_right
-                                ),
-                                height=1,
-                                width=24,
-                                dont_extend_height=True,
-                                dont_extend_width=True,
-                                align=WindowAlign.RIGHT,
-                                style="class:transcript.footer.meta",
-                            ),
-                        ],
-                    ),
-                    padding=screen._BOTTOM_INSET,
-                    style="class:panel.transcript",
-                ),
-            ],
-            height=Dimension(min=1, max=1, preferred=1),
-            style="class:panel.transcript",
-        )
 
     @staticmethod
     def _build_prompt_mode_bottom_stack(
@@ -546,34 +453,6 @@ class ReplLayoutFactory:
 
     @staticmethod
     def _build_prompt_input_owner_content(screen: ReplScreen) -> HSplit:
-        if screen._message_actions_active():
-            return HSplit(
-                [
-                    ConditionalContainer(
-                        ReplLayoutFactory._panel_top_gap("class:panel.composer"),
-                        filter=Condition(lambda: screen._prompt_owner_panel_top_gap_height() > 0),
-                    ),
-                    PaneChrome.padded(
-                        ReplLayoutFactory._build_top_border_prompt_owner(
-                            screen,
-                            Window(
-                                content=FormattedTextControl(
-                                    lambda: render_message_actions_bar(
-                                        screen._message_actions_current_block(),
-                                        expanded=screen._state.message_actions_expanded,
-                                    )
-                                ),
-                                height=1,
-                                dont_extend_height=True,
-                                style="class:message_actions",
-                            ),
-                        ),
-                        padding=screen._BOTTOM_INSET,
-                        style="class:panel.composer",
-                    ),
-                ],
-                style="class:panel.composer",
-            )
         if screen._prompt_local_config_panel_active():
             return HSplit(
                 [
@@ -593,32 +472,6 @@ class ReplLayoutFactory:
                         filter=Condition(lambda: screen._prompt_owner_panel_top_gap_height() > 0),
                     ),
                     ReplLayoutFactory._build_prompt_local_picker_overlay(screen),
-                ],
-                style="class:panel.composer",
-            )
-        if screen._state.composer.external_editor_active:
-            return HSplit(
-                [
-                    ConditionalContainer(
-                        ReplLayoutFactory._panel_top_gap("class:panel.composer"),
-                        filter=Condition(lambda: screen._prompt_owner_panel_top_gap_height() > 0),
-                    ),
-                    PaneChrome.padded(
-                        ReplLayoutFactory._build_prompt_frame(
-                            screen,
-                            Window(
-                                content=FormattedTextControl(
-                                    screen._render_external_editor_notice
-                                ),
-                                height=1,
-                                dont_extend_height=True,
-                                align=WindowAlign.CENTER,
-                                style="class:prompt.external_editor",
-                            ),
-                        ),
-                        padding=screen._BOTTOM_INSET,
-                        style="class:panel.composer",
-                    ),
                 ],
                 style="class:panel.composer",
             )
@@ -808,7 +661,11 @@ class ReplLayoutFactory:
         return HSplit(
             [
                 PaneChrome.padded(
-                    panel_window,
+                    ReplLayoutFactory._build_prompt_local_owner_body(
+                        screen,
+                        panel_window,
+                        include_top_divider=not screen._btw_panel.is_open,
+                    ),
                     padding=screen._BOTTOM_INSET,
                     style="class:panel.composer",
                 ),
@@ -828,11 +685,14 @@ class ReplLayoutFactory:
         return HSplit(
             [
                 PaneChrome.padded(
-                    Window(
-                        content=screen._overlay_picker_control,
-                        wrap_lines=False,
-                        always_hide_cursor=True,
-                        style="class:panel.composer",
+                    ReplLayoutFactory._build_top_border_prompt_owner(
+                        screen,
+                        Window(
+                            content=screen._overlay_picker_control,
+                            wrap_lines=False,
+                            always_hide_cursor=True,
+                            style="class:panel.composer",
+                        ),
                     ),
                     padding=screen._BOTTOM_INSET,
                     style="class:panel.composer",
@@ -851,148 +711,6 @@ class ReplLayoutFactory:
         if screen._state.overlay.kind == "rewind_mode":
             return "class:prompt.local_picker.title.rewind"
         return "class:prompt.local_picker.title"
-
-    @staticmethod
-    def _root_picker_modal_title_style(screen: ReplScreen) -> str:
-        if screen._state.overlay.kind == "model_picker":
-            return "class:overlay.title.model"
-        return "class:overlay.title.picker"
-
-    @staticmethod
-    def _build_root_filter_modal_content(screen: ReplScreen) -> HSplit:
-        layout_state = screen._root_modal_picker_layout_state()
-        children: list[AnyContainer] = []
-        if layout_state.show_title:
-            children.append(
-                Window(
-                    content=FormattedTextControl(screen._render_overlay_title),
-                    height=1,
-                    dont_extend_height=True,
-                    style=ReplLayoutFactory._root_picker_modal_title_style(screen),
-                )
-            )
-            children.append(
-                ReplLayoutFactory._title_body_gap("class:overlay.modal")
-            )
-        search_owner = ReplLayoutFactory._build_root_picker_search_owner(screen)
-        if search_owner is not None:
-            children.append(search_owner)
-        results_owner = ReplLayoutFactory._build_root_picker_results_owner(screen)
-        if results_owner is not None:
-            children.append(results_owner)
-        if layout_state.show_hint:
-            if screen._state.overlay.kind == "model_picker" and results_owner is not None:
-                children.append(
-                    Window(
-                        height=1,
-                        dont_extend_height=True,
-                        style="class:overlay.modal",
-                    )
-                )
-            children.append(
-                Window(
-                    content=FormattedTextControl(screen._prompt_local_picker_hint_text),
-                    height=1,
-                    dont_extend_height=True,
-                    style="class:overlay.hint",
-                )
-            )
-        if not children:
-            children.append(
-                Window(
-                    height=Dimension(min=0, max=0, preferred=0),
-                    dont_extend_height=True,
-                    style="class:overlay.modal",
-                )
-            )
-        return HSplit(children, style="class:overlay.modal")
-
-    @staticmethod
-    def _build_root_picker_search_owner(screen: ReplScreen):
-        layout_state = screen._root_modal_picker_layout_state()
-        if layout_state.search_mode == "hidden":
-            return None
-        if layout_state.search_mode == "section":
-            return PaneChrome.section(
-                title=" Search ",
-                body=screen._palette_field,
-            )
-        return VSplit(
-            [
-                Window(
-                    content=FormattedTextControl(lambda: "/"),
-                    width=2,
-                    dont_extend_width=True,
-                    style="class:overlay.body",
-                ),
-                screen._palette_field,
-            ],
-            padding=1,
-            style="class:overlay.body",
-        )
-
-    @staticmethod
-    def _build_root_picker_results_owner(screen: ReplScreen):
-        if not screen._prompt_local_picker_has_results():
-            return None
-        layout_state = screen._root_modal_picker_layout_state()
-        body = Window(
-            content=screen._overlay_picker_control,
-            height=Dimension(
-                min=max(layout_state.body_height, 1),
-                max=max(layout_state.body_height, 1),
-                preferred=max(layout_state.body_height, 1),
-            ),
-            dont_extend_height=True,
-            align=WindowAlign.LEFT,
-            wrap_lines=True,
-            style="class:overlay.body",
-        )
-        if layout_state.results_mode == "section":
-            return PaneChrome.section(
-                title=lambda: screen._prompt_local_picker_section_title(),
-                body=body,
-                padding=0,
-            )
-        return body
-
-    @staticmethod
-    def _build_root_theme_modal_content(screen: ReplScreen) -> HSplit:
-        layout_state = screen._root_modal_picker_layout_state()
-        children: list[AnyContainer] = []
-        if layout_state.show_title:
-            children.extend(
-                [
-                    Window(
-                        height=1,
-                        char="─",
-                        dont_extend_height=True,
-                        style="class:theme.picker.divider",
-                    ),
-                    Window(
-                        content=FormattedTextControl(screen._render_overlay_title),
-                        height=1,
-                        dont_extend_height=True,
-                        style="class:theme.picker.title",
-                    ),
-                    ReplLayoutFactory._title_body_gap("class:overlay.modal"),
-                ]
-            )
-        children.append(
-            Window(
-                content=screen._overlay_picker_control,
-                height=Dimension(
-                    min=max(layout_state.body_height, 1),
-                    max=max(layout_state.body_height, 1),
-                    preferred=max(layout_state.body_height, 1),
-                ),
-                dont_extend_height=True,
-                align=WindowAlign.LEFT,
-                wrap_lines=True,
-                style="class:prompt.local_picker.body",
-            )
-        )
-        return HSplit(children, style="class:overlay.modal")
 
     @staticmethod
     def _build_prompt_local_rewind_overlay(screen: ReplScreen) -> HSplit:
@@ -1082,14 +800,40 @@ class ReplLayoutFactory:
         )
 
     @staticmethod
+    def _prompt_local_owner_divider_style(screen: ReplScreen) -> str:
+        if screen._state.overlay.kind == "theme_picker":
+            return "class:theme.picker.divider"
+        return "class:composer.divider"
+
+    @staticmethod
+    def _build_prompt_local_owner_top_divider(screen: ReplScreen) -> Window:
+        return Window(
+            height=1,
+            char="─",
+            dont_extend_height=True,
+            style=ReplLayoutFactory._prompt_local_owner_divider_style(screen),
+        )
+
+    @staticmethod
     def _build_top_border_prompt_owner(screen: ReplScreen, body) -> HSplit:
         return HSplit(
             [
-                ReplLayoutFactory._build_prompt_border_row(screen, position="top"),
+                ReplLayoutFactory._build_prompt_local_owner_top_divider(screen),
                 body,
             ],
             style="class:prompt.frame",
         )
+
+    @staticmethod
+    def _build_prompt_local_owner_body(
+        screen: ReplScreen,
+        body: AnyContainer,
+        *,
+        include_top_divider: bool = True,
+    ) -> AnyContainer:
+        if not include_top_divider:
+            return body
+        return ReplLayoutFactory._build_top_border_prompt_owner(screen, body)
 
     @staticmethod
     def _build_prompt_border_row(
@@ -1115,21 +859,6 @@ class ReplLayoutFactory:
                 height=Dimension(min=0, max=0, preferred=0),
                 dont_extend_height=True,
                 style="class:panel.composer",
-            )
-        if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-            return VSplit(
-                [
-                    Window(
-                        content=FormattedTextControl(
-                            lambda: HistorySearchFormatter.label(screen._state)
-                        ),
-                        dont_extend_width=True,
-                        style="class:search.inline_label",
-                    ),
-                    screen._palette_field,
-                ],
-                padding=1,
-                style="class:search.inline",
             )
         if screen._state.overlay.visible and screen._state.overlay.kind == "help":
             return ReplLayoutFactory._build_prompt_help_menu(screen)
@@ -1395,11 +1124,13 @@ class ReplLayoutFactory:
     def _build_root_modal(
         body: Callable[[], AnyContainer],
         *,
+        min_height: int | Callable[[], int] | None = None,
         max_height: int | Callable[[], int],
         preferred_height: int | Callable[[], int] | None = None,
         width: int | Callable[[], int] | None = None,
         top_divider: Callable[[], str | FormattedText | list[tuple[str, str]]] | None = None,
         top_divider_style: str = "class:overlay.divider",
+        show_top_divider: bool = True,
         filter: Condition,
     ) -> ConditionalContainer:
         def _resolve_int(value: int | Callable[[], int] | None) -> int | None:
@@ -1413,11 +1144,13 @@ class ReplLayoutFactory:
             DynamicContainer(
                 lambda: PaneChrome.modal_shell(
                     body(),
+                    min_height=_resolve_int(min_height),
                     max_height=_resolve_int(max_height),
                     preferred_height=_resolve_int(preferred_height),
                     width=_resolve_int(width),
                     top_divider=top_divider,
                     top_divider_style=top_divider_style,
+                    show_top_divider=show_top_divider,
                 )
             ),
             filter=filter,
@@ -1431,10 +1164,8 @@ class ReplLayoutFactory:
     def _show_root_generic_modal(screen: ReplScreen) -> bool:
         if not screen._state.overlay.visible:
             return False
-        if screen._state.overlay.kind == "history_search":
-            return False
         if screen._state.overlay.kind == "help":
-            return screen._state.screen_mode == "transcript"
+            return False
         return screen._state.overlay.kind not in {
             "command_palette",
             "config_panel",
@@ -1445,14 +1176,6 @@ class ReplLayoutFactory:
             "rewind_mode",
             "theme_picker",
         }
-
-    @staticmethod
-    def _show_root_theme_modal(screen: ReplScreen) -> bool:
-        return (
-            screen._state.overlay.visible
-            and screen._state.screen_mode == "transcript"
-            and screen._state.overlay.kind == "theme_picker"
-        )
 
     @staticmethod
     def _show_prompt_floating_picker(screen: ReplScreen) -> bool:
@@ -1479,8 +1202,6 @@ class ReplStyleFactory:
         error = palette.error
         warning = palette.warning
         merged = palette.merged
-        claude = palette.claude
-        claude_shimmer = palette.claude_shimmer
         prompt_border = palette.prompt_border
         bash_border = palette.bash_border
         structured_diff = palette.structured_diff
@@ -1489,13 +1210,10 @@ class ReplStyleFactory:
         surface_bg = palette.surface_bg
         transcript_bg = palette.transcript_bg
         user_message_background = palette.user_message_background
-        content_text_color = palette.content_text_color
         user_message_text_color = palette.user_message_text_color
         selection_bg = palette.selection_bg
-        message_actions_background = palette.message_actions_background
         bash_message_background_color = palette.bash_message_background_color
         is_light_theme = resolved_theme in {"light", "light-daltonized", "light-ansi"}
-        search_match_fg = text if is_light_theme else surface_bg
         dark_tool_muted = "fg:default" if not is_light_theme else "fg:default"
         dark_tool_subtle = "fg:default" if not is_light_theme else "fg:default"
         prompt_mode_loading = "fg:default dim"
@@ -1603,10 +1321,6 @@ class ReplStyleFactory:
             'image.strip': f"{inactive} dim",
             'image.strip.hint': f"{subtle}",
             'image.strip.selected': f"bg:{text} {inverse_text} bold reverse",
-            'message_actions': f"{text}",
-            'message_actions.key': f"{text} bold",
-            'message_actions.separator': f"{subtle}",
-            'message_actions.text': f"{text}",
             'overlay': f"{text}",
             'overlay.body': f"{text}",
             'overlay.divider': f"{permission}",
@@ -1658,7 +1372,6 @@ class ReplStyleFactory:
             'panel.transcript': f"{text}",
             'prompt.border': f"{prompt_border}",
             'prompt.border.bash': f"{bash_border}",
-            'prompt.external_editor': f"{inactive} italic",
             'prompt.footer': f"{inactive}",
             'prompt.footer.meta': f"{inactive}",
             'prompt.frame': "fg:default",
@@ -1697,6 +1410,7 @@ class ReplStyleFactory:
             'rewind.item.selected.label': f"{suggestion} bold",
             'rewind.item.selected.meta': f"{suggestion}",
             'rewind.item.selected.prefix': f"{suggestion} bold",
+            'ime.anchor': f"fg:{background} bg:{background}",
             'search': f"{text}",
             'search-input': f"{text}",
             'search.inline': f"{text}",
@@ -1817,8 +1531,6 @@ class ReplStyleFactory:
             'transcript.memory.response.prefix': f"{subtle}",
             'transcript.memory.response.text': f"{inactive}",
             'transcript.memory.text': f"bg:{memory_background_color} {text}",
-            'transcript.message_actions.expanded': f"bg:{palette.user_message_background_hover}",
-            'transcript.message_actions.selected': f"bg:{message_actions_background}",
             'transcript.notice': f"{inactive} italic",
             'transcript.notification.detail': f"{text}",
             'transcript.notification.meta': f"{inactive}",
@@ -1834,13 +1546,13 @@ class ReplStyleFactory:
             'transcript.pending.prefix': f"{success} bold",
             'transcript.pending.text': f"{text}",
             'transcript.raw': f"{text}",
-            'transcript.reasoning.prefix': f"{claude}",
-            'transcript.reasoning.text': f"{warning} italic",
+            'transcript.reasoning.prefix': f"{inactive}",
+            'transcript.reasoning.text': f"{inactive} italic",
             'transcript.search_match': f"bg:{warning} {surface_bg}",
             'transcript.spinner.detail': f"{inactive}",
             'transcript.spinner.meta': f"{subtle}",
             'transcript.spinner.prefix': f"{palette.claude_blue_for_system_spinner} bold",
-            'transcript.spinner.task.completed': f"{suggestion}",
+            'transcript.spinner.task.completed': f"{success}",
             'transcript.spinner.task.indent': f"{subtle}",
             'transcript.spinner.task.meta': f"{inactive}",
             'transcript.spinner.task.pending': f"{text}",

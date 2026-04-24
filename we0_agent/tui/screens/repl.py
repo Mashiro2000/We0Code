@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import sys
 import time
@@ -15,7 +15,6 @@ from uuid import uuid4
 
 from loguru import logger
 from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.application.run_in_terminal import run_in_terminal
 from prompt_toolkit.application.current import get_app_or_none
 from prompt_toolkit.auto_suggest import Suggestion
 from prompt_toolkit.document import Document
@@ -89,31 +88,16 @@ from we0_agent.tui.activity_status import format_activity_duration
 from we0_agent.tui.components.overlay import (
     OverlayChromeFormatter,
     model_picker_body_line_count,
-    prompt_local_picker_preferred_height,
     render_permission_overlay_options_formatted_text,
     render_permission_overlay_preview_formatted_text,
-    render_overlay,
     render_overlay_formatted_text,
     render_model_picker_panel_formatted_text,
     render_prompt_local_picker_formatted_text,
     render_question_overlay_options_formatted_text,
-    render_question_overlay_preview_formatted_text,
     render_theme_picker_panel_formatted_text,
     theme_picker_body_line_count,
 )
-from we0_agent.tui.panel_search import SEARCH_BOX_LINE_COUNT
-from we0_agent.tui.components.message_actions import (
-    can_edit_message_actions_block,
-    copy_primary_text_for_block,
-    copy_text_for_block,
-    is_message_actions_navigable_block,
-    is_message_actions_user_block,
-)
-
-_MODEL_PICKER_HEADER_LINE_COUNT = 3
-_MODEL_PICKER_MAX_VISIBLE_ITEMS = 10
 _MODEL_PICKER_HINT_GAP_HEIGHT = 1
-_PROMPT_LOCAL_MODEL_PICKER_SEARCH_SECTION_MIN_HEIGHT = 10
 from we0_agent.tui.components.chrome import (
     FooterPillsFormatter,
     PromptFooterFormatter,
@@ -129,31 +113,31 @@ from we0_agent.tui.components.sidebar import (
     TaskSidebarFormatter,
     render_sidebar_formatted_text,
 )
-from we0_agent.tui.external_editor import ExternalEditorController
 from we0_agent.tui.fullscreen import (
     FullscreenCapability,
     FullscreenCapabilityResolver,
     PromptToolkitOutputFactory,
 )
 from we0_agent.tui.input_modes import PromptInputModeCodec
-from we0_agent.tui.components.transcript import (
+from we0_agent.tui.task_preview_status import TaskPreviewStatusFormatter
+from we0_agent.tui.components.message_surface import (
     BusyTranscriptFormatter,
     BusySpinnerAnimationFormatter,
     TranscriptChromeFormatter,
-    displayed_transcript_blocks,
+    displayed_message_blocks,
     render_prompt_logo_formatted_text,
-    render_transcript_body,
-    render_transcript_formatted_text,
-    render_transcript_search_text,
-    render_transcript_with_cursor,
+    render_message_surface_formatted_text,
+    render_message_surface_search_text,
+    render_message_surface_with_cursor,
 )
-from we0_agent.tui.components.transcript_lines import TranscriptBlockBuilder
+from we0_agent.tui.components.message_surface_lines import TranscriptBlockBuilder
 from we0_agent.tui.repl_controllers import (
     ReplComposerController,
     ReplOverlayController,
     ReplSurfaceController,
 )
 from we0_agent.tui.spinner_verbs import spinner_verb_for_started_at
+from we0_agent.tui.teammate_colors import resolve_teammate_display_color
 from we0_agent.tui.theme import TuiThemeCatalog
 from we0_agent.tui.theme_tokens import resolve_teammate_color
 from we0_agent.tui.team_message_notice import TeamMessageNoticeFormatter
@@ -167,13 +151,14 @@ from we0_agent.tui.models import (
     PermissionModeLabel,
     PromptDockLayoutState,
     PromptLocalPickerLayoutState,
-    PermissionDialogFeedbackTarget,
     PermissionDialogOption,
     QueuedCommandPreview,
     ReplViewState,
+    SessionTaskPreviewItem,
     SurfaceName,
     TranscriptBlock,
 )
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 from we0_agent.tui.runtime import BackendSnapshot, TuiBackendAdapter
 from we0_agent.tui.screen_route import ScreenRoute
 from we0_agent.tui.screen import TuiScreen
@@ -200,7 +185,6 @@ from we0_agent.tui.tasks.actions import TaskActions
 from we0_agent.tui.tasks.models import TaskItem, TaskSnapshot
 from we0_agent.tui.tasks.render import TaskPanelFormatter
 from we0_agent.tui.prompt import (
-    LocalFileMentionCompleter,
     PromptMode,
     PromptStatus,
     UserInput,
@@ -231,6 +215,17 @@ class SpinnerFrameSequence:
         else:
             base = ("·", "✢", "*", "✶", "✻", "✽")
         return (*base, *tuple(reversed(base)))
+
+
+@dataclass(frozen=True, slots=True)
+class _PromptBusyState:
+    visible: bool = False
+    followups_visible: bool = False
+    started_at: float | None = None
+    message: str = ""
+    interrupt_target: tuple[str, str] | None = None
+    task_items: tuple[SessionTaskPreviewItem, ...] = ()
+    tip: str = ""
 
 
 def _team_mode_label(mode: str) -> str:
@@ -613,7 +608,7 @@ class ReplScreen(TuiScreen):
     ) -> None:
         self._backend: ReplBackend = TuiBackendAdapter(session_id=session_id)
         self._state = ReplViewState()
-        self._state.show_transcript_intro = True
+        self._state.show_message_surface_intro = True
         size = shutil.get_terminal_size((120, 40))
         self._last_terminal_size: tuple[int, int] | None = (size.columns, size.lines)
         self._sync_sidebar_item_limit()
@@ -658,13 +653,16 @@ class ReplScreen(TuiScreen):
         self._scroll_drain_task: asyncio.Task[None] | None = None
         self._optimistic_submitted_block: TranscriptBlock | None = None
         self._optimistic_submit_deadline: float | None = None
+        self._optimistic_submit_started_at_monotonic: float | None = None
+        self._prompt_activity_latched_tasks: tuple[SessionTaskPreviewItem, ...] = ()
         self._exited_session_id: str | None = None
         self._next_pending_image_id = 1
         self._next_pending_pasted_text_id = 1
         self._last_composer_text = ""
         self._last_composer_cursor = 0
         self._suppress_composer_text_normalization = False
-        self._transcript_follow_tail = True
+        self._suppress_search_field_change = False
+        self._message_surface_follow_tail = True
         shared_history = InMemoryHistory()
         self._composer_histories = {
             PromptMode.AGENT: shared_history,
@@ -743,12 +741,12 @@ class ReplScreen(TuiScreen):
         )
         self._teammate_tree_cache_key: tuple[Any, ...] | None = None
         self._teammate_tree_cache_value = FormattedText([])
-        self._transcript_surface_cache_key: tuple[Any, ...] | None = None
-        self._transcript_surface_cache_value = FormattedText([])
-        self._transcript_logo_cache_key: tuple[Any, ...] | None = None
-        self._transcript_logo_cache_value = FormattedText([])
-        self._transcript_body_cache_key: tuple[Any, ...] | None = None
-        self._transcript_body_cache_value = FormattedText([])
+        self._message_surface_cache_key: tuple[Any, ...] | None = None
+        self._message_surface_cache_value = FormattedText([])
+        self._message_surface_logo_cache_key: tuple[Any, ...] | None = None
+        self._message_surface_logo_cache_value = FormattedText([])
+        self._message_surface_body_cache_key: tuple[Any, ...] | None = None
+        self._message_surface_body_cache_value = FormattedText([])
         self._prompt_activity_cache_key: tuple[Any, ...] | None = None
         self._prompt_activity_cache_value = FormattedText([])
         self._footer_main_cache_key: tuple[Any, ...] | None = None
@@ -764,37 +762,33 @@ class ReplScreen(TuiScreen):
         self._model_picker_line_count_cache_key: tuple[Any, ...] | None = None
         self._model_picker_line_count_cache_value = 0
 
-        self._transcript_control = ScrollableFormattedTextControl(
-            self._render_transcript_surface_formatted_text,
-            on_scroll_up=lambda: self._scroll_transcript_lines(-1),
-            on_scroll_down=lambda: self._scroll_transcript_lines(1),
-            on_click=self._handle_transcript_surface_click,
-            focusable=Condition(lambda: self._state.screen_mode == "transcript"),
+        self._message_surface_control = ScrollableFormattedTextControl(
+            self._render_message_surface_formatted_text,
+            on_scroll_up=lambda: self._scroll_message_surface_lines(-1),
+            on_scroll_down=lambda: self._scroll_message_surface_lines(1),
+            on_click=self._handle_message_surface_click,
+            focusable=False,
             show_cursor=False,
         )
-        self._transcript_window = PassiveScrollWindow(
-            content=self._transcript_control,
+        self._message_surface_window = PassiveScrollWindow(
+            content=self._message_surface_control,
             wrap_lines=True,
             always_hide_cursor=True,
             style="class:transcript",
         )
-        self._transcript_header_control = FormattedTextControl(
-            self._render_transcript_header_formatted_text,
+        self._message_surface_header_control = FormattedTextControl(
+            self._render_message_surface_header_formatted_text,
             focusable=False,
             show_cursor=False,
         )
-        self._transcript_header_window = Window(
-            content=self._transcript_header_control,
+        self._message_surface_header_window = Window(
+            content=self._message_surface_header_control,
             height=lambda: self._transcript_header_height(),
             dont_extend_height=True,
             wrap_lines=True,
             always_hide_cursor=True,
             char=" ",
-            style=lambda: (
-                "class:transcript.sticky_prompt"
-                if bool(self._render_transcript_sticky_prompt())
-                else "class:panel.transcript"
-            ),
+            style="class:panel.transcript",
         )
         self._prompt_activity_control = FormattedTextControl(
             self._render_prompt_activity_formatted_text,
@@ -1118,7 +1112,7 @@ class ReplScreen(TuiScreen):
         if not self._entry_follow_tail_pending:
             return
         self._entry_follow_tail_pending = False
-        self._follow_transcript_tail()
+        self._follow_message_surface_tail()
 
     def _build_key_bindings(self):
         return ReplKeyBindingsFactory.build(self)
@@ -1161,14 +1155,14 @@ class ReplScreen(TuiScreen):
     def _background_refresh_suppressed(self) -> bool:
         if self._resize_redraw_suppressed():
             return True
-        return self._scroll_redraw_suppressed() and not self._transcript_follow_tail
+        return self._scroll_redraw_suppressed() and not self._message_surface_follow_tail
 
     def _background_refresh_remaining_seconds(self) -> float:
         return max(
             self._resize_redraw_remaining_seconds(),
             (
                 self._scroll_redraw_remaining_seconds()
-                if not self._transcript_follow_tail
+                if not self._message_surface_follow_tail
                 else 0.0
             ),
         )
@@ -1329,7 +1323,7 @@ class ReplScreen(TuiScreen):
             if self._resize_redraw_suppressed():
                 await asyncio.sleep(self._resize_redraw_remaining_seconds())
                 continue
-            if self._scroll_redraw_suppressed() and not self._transcript_follow_tail:
+            if self._scroll_redraw_suppressed() and not self._message_surface_follow_tail:
                 await asyncio.sleep(self._scroll_redraw_remaining_seconds())
                 continue
             await self._refresh_state()
@@ -1364,7 +1358,7 @@ class ReplScreen(TuiScreen):
         return self._show_prompt_worker_wait_spinner()
 
     def _transcript_tool_animation_active(self) -> bool:
-        for block in self._state.transcript_blocks:
+        for block in self._state.message_blocks:
             for line in block.lines:
                 for chunk in line.chunks:
                     if chunk.style in {
@@ -1434,11 +1428,11 @@ class ReplScreen(TuiScreen):
         current = time.monotonic() if now is None else now
         return max(deadline - current, 0.0)
 
-    def _queue_transcript_scroll_lines(self, delta: int) -> bool:
+    def _queue_message_surface_scroll_lines(self, delta: int) -> bool:
         return self._queue_scroll_lines(
             delta,
             kind="transcript",
-            window=self._transcript_window,
+            window=self._message_surface_window,
             track_anchor=True,
         )
 
@@ -1503,7 +1497,7 @@ class ReplScreen(TuiScreen):
                             min(self._SCROLL_DRAIN_STEP_CAP, pending_transcript),
                         )
                         if self._scroll_window_lines(
-                            self._transcript_window,
+                            self._message_surface_window,
                             step,
                             track_anchor=True,
                         ):
@@ -1532,10 +1526,10 @@ class ReplScreen(TuiScreen):
 
     async def _refresh_state(self) -> None:
         self._sync_sidebar_item_limit()
-        width = self._transcript_width()
+        width = self._message_surface_width()
         snapshot = await self._backend.snapshot(
             width=width,
-            viewed_session_id=self._requested_viewed_transcript_session_id(),
+            viewed_session_id=self._requested_viewed_session_id(),
         )
         if self._can_skip_idle_snapshot_refresh(snapshot):
             self._last_snapshot = snapshot
@@ -1544,10 +1538,10 @@ class ReplScreen(TuiScreen):
         self._last_snapshot = snapshot
         self._invalidate()
 
-    def _requested_viewed_transcript_session_id(self) -> str | None:
+    def _requested_viewed_session_id(self) -> str | None:
         if not self._state.sidebar.viewer_active:
             return None
-        viewed_session_id = self._state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = self._state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             return viewed_session_id
         item = self._current_viewed_sidebar_item()
@@ -1560,8 +1554,8 @@ class ReplScreen(TuiScreen):
         if self._last_snapshot != snapshot:
             return False
         if (
-            self._state.sidebar.viewed_transcript_session_id
-            != (snapshot.viewed_transcript_session_id or "")
+            self._state.sidebar.viewed_session_id
+            != (snapshot.viewed_session_id or "")
         ):
             return False
         if snapshot.pending_permission_count > 0 or snapshot.pending_question_count > 0:
@@ -1573,15 +1567,15 @@ class ReplScreen(TuiScreen):
         return True
 
     def _apply_snapshot(self, snapshot: BackendSnapshot) -> None:
-        previous_blocks = list(self._state.transcript_blocks)
-        previous_scroll_info = self._transcript_scroll_info()
+        previous_blocks = list(self._state.message_blocks)
+        previous_scroll_info = self._message_surface_scroll_info()
         previous_task_count = self._state.task_count
         was_busy = self._state.busy
+        optimistic_started_at = self._optimistic_submit_started_at()
         preserve_optimistic_submit = self._should_preserve_optimistic_submit(snapshot)
-        hold_local_processing = self._should_hold_local_processing_after_submit(snapshot)
         should_follow_transcript_tail = (
             previous_scroll_info is None
-            or self._transcript_follow_tail
+            or self._message_surface_follow_tail
         )
         if (snapshot.session_id or "").strip() != self._prompt_status_sync_session_id:
             self._reset_prompt_status_sync(snapshot.session_id)
@@ -1590,11 +1584,11 @@ class ReplScreen(TuiScreen):
         self._state.session_label = snapshot.session_title or snapshot.session_id or "new session"
         self._state.model_label = snapshot.model_label or get_current_model_label()
         self._state.log_path = snapshot.log_path
-        self._state.show_transcript_intro = self._state.screen_mode == "prompt"
-        self._set_busy_state(snapshot.busy or hold_local_processing)
+        self._state.show_message_surface_intro = True
+        self._set_busy_state(snapshot.busy, optimistic_started_at=optimistic_started_at)
         self._state.permission_mode = snapshot.permission_mode
         self._state.thinking_enabled = get_thinking_stream_enabled()
-        self._state.status_label = "busy" if hold_local_processing else snapshot.status_label
+        self._state.status_label = snapshot.status_label
         self._state.context_tokens = snapshot.context_tokens
         self._state.suppressed_dialog_label = ""
         self._state.suppressed_dialog_count = 0
@@ -1603,25 +1597,25 @@ class ReplScreen(TuiScreen):
         self._state.composer.mode_label = mode.value
         self._state.composer.status_label = status.value
         self._state.transcript = snapshot.transcript
-        next_transcript_blocks = list(snapshot.transcript_blocks)
+        next_transcript_blocks = list(snapshot.message_blocks)
         if preserve_optimistic_submit and self._optimistic_submitted_block is not None:
             next_transcript_blocks.append(self._optimistic_submitted_block)
-        if next_transcript_blocks == self._state.transcript_blocks:
-            next_transcript_blocks = self._state.transcript_blocks
-        self._state.transcript_blocks = next_transcript_blocks
+        if next_transcript_blocks == self._state.message_blocks:
+            next_transcript_blocks = self._state.message_blocks
+        self._state.message_blocks = next_transcript_blocks
         if self._snapshot_materialized_pending_user_echo(snapshot):
             self._state.pending_user_echo = ""
-        elif not snapshot.busy and not hold_local_processing:
+        elif not snapshot.busy:
             self._state.pending_user_echo = ""
-        self._update_transcript_unseen_state(
+        self._update_message_surface_unseen_state(
             previous_blocks=previous_blocks,
-            next_blocks=self._state.transcript_blocks,
+            next_blocks=self._state.message_blocks,
             previous_scroll_info=previous_scroll_info,
         )
         self._state.sidebar.body = snapshot.tasks
         self._state.sidebar.task_snapshot = snapshot.task_snapshot
-        self._state.sidebar.viewed_transcript_session_id = (
-            snapshot.viewed_transcript_session_id or ""
+        self._state.sidebar.viewed_session_id = (
+                snapshot.viewed_session_id or ""
         )
         self._state.session_tasks = list(snapshot.session_tasks)
         self._state.pending_teammate_notices = list(snapshot.pending_teammate_notices)
@@ -1661,7 +1655,7 @@ class ReplScreen(TuiScreen):
             self._state.sidebar.selected_index = -1
             self._state.sidebar.viewed_index = 0
             self._state.sidebar.viewer_active = False
-            self._state.sidebar.viewed_transcript_session_id = ""
+            self._state.sidebar.viewed_session_id = ""
             task_strip_auto_closed = True
         if self._state.footer_selection == "tasks" and not self._collapsed_task_pill_available():
             self._state.footer_selection = "none"
@@ -1689,10 +1683,10 @@ class ReplScreen(TuiScreen):
         self._sync_pending_overlay(snapshot)
         self._sync_shell_result_overlay()
         self._recompute_search_counts()
-        rendered_transcript, transcript_cursor = render_transcript_with_cursor(self._state)
-        self._state.transcript_cursor = transcript_cursor
+        rendered_transcript, transcript_cursor = render_message_surface_with_cursor(self._state)
+        self._state.message_surface_cursor = transcript_cursor
         if should_follow_transcript_tail:
-            self._follow_transcript_tail()
+            self._follow_message_surface_tail()
 
     async def _submit_text(self, payload: UserInput) -> None:
         if await self._handle_prompt_local_command(payload):
@@ -1738,15 +1732,14 @@ class ReplScreen(TuiScreen):
                 text=display_text,
                 image_labels=image_labels,
             )
-            if submitted_block is not None:
-                self._state.transcript_blocks.append(submitted_block)
+            self._append_local_submitted_block(submitted_block)
             self._arm_optimistic_submit_state(submitted_block)
         else:
             self._clear_optimistic_submit_state()
             display_text = payload.command.strip()
             if display_text:
                 bash_lines = TranscriptBlockBuilder._build_user_bash_input_lines([display_text])
-                self._state.transcript_blocks.append(
+                self._append_local_submitted_block(
                     TranscriptBlock(
                         kind="content",
                         lines=tuple(bash_lines),
@@ -1756,12 +1749,12 @@ class ReplScreen(TuiScreen):
                         action_kind="user",
                     )
                 )
-        self._set_busy_state(True)
-        self._state.status_label = "busy"
         self._clear_footer_message()
         self._state.pending_user_echo = ""
         self._state.composer.suggestions = []
         self._state.composer.selected_suggestion_index = 0
+        self._prompt_activity_latched_tasks = ()
+        self._sync_prompt_spinner_state(was_busy=self._state.busy)
         if payload.images:
             self._clear_pending_images()
         if payload.pasted_texts:
@@ -1780,6 +1773,13 @@ class ReplScreen(TuiScreen):
             if submitted:
                 self._clear_pending_images()
                 self._restore_stashed_prompt_after_submit()
+
+    def _append_local_submitted_block(self, submitted_block: TranscriptBlock | None) -> None:
+        if submitted_block is None:
+            return
+        self._state.message_blocks.append(submitted_block)
+        if self._message_surface_follow_tail:
+            self._follow_message_surface_tail()
 
     async def _route_direct_teammate_message(self, payload: UserInput) -> bool:
         if payload.mode != PromptMode.AGENT:
@@ -1801,7 +1801,6 @@ class ReplScreen(TuiScreen):
         direct_message = ReplScreen._parse_direct_teammate_message(payload.command)
         if direct_message is None:
             return False
-        sender_info = teammate_manager.get_by_session(current_session_id)
         delivered_to = await self._send_teammate_mailbox_message(
             current_session_id=current_session_id,
             team_name=identity.team_name,
@@ -1918,7 +1917,6 @@ class ReplScreen(TuiScreen):
             return False
         recipient_name, _recipient_color = target
         team_name = item.team_name.strip() or identity.team_name.strip()
-        sender_info = teammate_manager.get_by_session(current_session_id)
         delivered_to = await self._send_teammate_mailbox_message(
             current_session_id=current_session_id,
             team_name=team_name,
@@ -1989,6 +1987,14 @@ class ReplScreen(TuiScreen):
         )
         return True
 
+    def _permission_dialog_end_input_mode(self) -> bool:
+        if self._state.overlay.kind != "permission":
+            return False
+        if self._state.overlay.permission_input_mode is None:
+            return False
+        self._state.overlay.permission_input_mode = None
+        return True
+
     def _permission_dialog_append_text(self, text: str) -> bool:
         if not text:
             return False
@@ -2014,6 +2020,21 @@ class ReplScreen(TuiScreen):
             self._state.overlay.permission_reject_feedback = self._state.overlay.permission_reject_feedback[:-1]
             return True
         return False
+
+    def _permission_dialog_submit_selected_option(self) -> bool:
+        if not self._state.overlay.visible or self._state.overlay.kind != "permission":
+            return False
+        choice = self._selected_overlay_value()
+        if choice not in {"once", "always", "reject"}:
+            return False
+        reply = cast(Reply, choice)
+        self._submit_task = asyncio.create_task(
+            self._reply_permission(
+                reply,
+                message=self._permission_dialog_feedback(reply),
+            )
+        )
+        return True
 
     async def _reply_question(self, index: int) -> None:
         request_id = self._state.overlay.request_id.strip()
@@ -2054,23 +2075,14 @@ class ReplScreen(TuiScreen):
             return False
         return self._backend.cancel_active_turn()
 
-    def _render_overlay_text(self) -> str:
-        return render_overlay(self._state.overlay)
-
     def _render_overlay_formatted_text(self) -> FormattedText:
         return render_overlay_formatted_text(self._state.overlay)
 
     def _render_question_overlay_options_formatted_text(self) -> FormattedText:
         return render_question_overlay_options_formatted_text(self._state.overlay)
 
-    def _render_question_overlay_preview_formatted_text(self) -> FormattedText:
-        return render_question_overlay_preview_formatted_text(self._state.overlay)
-
     def _render_permission_overlay_options_formatted_text(self) -> FormattedText:
         return render_permission_overlay_options_formatted_text(self._state.overlay)
-
-    def _render_permission_overlay_preview_formatted_text(self) -> FormattedText:
-        return render_permission_overlay_preview_formatted_text(self._state.overlay)
 
     def _render_question_overlay_body(self) -> str:
         return OverlayChromeFormatter.body_text(self._state.overlay)
@@ -2085,16 +2097,20 @@ class ReplScreen(TuiScreen):
         content_width = max(self._overlay_width() - 8, 24)
         return panel.render(width=content_width, input_frame=self._question_panel_frame)
 
-    def _prompt_question_panel_preferred_height(self) -> int:
+    def _prompt_question_panel_shell_height(self) -> int:
         panel = self._prompt_question_panel
         if panel is None:
-            return 20
+            return 10
         content_width = max(self._overlay_width() - 8, 24)
         line_count = panel.line_count(width=content_width)
-        return max(18, min(line_count + 6, 26))
+        return max(line_count + 4, 10)
+
+    def _prompt_question_panel_preferred_height(self) -> int:
+        return self._prompt_question_panel_shell_height()
 
     def _arm_optimistic_submit_state(self, submitted_block: TranscriptBlock | None) -> None:
         self._optimistic_submitted_block = submitted_block
+        self._optimistic_submit_started_at_monotonic = time.monotonic()
         self._optimistic_submit_deadline = (
             time.monotonic() + ReplScreen._OPTIMISTIC_SUBMIT_GRACE_SECONDS
         )
@@ -2102,34 +2118,35 @@ class ReplScreen(TuiScreen):
     def _clear_optimistic_submit_state(self) -> None:
         self._optimistic_submitted_block = None
         self._optimistic_submit_deadline = None
+        self._optimistic_submit_started_at_monotonic = None
 
     def _optimistic_submit_within_grace(self) -> bool:
         deadline = self._optimistic_submit_deadline
         return deadline is not None and time.monotonic() <= deadline
 
+    def _show_optimistic_submit_spinner(self) -> bool:
+        return (
+            self._optimistic_submitted_block is not None
+            and self._optimistic_submit_within_grace()
+        )
+
+    def _optimistic_submit_started_at(self) -> float | None:
+        if self._optimistic_submitted_block is None:
+            return None
+        return self._optimistic_submit_started_at_monotonic
+
     def _should_preserve_optimistic_submit(self, snapshot: BackendSnapshot) -> bool:
         if self._optimistic_submitted_block is None:
-            return False
-        if not self._optimistic_submit_within_grace():
-            self._clear_optimistic_submit_state()
             return False
         if self._snapshot_has_progressed_past_optimistic_submit(snapshot):
             self._clear_optimistic_submit_state()
             return False
         if self._snapshot_materialized_optimistic_submit(snapshot):
             return False
-        return True
-
-    def _should_hold_local_processing_after_submit(self, snapshot: BackendSnapshot) -> bool:
         if not self._optimistic_submit_within_grace():
             self._clear_optimistic_submit_state()
             return False
-        if snapshot.busy:
-            return False
-        if self._snapshot_has_progressed_past_optimistic_submit(snapshot):
-            self._clear_optimistic_submit_state()
-            return False
-        return self._optimistic_submitted_block is not None
+        return True
 
     def _snapshot_materialized_optimistic_submit(self, snapshot: BackendSnapshot) -> bool:
         optimistic = self._optimistic_submitted_block
@@ -2138,7 +2155,7 @@ class ReplScreen(TuiScreen):
         last_user_block = self._snapshot_last_user_block(snapshot)
         if last_user_block is None:
             return False
-        return self._transcript_blocks_equivalent(last_user_block, optimistic)
+        return self._message_blocks_equivalent(last_user_block, optimistic)
 
     def _snapshot_materialized_pending_user_echo(self, snapshot: BackendSnapshot) -> bool:
         pending = self._state.pending_user_echo.strip()
@@ -2171,20 +2188,20 @@ class ReplScreen(TuiScreen):
 
     @staticmethod
     def _snapshot_last_conversation_block(snapshot: BackendSnapshot) -> TranscriptBlock | None:
-        for block in reversed(snapshot.transcript_blocks):
+        for block in reversed(snapshot.message_blocks):
             if block.source_role in {"user", "assistant"}:
                 return block
         return None
 
     @staticmethod
     def _snapshot_last_user_block(snapshot: BackendSnapshot) -> TranscriptBlock | None:
-        for block in reversed(snapshot.transcript_blocks):
+        for block in reversed(snapshot.message_blocks):
             if block.source_role == "user":
                 return block
         return None
 
     @staticmethod
-    def _transcript_blocks_equivalent(left: TranscriptBlock, right: TranscriptBlock) -> bool:
+    def _message_blocks_equivalent(left: TranscriptBlock, right: TranscriptBlock) -> bool:
         left_preview = left.prompt_preview.strip()
         right_preview = right.prompt_preview.strip()
         if left_preview or right_preview:
@@ -2449,28 +2466,21 @@ class ReplScreen(TuiScreen):
     def _move_overlay_selection(self, step: int) -> bool:
         if not self._state.overlay.visible or not self._state.overlay.items:
             return False
-        if self._state.overlay.kind == "history_search":
+        if (
+            self._state.overlay.kind == "permission"
+            and self._state.overlay.permission_input_mode is not None
+        ):
             return False
         if not ReplOverlayController.move_selection(overlay=self._state.overlay, step=step):
             return False
+        if self._state.overlay.kind == "model_picker":
+            self._state.overlay.window_start = FixedWindowViewport.next_start(
+                total_items=len(self._state.overlay.items),
+                focus_index=self._state.overlay.selected_index,
+                current_start=self._state.overlay.window_start,
+                max_visible=10,
+            )
         self._refresh_overlay_detail()
-        return True
-
-    def _move_history_search_selection(self, step: int) -> bool:
-        if (
-            self._state.overlay.kind != "history_search"
-            or not self._state.overlay.visible
-            or not self._state.overlay.items
-            or step == 0
-        ):
-            return False
-        item_count = len(self._state.overlay.items)
-        next_index = (self._state.overlay.selected_index + step) % item_count
-        if next_index == self._state.overlay.selected_index:
-            return False
-        self._state.overlay.selected_index = next_index
-        self._refresh_overlay_detail()
-        self._preview_history_search_selection()
         return True
 
     def _handle_overlay_picker_surface_click(self, mouse_event: MouseEvent) -> bool:
@@ -2539,58 +2549,16 @@ class ReplScreen(TuiScreen):
             queued_count=len(self._state.queued_interrupts),
         )
 
-    def _permission_overlay_badge_label(self) -> str:
-        dialog = self._state.overlay.permission_dialog
-        if dialog is None or dialog.worker_badge is None:
-            return ""
-        name = dialog.worker_badge.name.strip()
-        if not name:
-            return ""
-        return f"@{name}"
-
-    def _permission_overlay_badge_style(self) -> str:
-        dialog = self._state.overlay.permission_dialog
-        if dialog is None or dialog.worker_badge is None:
-            return ""
-        background = resolve_teammate_color(dialog.worker_badge.color) or resolve_teammate_color("cyan")
-        text_color = ReplScreen._composer_target_badge_text_color(background)
-        return f"bg:{background} fg:{text_color} bold"
-
-    def _render_permission_overlay_top_divider_formatted_text(self) -> FormattedText:
-        width = max(self._terminal_columns(), 1)
-        badge_label = self._permission_overlay_badge_label()
-        if not badge_label:
-            return InputFrameRenderer(
-                border_style="class:overlay.divider",
-            ).render_top_border_formatted(width)
-        return InputFrameRenderer(
-            border_style="class:overlay.divider",
-        ).render_header_line(
-            width=width,
-            right_text=f" {badge_label} ",
-            right_style=self._permission_overlay_badge_style(),
-        )
-
-    def _render_permission_overlay_hidden_top_divider_formatted_text(self) -> FormattedText:
-        width = max(self._terminal_columns(), 1)
-        return FormattedText([("class:overlay.modal", " " * width)])
-
     def _render_overlay_picker_formatted_text(self) -> FormattedText:
         body_height = self._overlay_picker_body_height()
         return self._render_overlay_picker_formatted_text_for_height(body_height)
 
     def _render_overlay_picker_formatted_text_for_height(self, body_height: int) -> FormattedText:
-        if not self._root_picker_modal_active():
-            return render_prompt_local_picker_formatted_text(
-                self._state.overlay,
-                width=max(self._prompt_local_panel_width(), 24),
-                height=max(self._prompt_local_picker_height(), 1),
-            )
         if self._state.overlay.kind == "model_picker":
             return self._render_model_picker_formatted_text_cached(
                 width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 24),
                 height=max(body_height, 1),
-                include_search_box=not self._picker_search_active(),
+                include_search_box=True,
             )
         if self._state.overlay.kind == "theme_picker":
             return render_theme_picker_panel_formatted_text(
@@ -2598,17 +2566,14 @@ class ReplScreen(TuiScreen):
                 width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 24),
                 height=max(body_height, 1),
             )
-        return render_overlay_formatted_text(self._state.overlay)
+        return render_prompt_local_picker_formatted_text(
+            self._state.overlay,
+            width=max(self._prompt_local_panel_width(), 24),
+            height=max(self._prompt_local_picker_height(), 1),
+        )
 
     def _overlay_picker_body_height(self) -> int:
-        if self._root_picker_modal_active():
-            return self._root_modal_picker_body_height()
         return self._prompt_local_picker_body_height()
-
-    def _root_picker_modal_active(self) -> bool:
-        if self._state.screen_mode != "transcript" or not self._state.overlay.visible:
-            return False
-        return self._state.overlay.kind in {"command_palette", "model_picker", "theme_picker"}
 
     def _picker_search_active(self) -> bool:
         if not self._state.overlay.visible:
@@ -2619,8 +2584,7 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_model_picker_active(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and self._state.overlay.visible
+            self._state.overlay.visible
             and self._state.overlay.kind == "model_picker"
         )
 
@@ -2687,16 +2651,13 @@ class ReplScreen(TuiScreen):
     def _prompt_local_panel_available_height(self) -> int:
         return max(self._bottom_slot_max_height() - self._task_panel_total_height(), 1)
 
-    def _root_modal_picker_available_height(self) -> int:
-        return max(ReplLayoutFactory._root_modal_max_height() - 2, 1)
-
     def _prompt_local_picker_content_visual_lines(self) -> int:
         if not self._prompt_local_picker_has_results():
             return 0
         if self._state.overlay.kind == "model_picker":
             return self._model_picker_body_line_count_cached(
                 width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 24),
-                include_search_box=not self._picker_search_active(),
+                include_search_box=True,
             )
         if self._state.overlay.kind == "theme_picker":
             return theme_picker_body_line_count(
@@ -2729,6 +2690,7 @@ class ReplScreen(TuiScreen):
             overlay.query,
             overlay.body,
             overlay.selected_index,
+            overlay.window_start,
             tuple(overlay.items),
             TuiThemeCatalog.current_setting(),
         )
@@ -2787,56 +2749,20 @@ class ReplScreen(TuiScreen):
     ) -> PromptLocalPickerLayoutState:
         content_visual_lines = self._prompt_local_picker_content_visual_lines()
         if self._state.overlay.kind == "model_picker":
-            search_mode: Literal["hidden", "section"] = (
-                "section"
-                if (
-                    self._picker_search_active()
-                    and available_height >= _PROMPT_LOCAL_MODEL_PICKER_SEARCH_SECTION_MIN_HEIGHT
-                )
-                else "hidden"
-            )
-            show_title = available_height >= 7
-            show_hint = bool(self._prompt_local_picker_hint_text()) and available_height >= 8
-            hint_gap_height = (
-                _MODEL_PICKER_HINT_GAP_HEIGHT
-                if show_hint and content_visual_lines > 0
-                else 0
-            )
-            chrome_height = (
-                (3 if show_title else 0)
-                + (3 if search_mode == "section" else 0)
-                + hint_gap_height
-                + (1 if show_hint else 0)
-            )
-            body_height = min(
-                content_visual_lines,
-                max(available_height - chrome_height, 0),
-                (
-                    (_MODEL_PICKER_HEADER_LINE_COUNT + _MODEL_PICKER_MAX_VISIBLE_ITEMS + 1)
-                    if search_mode == "section"
-                    else (
-                        SEARCH_BOX_LINE_COUNT
-                        + _MODEL_PICKER_HEADER_LINE_COUNT
-                        + _MODEL_PICKER_MAX_VISIBLE_ITEMS
-                        + 1
-                    )
-                ),
-            )
+            body_height = min(content_visual_lines, max(available_height - 1, 0))
             return PromptLocalPickerLayoutState(
-                show_title=show_title,
-                search_mode=search_mode,
+                show_title=False,
+                search_mode="hidden",
                 results_mode="hidden",
-                show_hint=show_hint,
+                show_hint=False,
                 body_height=body_height,
             )
         if self._state.overlay.kind == "theme_picker":
-            chrome_height = 3 if available_height >= 4 else 0
-            show_title = chrome_height == 3
-            body_height = min(content_visual_lines, max(available_height - chrome_height, 0))
+            body_height = min(content_visual_lines, max(available_height - 1, 0))
             return PromptLocalPickerLayoutState(
-                show_title=show_title,
+                show_title=False,
                 search_mode="hidden",
-                results_mode="plain" if body_height > 0 else "hidden",
+                results_mode="hidden",
                 show_hint=False,
                 body_height=body_height,
             )
@@ -2895,14 +2821,6 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_picker_body_height(self) -> int:
         return self._prompt_local_picker_layout_state().body_height
-
-    def _root_modal_picker_layout_state(self) -> PromptLocalPickerLayoutState:
-        return self._picker_layout_state_for_available_height(
-            self._root_modal_picker_available_height()
-        )
-
-    def _root_modal_picker_body_height(self) -> int:
-        return self._root_modal_picker_layout_state().body_height
 
     def _prompt_local_picker_chrome_height(self) -> int:
         layout_state = self._prompt_local_picker_layout_state()
@@ -3192,6 +3110,7 @@ class ReplScreen(TuiScreen):
         if self._teams_panel.is_open:
             self._teams_panel.close()
             self._teams_panel_toast_text = ""
+        self._sync_prompt_local_config_panel_search_field()
 
     def _open_help_overlay(self) -> None:
         if self._prompt_local_config_panel_active():
@@ -3199,61 +3118,7 @@ class ReplScreen(TuiScreen):
             self._force_full_redraw()
         self._state.footer_selection = "none"
         ReplOverlayController.open_help(self._state.overlay)
-        if self._state.screen_mode == "transcript":
-            self._focus_transcript()
-            return
         self._focus_composer()
-
-    def _render_transcript_title(self) -> str:
-        scroll_suffix = self._transcript_scroll_suffix()
-        if self._state.search.open and self._state.search.match_count > 0:
-            return f" {self._state.search.current_index}/{self._state.search.match_count} matches{scroll_suffix} "
-        if self._state.search.open:
-            return f" search active{scroll_suffix} "
-        if scroll_suffix:
-            return f"{scroll_suffix} "
-        if self._fullscreen_capability.tmux_control_mode:
-            return " tmux -CC detected · use keyboard scrolling "
-        if self._fullscreen_capability.mouse_tracking_enabled:
-            return " scroll with mouse or PgUp/PgDn "
-        return " scroll with PgUp/PgDn "
-
-    def _render_transcript_sticky_prompt(self) -> str:
-        if self._state.screen_mode == "prompt":
-            return ""
-        return TranscriptChromeFormatter.sticky_prompt_text(
-            self._current_transcript_sticky_prompt(),
-            max_content_width=self._sticky_prompt_content_width(),
-        )
-
-    def _render_transcript_sticky_prompt_formatted_text(self) -> FormattedText:
-        if self._state.screen_mode == "prompt":
-            return FormattedText([])
-        return TranscriptChromeFormatter.sticky_prompt_formatted_text(
-            self._current_transcript_sticky_prompt(),
-            self._handle_sticky_prompt_click,
-            max_content_width=self._sticky_prompt_content_width(),
-        )
-
-    def _transcript_top_padding_collapsed(self) -> bool:
-        if self._state.screen_mode == "prompt":
-            return False
-        if self._state.transcript_sticky_prompt_mode == "clicked":
-            return True
-        return bool(self._current_transcript_sticky_prompt())
-
-    def _current_transcript_sticky_prompt(self) -> str:
-        if self._state.overlay.visible or self._state.search.open:
-            return ""
-        scroll_info = self._sync_transcript_scroll_state()
-        if (
-            scroll_info is None
-            or scroll_info.at_bottom
-            or self._state.transcript_sticky_prompt_mode == "clicked"
-            or self._sticky_prompt_target_visible(scroll_info)
-        ):
-            return ""
-        return self._sticky_prompt_preview()
 
     def _render_sidebar_title(self) -> str:
         return " Background tasks "
@@ -3828,138 +3693,47 @@ class ReplScreen(TuiScreen):
             payloads.append(attachment.to_user_input_payload())
         return payloads
 
-    def _render_composer_placeholder(self) -> str:
-        if self._state.composer.external_editor_active:
-            return ""
-        if (
-            self._state.screen_mode == "prompt"
-            and self._state.overlay.visible
-            and self._state.overlay.kind in {"help", "history_search"}
-        ):
-            return ""
+    def _render_composer_placeholder(self) -> FormattedText:
+        if self._state.overlay.visible and self._state.overlay.kind == "help":
+            return FormattedText([])
         if self._prompt_suggestion_visible():
-            return ""
+            return FormattedText([])
         if self._composer.buffer.text.strip():
-            return ""
+            return FormattedText([])
         if self._state.pending_user_echo.strip():
-            return ""
+            return FormattedText([])
         mode, _status = get_current_prompt_indicator()
         if mode == PromptMode.SHELL:
-            return "Run a shell command or /command"
+            return FormattedText([("class:composer.placeholder", "Run a shell command or /command")])
         target_label = self._composer_target_badge_label()
         if target_label:
-            return f"Message {target_label}..."
+            target = self._current_prompt_target()
+            target_style = "class:composer.placeholder"
+            if target is not None:
+                _name, color = target
+                resolved_color = resolve_teammate_color(color)
+                if resolved_color:
+                    target_style = f"{target_style} fg:{resolved_color}"
+            return FormattedText([
+                ("class:composer.placeholder", "Message "),
+                (target_style, target_label),
+                ("class:composer.placeholder", "..."),
+            ])
         if self._state.busy:
-            return ""
-        if self._state.transcript_blocks or self._state.transcript.strip():
-            return ""
-        return ""
+            return FormattedText([])
+        if self._state.message_blocks or self._state.transcript.strip():
+            return FormattedText([])
+        return FormattedText([])
 
     def _should_show_composer_suggestions(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and
             bool(self._state.composer.suggestions)
-            and not self._state.composer.external_editor_active
             and not self._state.overlay.visible
             and self._state.focus_label == "composer"
         )
 
     def _should_float_composer_suggestions(self) -> bool:
         return self._should_show_composer_suggestions()
-
-    def _open_history_search_overlay(self) -> None:
-        if self._prompt_local_config_panel_active():
-            self._close_prompt_local_panels()
-            self._force_full_redraw()
-        initial_query = self._composer.buffer.text.strip()
-        self._state.overlay.visible = True
-        self._state.overlay.kind = "history_search"
-        self._state.overlay.title = ""
-        self._state.overlay.body = ""
-        self._state.overlay.query = initial_query
-        self._state.overlay.selected_index = 0
-        self._state.overlay.original_text = self._composer.buffer.text
-        self._state.overlay.original_cursor_position = self._composer.buffer.cursor_position
-        self._state.overlay.original_mode = get_current_prompt_indicator()[0].value
-        self._palette_field.buffer.set_document(
-            Document(text=initial_query, cursor_position=len(initial_query)),
-            bypass_readonly=True,
-        )
-        self._rebuild_history_search()
-        self._preview_history_search_selection()
-        self._focus_palette()
-        self._invalidate()
-
-    def _preview_history_search_selection(self) -> None:
-        if self._state.overlay.kind != "history_search":
-            return
-        choice = self._selected_overlay_value()
-        if choice:
-            self._apply_display_input(
-                choice,
-                preserve_history_navigation=False,
-            )
-            return
-        self._restore_history_search_original()
-
-    def _restore_history_search_original(self) -> None:
-        if self._state.overlay.kind != "history_search":
-            return
-        if self._state.overlay.original_mode:
-            mode = PromptMode(self._state.overlay.original_mode)
-            self._restore_display_input(
-                mode=mode,
-                text=self._state.overlay.original_text,
-                cursor_position=self._state.overlay.original_cursor_position,
-                preserve_history_navigation=False,
-            )
-
-    def _accept_history_search_selection(self) -> bool:
-        choice = self._selected_overlay_value()
-        original_mode = self._state.overlay.original_mode
-        original_text = self._state.overlay.original_text
-        original_cursor_position = self._state.overlay.original_cursor_position
-        self._close_overlay()
-        self._focus_composer()
-        if choice:
-            self._apply_display_input(
-                choice,
-                preserve_history_navigation=False,
-            )
-            return True
-        if not original_mode:
-            return False
-        self._restore_display_input(
-            mode=PromptMode(original_mode),
-            text=original_text,
-            cursor_position=original_cursor_position,
-            preserve_history_navigation=False,
-        )
-        return True
-
-    def _cancel_history_search_selection(self) -> bool:
-        if self._state.overlay.kind != "history_search":
-            return False
-        self._restore_history_search_original()
-        self._close_overlay()
-        self._focus_composer()
-        return True
-
-    def _execute_history_search_selection(self) -> bool:
-        choice = self._selected_overlay_value() or self._state.overlay.original_text
-        self._close_overlay()
-        self._focus_composer()
-        if not choice:
-            return False
-        self._composer.buffer.set_document(Document(""), bypass_readonly=True)
-        self._sync_composer_suggestions()
-        payload = self._build_submit_user_input(choice)
-        self._reset_prompt_mode_after_submit()
-        self._submit_task = asyncio.create_task(
-            self._submit_text(payload)
-        )
-        return True
 
     def _composer_overlay_anchor_offset(self) -> int:
         return self._bottom_stack_render_height()
@@ -3994,11 +3768,6 @@ class ReplScreen(TuiScreen):
         )
         return min(content_width + (self._composer_overlay_padding() * 2), max_width)
 
-    def _bottom_slot_content_height(self) -> int:
-        if self._state.screen_mode == "transcript":
-            return 1
-        return self._composer_suggestions_height() + self._bottom_stack_content_height()
-
     def _bottom_slot_max_height(self) -> int:
         terminal_rows = self._terminal_rows()
         if self._prompt_bottom_dock_panel_active() or self._task_panel_visible():
@@ -4006,8 +3775,6 @@ class ReplScreen(TuiScreen):
         return max(terminal_rows // 2, 1)
 
     def _bottom_slot_render_height(self) -> int:
-        if self._state.screen_mode == "transcript":
-            return 1
         return self._composer_suggestions_height() + self._bottom_stack_render_height()
 
     def _bottom_stack_content_height(self) -> int:
@@ -4028,8 +3795,7 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_picker_active(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and self._state.overlay.visible
+            self._state.overlay.visible
             and self._state.overlay.kind in {
                 "command_palette",
                 "model_picker",
@@ -4040,8 +3806,7 @@ class ReplScreen(TuiScreen):
 
     def _prompt_floating_picker_active(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and self._state.overlay.visible
+            self._state.overlay.visible
             and self._state.overlay.kind in {"model_picker", "theme_picker"}
         )
 
@@ -4049,9 +3814,7 @@ class ReplScreen(TuiScreen):
         return self._prompt_local_picker_active() and not self._prompt_floating_picker_active()
 
     def _prompt_local_config_panel_active(self) -> bool:
-        return self._state.screen_mode == "prompt" and bool(
-            self._active_prompt_local_config_panel_kind()
-        )
+        return bool(self._active_prompt_local_config_panel_kind())
 
     def _prompt_local_panel_active(self) -> bool:
         return self._prompt_local_picker_active() or self._prompt_local_config_panel_active()
@@ -4096,6 +3859,9 @@ class ReplScreen(TuiScreen):
     def _prompt_local_picker_height(self) -> int:
         if not self._prompt_local_picker_active():
             return self._prompt_local_panel_height()
+        if self._state.overlay.kind in {"model_picker", "theme_picker"}:
+            body_height = self._prompt_local_picker_body_height()
+            return max(1, min(body_height + 1, self._prompt_local_picker_available_height()))
         return self._prompt_local_picker_preferred_height(self._prompt_local_picker_available_height())
 
     def _prompt_local_config_panel_preferred_height(
@@ -4155,19 +3921,6 @@ class ReplScreen(TuiScreen):
         return max(1, min(measured, available_height))
 
     def _prompt_local_picker_preferred_height(self, available_height: int) -> int:
-        preferred_height = prompt_local_picker_preferred_height(
-            self._state.overlay,
-            width=max(self._prompt_local_panel_width(), 24),
-            max_height=available_height,
-        )
-        if preferred_height > 0:
-            return max(
-                1,
-                min(
-                    preferred_height,
-                    available_height,
-                ),
-            )
         layout_state = self._picker_layout_state_for_available_height(available_height)
         chrome_height = self._prompt_local_picker_chrome_height_for_layout(layout_state)
         measured = layout_state.body_height + chrome_height
@@ -4233,10 +3986,6 @@ class ReplScreen(TuiScreen):
             return self._prompt_local_picker_height() + self._prompt_owner_panel_top_gap_height()
         if self._prompt_local_config_panel_active():
             return self._prompt_local_panel_height() + self._prompt_owner_panel_top_gap_height()
-        if self._message_actions_active():
-            return 2 + self._prompt_owner_panel_top_gap_height()
-        if self._state.composer.external_editor_active:
-            return 3 + self._prompt_owner_panel_top_gap_height()
         prompt_layout = self._prompt_dock_layout_state()
         footer_height = self._prompt_footer_height()
         return (
@@ -4371,10 +4120,6 @@ class ReplScreen(TuiScreen):
             return 1 if self._prompt_local_picker_height() < self._prompt_local_picker_available_height() else 0
         if self._prompt_local_config_panel_active():
             return 1 if self._prompt_local_panel_height() < self._prompt_local_panel_available_height() else 0
-        if self._message_actions_active():
-            return 1 if self._bottom_slot_max_height() > 2 else 0
-        if self._state.composer.external_editor_active:
-            return 1 if self._bottom_slot_max_height() > 3 else 0
         return 0
 
     def _task_panel_top_gap_height(self) -> int:
@@ -4466,7 +4211,7 @@ class ReplScreen(TuiScreen):
 
         teammate = teammate_manager.get_teammate(session_id)
         if teammate is not None and teammate.agent_name.strip():
-            return teammate.agent_name.strip(), (teammate.color or "").strip()
+            return teammate.agent_name.strip(), resolve_teammate_display_color(session_id=session_id)
         current_identity = self._current_team_identity()
         if current_identity is not None and not current_identity.is_lead:
             current_by_name = teammate_manager.get_by_name(
@@ -4474,19 +4219,27 @@ class ReplScreen(TuiScreen):
                 current_identity.agent_name,
             )
             if current_by_name is not None and current_by_name.agent_name.strip():
-                return current_by_name.agent_name.strip(), (current_by_name.color or "").strip()
+                return current_by_name.agent_name.strip(), resolve_teammate_display_color(
+                    team_name=current_identity.team_name,
+                    agent_name=current_identity.agent_name,
+                )
             if current_identity.agent_name.strip():
-                return current_identity.agent_name.strip(), ""
+                return current_identity.agent_name.strip(), resolve_teammate_display_color(
+                    team_name=current_identity.team_name,
+                    agent_name=current_identity.agent_name,
+                )
 
         viewed_session_id = (
-            self._state.sidebar.viewed_transcript_session_id.strip()
+            self._state.sidebar.viewed_session_id.strip()
             if self._state.sidebar.viewer_active
             else ""
         )
         if viewed_session_id and viewed_session_id != session_id:
             viewed_teammate = teammate_manager.get_teammate(viewed_session_id)
             if viewed_teammate is not None and viewed_teammate.agent_name.strip():
-                return viewed_teammate.agent_name.strip(), (viewed_teammate.color or "").strip()
+                return viewed_teammate.agent_name.strip(), resolve_teammate_display_color(
+                    session_id=viewed_session_id,
+                )
 
         viewed_item = self._current_viewed_teammate_sidebar_item()
         if viewed_item is not None and viewed_item.session_id.strip() != session_id:
@@ -4542,17 +4295,24 @@ class ReplScreen(TuiScreen):
     def _prompt_target_from_task_item(item: TaskItem) -> tuple[str, str] | None:
         session_id = item.session_id.strip()
         if session_id:
-            teammate = teammate_manager.get_teammate(session_id)
+            teammate = teammate_manager.get_by_session(session_id)
             if teammate is not None and teammate.agent_name.strip():
-                return teammate.agent_name.strip(), (teammate.color or "").strip()
+                return teammate.agent_name.strip(), resolve_teammate_display_color(session_id=session_id)
         owner_name = item.owner_name.strip().lstrip("@")
         team_name = item.team_name.strip()
         if team_name and owner_name:
             teammate = teammate_manager.get_by_name(team_name, owner_name)
             if teammate is not None and teammate.agent_name.strip():
-                return teammate.agent_name.strip(), (teammate.color or "").strip()
+                return teammate.agent_name.strip(), resolve_teammate_display_color(
+                    team_name=team_name,
+                    agent_name=owner_name,
+                )
         if owner_name:
-            return owner_name, ""
+            return owner_name, resolve_teammate_display_color(
+                session_id=session_id,
+                team_name=team_name,
+                agent_name=owner_name,
+            )
         return None
 
     def _current_prompt_teammate_style(self) -> str | None:
@@ -4671,27 +4431,6 @@ class ReplScreen(TuiScreen):
     def _render_session_background_hint(self) -> str:
         if not ReplScreen._SESSION_BACKGROUNDING_ENABLED:
             return ""
-        return ""
-
-    def _render_transcript_mode_footer(self) -> str:
-        if self._state.search.open:
-            query = self._state.search.query or ""
-            if self._state.search.match_count > 0:
-                return f"/{query}  {self._state.search.current_index}/{self._state.search.match_count}"
-            return f"/{query}"
-        parts = ["Showing detailed transcript", "Ctrl-O to toggle"]
-        if self._state.search.query and self._state.search.match_count > 0:
-            parts.append("n/N to navigate")
-        else:
-            parts.append("↑↓ scroll")
-            parts.append("home/end top/bottom")
-        return " · ".join(parts)
-
-    def _render_transcript_mode_footer_right(self) -> str:
-        if self._state.search.open:
-            return ""
-        if self._state.search.query and self._state.search.match_count > 0:
-            return f"{self._state.search.current_index}/{self._state.search.match_count}"
         return ""
 
     async def _handle_prompt_local_command(self, payload: UserInput) -> bool:
@@ -4823,8 +4562,6 @@ class ReplScreen(TuiScreen):
         self._request_application_exit()
 
     def _prepare_prompt_local_config_panel_open(self) -> None:
-        if self._state.screen_mode != "prompt":
-            self._exit_transcript_mode()
         if (
             self._state.overlay.visible
             and self._state.overlay.kind not in {"permission", "question"}
@@ -4833,8 +4570,6 @@ class ReplScreen(TuiScreen):
         if self._state.search.open:
             self._close_search(clear_query=True)
         self._state.footer_selection = "none"
-        self._state.message_actions_block_index = None
-        self._state.message_actions_expanded = False
         self._state.composer.suggestions = []
         self._state.composer.selected_suggestion_index = 0
         if self._composer.buffer.complete_state is not None:
@@ -4959,7 +4694,7 @@ class ReplScreen(TuiScreen):
         self._state.sidebar.user_override_visible = False
         self._state.sidebar.visible = False
         self._state.sidebar.viewer_active = False
-        self._state.sidebar.viewed_transcript_session_id = ""
+        self._state.sidebar.viewed_session_id = ""
         snapshot = self._state.sidebar.task_snapshot
         if snapshot is None:
             self._state.sidebar.selected_index = -1
@@ -5019,6 +4754,7 @@ class ReplScreen(TuiScreen):
         self._state.overlay.search_active = False
         self._state.overlay.query = ""
         self._state.overlay.selected_index = 0
+        self._state.overlay.window_start = 0
         self._state.overlay.items = []
         self._state.overlay.detail_lines = []
         self._state.footer_selection = "none"
@@ -5045,6 +4781,7 @@ class ReplScreen(TuiScreen):
         self._state.overlay.search_active = False
         self._state.overlay.query = ""
         self._state.overlay.selected_index = 0
+        self._state.overlay.window_start = 0
         current_setting = TuiThemeCatalog.current_setting()
         self._state.overlay.items = [
             OverlayItem(
@@ -5104,6 +4841,7 @@ class ReplScreen(TuiScreen):
         self._state.overlay.items = items
         if not items:
             self._state.overlay.selected_index = 0
+            self._state.overlay.window_start = 0
             self._state.overlay.detail_lines = []
             self._state.overlay.body = (
                 "No enabled models available."
@@ -5118,6 +4856,12 @@ class ReplScreen(TuiScreen):
                 break
         else:
             self._state.overlay.selected_index = 0
+        self._state.overlay.window_start = FixedWindowViewport.next_start(
+            total_items=len(items),
+            focus_index=self._state.overlay.selected_index,
+            current_start=self._state.overlay.window_start,
+            max_visible=10,
+        )
         self._refresh_overlay_detail()
 
     def _model_picker_items(self) -> list[OverlayItem]:
@@ -5188,8 +4932,6 @@ class ReplScreen(TuiScreen):
             self._state.footer_display_mode = "message"
             self._invalidate()
             return False
-        if self._state.screen_mode != "prompt":
-            self._exit_transcript_mode()
         if self._prompt_local_config_panel_active():
             self._close_prompt_local_panels()
         self._rewind_pending_choice = None
@@ -5217,8 +4959,6 @@ class ReplScreen(TuiScreen):
             self._invalidate()
             return
         if not self._rewind_panel.is_open:
-            if self._state.screen_mode != "prompt":
-                self._exit_transcript_mode()
             if self._prompt_local_config_panel_active():
                 self._close_prompt_local_panels()
             self._rewind_panel.open()
@@ -5458,6 +5198,9 @@ class ReplScreen(TuiScreen):
         if not self._mcp_panel.is_open:
             return False
         if self._mcp_panel.clear_search():
+            self._sync_prompt_local_config_panel_search_field()
+            if not self._mcp_panel.is_search_active:
+                self._focus_mcp_panel()
             self._invalidate()
             return True
         if self._mcp_panel.in_detail:
@@ -5467,6 +5210,7 @@ class ReplScreen(TuiScreen):
             return True
         self._mcp_panel.close()
         self._mcp_panel_toast_text = ""
+        self._sync_prompt_local_config_panel_search_field()
         self._focus_composer()
         self._invalidate()
         return True
@@ -5484,6 +5228,9 @@ class ReplScreen(TuiScreen):
         if not self._config_panel.is_open:
             return False
         if self._config_panel.clear_search():
+            self._sync_prompt_local_config_panel_search_field()
+            if not self._config_panel.is_search_active:
+                self._focus_config_panel()
             self._invalidate()
             return True
         if self._config_panel.in_detail:
@@ -5493,6 +5240,7 @@ class ReplScreen(TuiScreen):
             return True
         self._config_panel.close()
         self._config_panel_toast_text = ""
+        self._sync_prompt_local_config_panel_search_field()
         self._focus_composer()
         self._invalidate()
         return True
@@ -5501,6 +5249,9 @@ class ReplScreen(TuiScreen):
         if not self._provider_panel.is_open:
             return False
         if self._provider_panel.clear_search():
+            self._sync_prompt_local_config_panel_search_field()
+            if not self._provider_panel.is_search_active:
+                self._focus_provider_panel()
             self._invalidate()
             return True
         if self._provider_panel.in_detail:
@@ -5510,6 +5261,7 @@ class ReplScreen(TuiScreen):
             return True
         self._provider_panel.close()
         self._provider_panel_toast_text = ""
+        self._sync_prompt_local_config_panel_search_field()
         self._focus_composer()
         self._invalidate()
         return True
@@ -5518,10 +5270,14 @@ class ReplScreen(TuiScreen):
         if not self._resume_panel.is_open:
             return False
         if self._resume_panel.clear_search():
+            self._sync_prompt_local_config_panel_search_field()
+            if not self._resume_panel.is_search_active:
+                self._focus_resume_panel()
             self._invalidate()
             return True
         self._resume_panel.close()
         self._resume_panel_toast_text = ""
+        self._sync_prompt_local_config_panel_search_field()
         self._focus_composer()
         self._invalidate()
         return True
@@ -5540,7 +5296,7 @@ class ReplScreen(TuiScreen):
             return False
         self._tasks_panel_open = False
         self._state.sidebar.viewer_active = False
-        self._state.sidebar.viewed_transcript_session_id = ""
+        self._state.sidebar.viewed_session_id = ""
         self._focus_composer()
         self._invalidate()
         return True
@@ -5568,15 +5324,6 @@ class ReplScreen(TuiScreen):
         self._invalidate()
         return True
 
-    def _close_teams_panel(self) -> bool:
-        if not self._teams_panel.is_open:
-            return False
-        self._teams_panel.close()
-        self._teams_panel_toast_text = ""
-        self._focus_composer()
-        self._invalidate()
-        return True
-
     def _prompt_local_config_panel_interaction_active(self) -> bool:
         active_panel_kind = self._active_prompt_local_config_panel_kind()
         application = self._application
@@ -5598,6 +5345,14 @@ class ReplScreen(TuiScreen):
             focused_control = self._teams_panel_control
         elif active_panel_kind == "config_panel":
             focused_control = self._config_panel_control
+        prompt_local_search_control = (
+            active_panel_kind in {"mcp_panel", "provider_panel", "resume_panel", "config_panel"}
+            and current_control is self._search_field.control
+        )
+        prompt_local_search_focus = (
+            active_panel_kind in {"mcp_panel", "provider_panel", "resume_panel", "config_panel"}
+            and self._state.focus_label == "search"
+        )
         return (
             self._prompt_local_config_panel_active()
             and not self._state.overlay.visible
@@ -5608,6 +5363,8 @@ class ReplScreen(TuiScreen):
                     and focused_control is not None
                     and current_control is focused_control
                 )
+                or prompt_local_search_control
+                or prompt_local_search_focus
             )
         )
 
@@ -5714,8 +5471,8 @@ class ReplScreen(TuiScreen):
             and self._window_contains_point(self._permission_overlay_detail_window, x=x, y=y)
         ):
             return self._scroll_permission_overlay_detail_lines(delta)
-        if self._window_contains_point(self._transcript_window, x=x, y=y):
-            return self._queue_transcript_scroll_lines(delta)
+        if self._window_contains_point(self._message_surface_window, x=x, y=y):
+            return self._queue_message_surface_scroll_lines(delta)
         if self._window_contains_point(self._visible_sidebar_window(), x=x, y=y):
             return self._queue_sidebar_scroll_lines(delta)
         if self._prompt_question_panel is not None:
@@ -5723,8 +5480,6 @@ class ReplScreen(TuiScreen):
                 UiKeyEvent.DOWN if delta > 0 else UiKeyEvent.UP
             )
         if self._state.overlay.visible:
-            if self._state.overlay.kind == "history_search":
-                return self._move_history_search_selection(delta)
             if self._state.overlay.kind in {
                 "command_palette",
                 "model_picker",
@@ -5770,6 +5525,60 @@ class ReplScreen(TuiScreen):
             return self._config_panel.is_search_active
         return False
 
+    def _prompt_local_config_panel_search_query(self) -> str:
+        if not self._prompt_local_config_panel_interaction_active():
+            return ""
+        if self._btw_panel.is_open or self._rewind_panel.is_open:
+            return ""
+        if self._mcp_panel.is_open:
+            return self._mcp_panel.search_query
+        if self._provider_panel.is_open:
+            return self._provider_panel.search_query
+        if self._resume_panel.is_open:
+            return self._resume_panel.search_query
+        if self._config_panel.is_open:
+            return self._config_panel.search_query
+        return ""
+
+    def _set_prompt_local_config_panel_search_query(self, query: str) -> bool:
+        if not self._prompt_local_config_panel_interaction_active():
+            return False
+        if self._btw_panel.is_open or self._rewind_panel.is_open:
+            return False
+        if self._mcp_panel.is_open:
+            self._mcp_panel.set_search_query(query)
+            return True
+        if self._provider_panel.is_open:
+            self._provider_panel.set_search_query(query)
+            return True
+        if self._resume_panel.is_open:
+            self._resume_panel.set_search_query(query)
+            return True
+        if self._config_panel.is_open:
+            self._config_panel.set_search_query(query)
+            return True
+        return False
+
+    def _set_search_field_text(self, text: str) -> None:
+        self._suppress_search_field_change = True
+        try:
+            self._search_field.buffer.set_document(
+                Document(text=text, cursor_position=len(text)),
+                bypass_readonly=True,
+            )
+        finally:
+            self._suppress_search_field_change = False
+
+    def _sync_prompt_local_config_panel_search_field(self, *, focus: bool = False) -> None:
+        text = self._prompt_local_config_panel_search_query() if self._prompt_local_config_panel_search_active() else ""
+        if self._search_field.text != text:
+            self._set_search_field_text(text)
+        if focus and self._prompt_local_config_panel_search_active():
+            self._focus_control_when_available(
+                self._search_field,
+                focus_label="search",
+            )
+
     def _prompt_local_config_panel_text_input_active(self) -> bool:
         return self._prompt_local_config_panel_interaction_active() and (
             self._provider_panel.current_text_input() is not None
@@ -5786,17 +5595,21 @@ class ReplScreen(TuiScreen):
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.start_search()
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._provider_panel.is_open:
             self._provider_panel.start_search()
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._resume_panel.is_open:
             self._resume_panel.start_search()
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._rewind_panel.is_open:
             return False
         if self._config_panel.is_open:
             self._config_panel.start_search()
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         return False
 
@@ -5805,17 +5618,21 @@ class ReplScreen(TuiScreen):
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.search_input(text)
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._provider_panel.is_open:
             self._provider_panel.search_input(text)
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._resume_panel.is_open:
             self._resume_panel.search_input(text)
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         if self._rewind_panel.is_open:
             return False
         if self._config_panel.is_open:
             self._config_panel.search_input(text)
+            self._sync_prompt_local_config_panel_search_field(focus=True)
             return True
         return False
 
@@ -5825,27 +5642,59 @@ class ReplScreen(TuiScreen):
         if self._prompt_local_config_panel_search_active():
             if self._mcp_panel.is_open:
                 self._mcp_panel.search_backspace()
+                if self._mcp_panel.is_search_active:
+                    self._sync_prompt_local_config_panel_search_field(focus=True)
+                else:
+                    self._sync_prompt_local_config_panel_search_field()
+                    self._focus_mcp_panel()
                 return True
             if self._provider_panel.is_open:
                 self._provider_panel.search_backspace()
+                if self._provider_panel.is_search_active:
+                    self._sync_prompt_local_config_panel_search_field(focus=True)
+                else:
+                    self._sync_prompt_local_config_panel_search_field()
+                    self._focus_provider_panel()
                 return True
             if self._resume_panel.is_open:
                 self._resume_panel.search_backspace()
+                if self._resume_panel.is_search_active:
+                    self._sync_prompt_local_config_panel_search_field(focus=True)
+                else:
+                    self._sync_prompt_local_config_panel_search_field()
+                    self._focus_resume_panel()
                 return True
             if self._config_panel.is_open:
                 self._config_panel.search_backspace()
+                if self._config_panel.is_search_active:
+                    self._sync_prompt_local_config_panel_search_field(focus=True)
+                else:
+                    self._sync_prompt_local_config_panel_search_field()
+                    self._focus_config_panel()
                 return True
             return False
         if self._mcp_panel.is_open:
-            return self._mcp_panel.resume_search_backspace()
+            handled = self._mcp_panel.resume_search_backspace()
+            if handled:
+                self._sync_prompt_local_config_panel_search_field(focus=True)
+            return handled
         if self._provider_panel.is_open:
-            return self._provider_panel.resume_search_backspace()
+            handled = self._provider_panel.resume_search_backspace()
+            if handled:
+                self._sync_prompt_local_config_panel_search_field(focus=True)
+            return handled
         if self._resume_panel.is_open:
-            return self._resume_panel.resume_search_backspace()
+            handled = self._resume_panel.resume_search_backspace()
+            if handled:
+                self._sync_prompt_local_config_panel_search_field(focus=True)
+            return handled
         if self._rewind_panel.is_open:
             return False
         if self._config_panel.is_open:
-            return self._config_panel.resume_search_backspace()
+            handled = self._config_panel.resume_search_backspace()
+            if handled:
+                self._sync_prompt_local_config_panel_search_field(focus=True)
+            return handled
         return False
 
     def _prompt_local_config_panel_accept_search(self) -> bool:
@@ -5853,17 +5702,21 @@ class ReplScreen(TuiScreen):
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.accept_search_selection()
+            self._sync_prompt_local_config_panel_search_field()
             return True
         if self._provider_panel.is_open:
             self._provider_panel.accept_search_selection()
+            self._sync_prompt_local_config_panel_search_field()
             return True
         if self._resume_panel.is_open:
             self._resume_panel.accept_search_selection()
+            self._sync_prompt_local_config_panel_search_field()
             return True
         if self._rewind_panel.is_open:
             return False
         if self._config_panel.is_open:
             self._config_panel.accept_search_selection()
+            self._sync_prompt_local_config_panel_search_field()
             return True
         return False
 
@@ -6138,21 +5991,10 @@ class ReplScreen(TuiScreen):
         self._invalidate()
         return True
 
-    def _render_transcript_search_status(self) -> str:
-        query = (self._state.search.query or "").strip()
-        if not query:
-            return ""
-        if self._state.search.match_count <= 0:
-            return "no matches"
-        return f"{self._state.search.current_index}/{self._state.search.match_count}"
-
     def _render_stash_notice(self) -> str:
         if not self._state.composer.stashed_text:
             return ""
         return "  › Stashed (auto-restores after submit)"
-
-    def _render_external_editor_notice(self) -> str:
-        return "Save and close editor to continue..."
 
     def _can_history_backward(self) -> bool:
         if not self._composer_has_focus():
@@ -6292,28 +6134,6 @@ class ReplScreen(TuiScreen):
             return f" Queued  ·  {total} "
         return " Queued "
 
-    def _render_suggestions_title(self) -> str:
-        text_before_cursor = self._composer.buffer.document.text_before_cursor
-        if self._is_root_slash_context(text_before_cursor):
-            return " Slash Suggestions  ·  Tab / ↑↓ cycle "
-        if LocalFileMentionCompleter._extract_fragment(text_before_cursor) is not None:
-            return " File Suggestions  ·  Tab / ↑↓ cycle "
-        return " Suggestions  ·  Tab / ↑↓ cycle "
-
-    def _render_queued_commands(self) -> str:
-        lines: list[str] = []
-        for preview in self._state.composer.queued_commands:
-            if preview.kind == "shell":
-                prefix = "$ "
-            elif preview.kind == "task_notification":
-                prefix = "● " if preview.status == "completed" else "✕ " if preview.status == "failed" else "◌ " if preview.status == "cancelled" else "• "
-            elif preview.kind == "summary":
-                prefix = "… "
-            else:
-                prefix = "❯ "
-            lines.append(f"{prefix}{preview.label}".rstrip())
-        return "\n".join(lines)
-
     def _render_suppressed_dialog_notice(self) -> str:
         label = self._state.suppressed_dialog_label.strip()
         if not label:
@@ -6324,7 +6144,7 @@ class ReplScreen(TuiScreen):
         normalized_pending = self._state.pending_user_echo.strip()
         if not normalized_pending:
             return False
-        for block in reversed(self._state.transcript_blocks):
+        for block in reversed(self._state.message_blocks):
             if block.source_role != "user":
                 continue
             prompt_preview = block.prompt_preview.strip()
@@ -6338,29 +6158,39 @@ class ReplScreen(TuiScreen):
 
     def _show_prompt_pending_echo(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and self._state.pending_user_echo.strip() != ""
+            self._state.pending_user_echo.strip() != ""
             and not self._pending_echo_materialized_in_transcript()
         )
 
-    def _set_busy_state(self, busy: bool) -> None:
+    def _set_busy_state(
+            self,
+            busy: bool,
+            *,
+            optimistic_started_at: float | None = None,
+    ) -> None:
         if busy and not self._state.busy:
-            self._state.busy_started_at = time.monotonic()
+            resolved_started_at = optimistic_started_at
+            if resolved_started_at is None:
+                resolved_started_at = self._optimistic_submit_started_at()
+            self._state.busy_started_at = (
+                resolved_started_at
+                if resolved_started_at is not None
+                else time.monotonic()
+            )
         elif not busy:
             self._state.busy_started_at = None
+            if not self._show_optimistic_submit_spinner():
+                self._prompt_activity_latched_tasks = ()
         self._state.busy = busy
 
     def _show_prompt_busy_spinner(self) -> bool:
-        return (
-            self._state.screen_mode == "prompt"
-            and (
-                self._state.busy
-                or self._foregrounded_active_teammate_prompt_item() is not None
-            )
-        )
+        return self._prompt_busy_state().visible
+
+    def _show_prompt_busy_followups(self) -> bool:
+        return self._prompt_busy_state().followups_visible
 
     def _foregrounded_active_teammate_prompt_item(self) -> TaskItem | None:
-        if self._state.screen_mode != "prompt" or not self._state.sidebar.viewer_active:
+        if not self._state.sidebar.viewer_active:
             return None
         item = self._current_viewed_teammate_sidebar_item()
         if item is None or item.status != "running":
@@ -6372,15 +6202,10 @@ class ReplScreen(TuiScreen):
         return item
 
     def _prompt_busy_started_at(self) -> float | None:
-        if self._state.busy_started_at is not None:
-            return self._state.busy_started_at
-        item = self._foregrounded_active_teammate_prompt_item()
-        if item is None:
-            return None
-        return time.monotonic() - max(float(item.duration), 0.0)
+        return self._prompt_busy_state().started_at
 
     def _show_prompt_worker_wait_spinner(self) -> bool:
-        if self._state.screen_mode != "prompt" or self._state.busy or self._state.sidebar.viewer_active:
+        if self._state.busy or self._state.sidebar.viewer_active:
             return False
         item = self._current_session_teammate_task_item()
         if item is None or not item.passive_wait_message.strip():
@@ -6390,26 +6215,19 @@ class ReplScreen(TuiScreen):
     def _show_prompt_queued_commands(self) -> bool:
         viewed_item = self._current_viewed_sidebar_item()
         return (
-            self._state.screen_mode == "prompt"
-            and not (viewed_item is not None and viewed_item.kind == "agent")
+            not (viewed_item is not None and viewed_item.kind == "agent")
             and bool(self._state.composer.queued_commands)
         )
 
     def _show_prompt_activity_owner(self) -> bool:
-        if self._prompt_local_panel_active() or self._message_actions_active():
-            return False
-        if self._state.composer.external_editor_active:
+        if self._prompt_local_panel_active():
             return False
         if self._task_panel_visible():
             return False
         return (
             TeammateTreeFormatter.visible(self._state)
             or
-            bool(self._render_prompt_viewer_status_formatted_text())
-            or
             bool(self._render_prompt_worker_wait_formatted_text())
-            or
-            bool(self._render_prompt_leader_idle_teammate_status_formatted_text())
             or
             self._show_prompt_pending_echo()
             or self._show_prompt_busy_spinner()
@@ -6438,21 +6256,28 @@ class ReplScreen(TuiScreen):
         return FormattedText(fragments)
 
     def _render_prompt_busy_spinner_formatted_text(self) -> FormattedText:
-        if not self._show_prompt_busy_spinner():
+        busy_state = self._prompt_busy_state()
+        if not busy_state.visible:
             return FormattedText([])
-        message = self._prompt_busy_message()
-        interrupt_target = self._prompt_busy_interrupt_target()
+        message = busy_state.message
+        interrupt_target = busy_state.interrupt_target
         detail = BusyTranscriptFormatter._detail(self._state, message=message)
         current = time.monotonic()
         elapsed = BusySpinnerAnimationFormatter.elapsed_text(
-            self._prompt_busy_started_at(),
+            busy_state.started_at,
             now=current,
         )
         fragments: list[tuple[str, str] | tuple[str, str, Any]] = [
             ("class:transcript.gutter", " "),
             ("class:transcript.spinner.prefix", f"{self._state.spinner_frame} "),
         ]
-        fragments.extend(BusySpinnerAnimationFormatter.message_fragments(message, now=current))
+        fragments.extend(
+            BusySpinnerAnimationFormatter.message_fragments(
+                message,
+                started_at=busy_state.started_at,
+                now=current,
+            )
+        )
         if interrupt_target is not None:
             name, style = interrupt_target
             fragments.append(("class:transcript.spinner.meta", " (esc to interrupt "))
@@ -6461,6 +6286,8 @@ class ReplScreen(TuiScreen):
         else:
             suffix_parts = [detail.strip()] if detail.strip() else []
             suffix_parts.append(elapsed)
+            if self._state.thinking_enabled:
+                suffix_parts.append("thinking")
             fragments.append(("class:transcript.spinner.meta", " ("))
             fragments.append(("class:transcript.spinner.detail", " · ".join(suffix_parts)))
             fragments.append(("class:transcript.spinner.meta", ")"))
@@ -6469,7 +6296,7 @@ class ReplScreen(TuiScreen):
             fragments.append(("", "\n"))
             fragments.extend(list(task_lines))
         else:
-            tip = self._prompt_busy_tip_text()
+            tip = busy_state.tip
             if not tip:
                 return FormattedText(fragments)
             fragments.append(("", "\n"))
@@ -6479,17 +6306,12 @@ class ReplScreen(TuiScreen):
         return FormattedText(fragments)
 
     def _prompt_busy_message(self) -> str:
-        viewed_teammate = self._foregrounded_active_teammate_prompt_item()
-        if viewed_teammate is not None:
-            recent_activity = (viewed_teammate.recent_activity or "").strip()
-            if recent_activity:
-                return BusyTranscriptFormatter._ensure_ellipsis(recent_activity)
-            return BusyTranscriptFormatter._ensure_ellipsis(
-                spinner_verb_for_started_at(self._prompt_busy_started_at())
-            )
-        return BusyTranscriptFormatter._message(self._state)
+        return self._prompt_busy_state().message
 
     def _prompt_busy_interrupt_target(self) -> tuple[str, str] | None:
+        return self._prompt_busy_state().interrupt_target
+
+    def _compute_prompt_busy_interrupt_target(self) -> tuple[str, str] | None:
         if not self._state.sidebar.viewer_active:
             return None
         if not self._state.busy and self._foregrounded_active_teammate_prompt_item() is None:
@@ -6505,27 +6327,88 @@ class ReplScreen(TuiScreen):
         return normalized_name, style
 
     def _prompt_busy_task_lines(self) -> FormattedText:
-        if not self._show_prompt_busy_spinner():
+        busy_state = self._prompt_busy_state()
+        if not busy_state.visible or not busy_state.followups_visible:
             return FormattedText([])
-        if not self._state.busy:
+        display_tasks = list(busy_state.task_items)
+        if not SpinnerTaskFormatter.has_visible_tasks(display_tasks):
             return FormattedText([])
-        if not SpinnerTaskFormatter.has_visible_tasks(self._state.session_tasks):
-            return FormattedText([])
-        message = BusyTranscriptFormatter._message(self._state)
+        message = busy_state.message
         return SpinnerTaskFormatter.render_formatted_text(
-            self._state.session_tasks,
+            display_tasks,
             width=max(self._prompt_activity_content_width() - 3, 12),
             align_prefix_width=SpinnerTaskFormatter.task_prefix_width(message),
         )
 
     def _prompt_busy_tip_text(self) -> str:
-        if not self._show_prompt_busy_spinner():
-            return ""
-        if not self._state.busy:
-            return ""
-        if SpinnerTaskFormatter.has_visible_tasks(self._state.session_tasks):
-            return ""
-        return ReplScreen._PROMPT_BUSY_TIP
+        return self._prompt_busy_state().tip
+
+    def _prompt_busy_display_tasks(self) -> list[SessionTaskPreviewItem]:
+        return list(self._prompt_busy_state().task_items)
+
+    def _prompt_busy_state(self) -> _PromptBusyState:
+        viewed_teammate = self._foregrounded_active_teammate_prompt_item()
+        if viewed_teammate is not None:
+            started_at = time.monotonic() - max(float(viewed_teammate.duration), 0.0)
+            recent_activity = (viewed_teammate.recent_activity or "").strip()
+            message = BusyTranscriptFormatter._ensure_ellipsis(
+                recent_activity or spinner_verb_for_started_at(started_at)
+            )
+            followups_visible = self._state.busy or self._show_optimistic_submit_spinner()
+            task_items = self._prompt_busy_display_task_items() if followups_visible else ()
+            return _PromptBusyState(
+                visible=True,
+                followups_visible=followups_visible,
+                started_at=started_at,
+                message=message,
+                interrupt_target=self._compute_prompt_busy_interrupt_target(),
+                task_items=task_items,
+                tip="" if task_items or not followups_visible else ReplScreen._PROMPT_BUSY_TIP,
+            )
+        if not (self._state.busy or self._show_optimistic_submit_spinner()):
+            self._prompt_activity_latched_tasks = ()
+            return _PromptBusyState()
+        started_at = self._state.busy_started_at
+        if started_at is None:
+            started_at = self._optimistic_submit_started_at()
+        message = BusyTranscriptFormatter._ensure_ellipsis(
+            spinner_verb_for_started_at(started_at)
+        )
+        task_items = self._prompt_busy_display_task_items()
+        return _PromptBusyState(
+            visible=True,
+            followups_visible=True,
+            started_at=started_at,
+            message=message,
+            interrupt_target=self._compute_prompt_busy_interrupt_target(),
+            task_items=task_items,
+            tip="" if task_items else ReplScreen._PROMPT_BUSY_TIP,
+        )
+
+    def _prompt_busy_display_task_items(self) -> tuple[SessionTaskPreviewItem, ...]:
+        session_items = self._prompt_busy_session_task_items()
+        if session_items:
+            self._prompt_activity_latched_tasks = session_items
+            return session_items
+        if self._prompt_activity_latched_tasks and (
+            self._state.busy or self._show_optimistic_submit_spinner()
+        ):
+            return self._prompt_activity_latched_tasks
+        return ()
+
+    def _prompt_busy_session_task_items(self) -> tuple[SessionTaskPreviewItem, ...]:
+        items: list[SessionTaskPreviewItem] = []
+        for item in self._state.session_tasks:
+            if BusyTranscriptFormatter.task_subject(item):
+                items.append(item)
+        items.sort(
+            key=lambda item: TaskPreviewStatusFormatter.sort_key(
+                task_id=item.id,
+                status=item.status,
+                blocked_by=item.blocked_by,
+            )
+        )
+        return tuple(items)
 
     def _render_prompt_queued_commands_formatted_text(self) -> FormattedText:
         if not self._show_prompt_queued_commands():
@@ -6567,42 +6450,29 @@ class ReplScreen(TuiScreen):
             total += max((display_width + width - 1) // width, 1)
         return total
 
-    def _render_transcript_surface_formatted_text(self) -> FormattedText:
+    def _render_message_surface_formatted_text(self) -> FormattedText:
         self._note_terminal_resize()
-        cache_key = self._transcript_surface_render_cache_key()
-        if cache_key == self._transcript_surface_cache_key:
-            return self._transcript_surface_cache_value
-        rendered = render_transcript_formatted_text(
+        cache_key = self._message_surface_render_cache_key()
+        if cache_key == self._message_surface_cache_key:
+            return self._message_surface_cache_value
+        rendered = render_message_surface_formatted_text(
             replace(
                 self._state,
-                transcript_render_width=self._transcript_width(),
+                message_surface_width=self._message_surface_width(),
             )
         )
-        self._transcript_surface_cache_key = cache_key
-        self._transcript_surface_cache_value = rendered
+        self._message_surface_cache_key = cache_key
+        self._message_surface_cache_value = rendered
         return rendered
 
-    def _render_transcript_header_formatted_text(self) -> FormattedText:
-        if self._state.screen_mode == "prompt":
-            return FormattedText([])
-        sticky_prompt = self._render_transcript_sticky_prompt()
-        if sticky_prompt:
-            return self._render_transcript_sticky_prompt_formatted_text()
-        if not self._transcript_top_padding_collapsed():
-            return FormattedText([("", " ")])
+    def _render_message_surface_header_formatted_text(self) -> FormattedText:
         return FormattedText([])
 
     def _transcript_header_height(self) -> int:
-        if self._state.screen_mode == "prompt":
-            return 0
-        if self._render_transcript_sticky_prompt():
-            return 1
-        if not self._transcript_top_padding_collapsed():
-            return 1
         return 0
 
     def _prompt_logo_header_visible(self) -> bool:
-        if not self._state.show_transcript_intro or self._state.screen_mode != "prompt":
+        if not self._state.show_message_surface_intro:
             return False
         if not self._state.sidebar.viewer_active:
             return True
@@ -6611,30 +6481,29 @@ class ReplScreen(TuiScreen):
             return False
         return not TaskSidebarFormatter._is_synthetic_leader(item)
 
-    def _render_transcript_logo_formatted_text(self) -> FormattedText:
+    def _render_message_surface_logo_formatted_text(self) -> FormattedText:
         if not self._prompt_logo_header_visible():
             return FormattedText([])
         self._note_terminal_resize()
-        width = self._transcript_width()
+        width = self._message_surface_width()
         cache_key = (
             width,
-            self._state.screen_mode,
-            self._state.show_transcript_intro,
+            self._state.show_message_surface_intro,
             self._state.sidebar.viewer_active,
             self._state.title,
             self._state.model_label,
             self._state.log_path,
             TuiThemeCatalog.current_setting(),
         )
-        if cache_key == self._transcript_logo_cache_key:
-            return self._transcript_logo_cache_value
+        if cache_key == self._message_surface_logo_cache_key:
+            return self._message_surface_logo_cache_value
         render_state = replace(
             self._state,
-            transcript_render_width=width,
+            message_surface_width=width,
         )
         rendered = render_prompt_logo_formatted_text(render_state)
-        self._transcript_logo_cache_key = cache_key
-        self._transcript_logo_cache_value = rendered
+        self._message_surface_logo_cache_key = cache_key
+        self._message_surface_logo_cache_value = rendered
         return rendered
 
     def _note_terminal_resize(self) -> None:
@@ -6652,9 +6521,9 @@ class ReplScreen(TuiScreen):
             return
         self._last_terminal_size = current
         self._mark_resize_redraw_suppressed()
-        self._transcript_surface_cache_key = None
-        self._transcript_logo_cache_key = None
-        self._transcript_body_cache_key = None
+        self._message_surface_cache_key = None
+        self._message_surface_logo_cache_key = None
+        self._message_surface_body_cache_key = None
         self._prompt_activity_cache_key = None
         self._teammate_tree_cache_key = None
         self._footer_main_cache_key = None
@@ -6686,39 +6555,38 @@ class ReplScreen(TuiScreen):
         if not self._prompt_logo_header_visible():
             return 0
         height = self._formatted_text_visual_line_count(
-            self._render_transcript_logo_formatted_text(),
-            width=max(self._transcript_width(), 1),
+            self._render_message_surface_logo_formatted_text(),
+            width=max(self._message_surface_width(), 1),
         )
         terminal_rows = self._terminal_rows()
         if terminal_rows <= height + 3:
             return 0
         return height
 
-    def _render_transcript_body_formatted_text(self) -> FormattedText:
-        cache_key = self._transcript_body_render_cache_key()
-        if cache_key == self._transcript_body_cache_key:
-            return self._transcript_body_cache_value
+    def _render_message_surface_body_formatted_text(self) -> FormattedText:
+        cache_key = self._message_surface_body_render_cache_key()
+        if cache_key == self._message_surface_body_cache_key:
+            return self._message_surface_body_cache_value
         render_state = replace(
             self._state,
-            show_transcript_intro=False,
+            show_message_surface_intro=False,
         )
-        rendered = render_transcript_formatted_text(render_state)
-        self._transcript_body_cache_key = cache_key
-        self._transcript_body_cache_value = rendered
+        rendered = render_message_surface_formatted_text(render_state)
+        self._message_surface_body_cache_key = cache_key
+        self._message_surface_body_cache_value = rendered
         return rendered
 
-    def _transcript_surface_render_cache_key(self) -> tuple[Any, ...]:
+    def _message_surface_render_cache_key(self) -> tuple[Any, ...]:
         return (
-            self._transcript_body_render_cache_key(),
-            self._state.show_transcript_intro,
-            self._transcript_width(),
+            self._message_surface_body_render_cache_key(),
+            self._state.show_message_surface_intro,
+            self._message_surface_width(),
         )
 
-    def _transcript_logo_cache_identity_key(self) -> tuple[Any, ...]:
+    def _message_surface_logo_cache_identity_key(self) -> tuple[Any, ...]:
         return (
-            self._transcript_width(),
-            self._state.screen_mode,
-            self._state.show_transcript_intro,
+            self._message_surface_width(),
+            self._state.show_message_surface_intro,
             self._state.sidebar.viewer_active,
             self._state.title,
             self._state.model_label,
@@ -6726,26 +6594,23 @@ class ReplScreen(TuiScreen):
             TuiThemeCatalog.current_setting(),
         )
 
-    def _transcript_body_render_cache_key(self) -> tuple[Any, ...]:
+    def _message_surface_body_render_cache_key(self) -> tuple[Any, ...]:
         sidebar = self._state.sidebar
         return (
-            id(self._state.transcript_blocks),
-            len(self._state.transcript_blocks),
+            id(self._state.message_blocks),
+            len(self._state.message_blocks),
             self._transcript_dynamic_render_epoch(),
             self._state.transcript,
-            self._state.screen_mode,
             self._state.title,
             self._state.model_label,
             self._state.log_path,
-            self._state.message_actions_block_index,
-            self._state.message_actions_expanded,
             self._state.search.query,
             self._state.search.current_index,
-            self._state.transcript_unseen_anchor_message_id,
-            self._state.transcript_unseen_block_index,
-            self._state.transcript_unseen_message_count,
+            self._state.message_surface_unseen_anchor_message_id,
+            self._state.message_surface_unseen_block_index,
+            self._state.message_surface_unseen_message_count,
             sidebar.viewer_active,
-            sidebar.viewed_transcript_session_id,
+            sidebar.viewed_session_id,
             sidebar.viewed_index,
             sidebar.item_limit,
             id(sidebar.task_snapshot),
@@ -6770,15 +6635,9 @@ class ReplScreen(TuiScreen):
         busy = self._render_prompt_busy_spinner_formatted_text()
         if busy:
             sections.append(("busy", busy))
-        viewer_status = self._render_prompt_viewer_status_formatted_text()
-        if viewer_status:
-            sections.append(("viewer_status", viewer_status))
         worker_wait = self._render_prompt_worker_wait_formatted_text()
         if worker_wait:
             sections.append(("worker_wait", worker_wait))
-        leader_idle = self._render_prompt_leader_idle_teammate_status_formatted_text()
-        if leader_idle:
-            sections.append(("leader_idle", leader_idle))
         teammate_tree = self._render_prompt_teammate_tree_formatted_text()
         if teammate_tree:
             sections.append(("teammate_tree", teammate_tree))
@@ -6809,7 +6668,6 @@ class ReplScreen(TuiScreen):
         sidebar = self._state.sidebar
         return (
             self._terminal_columns(),
-            self._state.screen_mode,
             self._state.busy,
             self._state.pending_user_echo,
             self._state.context_tokens,
@@ -6819,7 +6677,7 @@ class ReplScreen(TuiScreen):
             self._state.teammate_tree_mode,
             self._state.teammate_tree_index,
             sidebar.viewer_active,
-            sidebar.viewed_transcript_session_id,
+            sidebar.viewed_session_id,
             sidebar.viewed_index,
             sidebar.item_limit,
             id(sidebar.task_snapshot),
@@ -6847,54 +6705,6 @@ class ReplScreen(TuiScreen):
             tuple(sorted(self._state.teammate_spinner_verbs.items())),
             TuiThemeCatalog.current_setting(),
         )
-
-    def _render_prompt_leader_idle_teammate_status_formatted_text(self) -> FormattedText:
-        if self._state.busy or self._state.sidebar.viewer_active:
-            return FormattedText([])
-        teammates = TeammateTreeFormatter._teammates(self._state)
-        if not teammates:
-            return FormattedText([])
-        all_idle = all(
-            TeammateTreeFormatter._teammate_is_idle(item)
-            for item in teammates
-        )
-        detail = "Idle"
-        return FormattedText([
-            ("class:transcript.gutter", " "),
-            ("class:transcript.spinner.prefix", "✻ "),
-            ("class:transcript.spinner.detail", detail),
-        ])
-
-    def _render_prompt_viewer_status_formatted_text(self) -> FormattedText:
-        if self._state.busy or not self._state.sidebar.viewer_active:
-            return FormattedText([])
-        if self._foregrounded_active_teammate_prompt_item() is not None:
-            return FormattedText([])
-        item = self._current_viewed_sidebar_item()
-        if item is None or item.kind != "agent":
-            return FormattedText([])
-        viewed_teammate = self._current_viewed_teammate_sidebar_item()
-        if viewed_teammate is not None and not TaskSidebarFormatter._is_synthetic_leader(viewed_teammate):
-            teammates = TeammateTreeFormatter._teammates(self._state)
-            all_idle = bool(teammates) and all(
-                TeammateTreeFormatter._teammate_is_idle(teammate)
-                for teammate in teammates
-            )
-            detail = (
-                f"Worked for {format_activity_duration(item.duration)}"
-                if all_idle
-                else "Idle"
-            )
-            return FormattedText([
-                ("class:transcript.gutter", " "),
-                ("class:transcript.spinner.prefix", "✻ "),
-                ("class:transcript.spinner.detail", detail),
-            ])
-        return FormattedText([
-            ("class:transcript.gutter", " "),
-            ("class:transcript.spinner.prefix", "✻ "),
-            ("class:transcript.spinner.detail", f"Worked for {format_activity_duration(item.duration)}"),
-        ])
 
     def _render_prompt_worker_wait_formatted_text(self) -> FormattedText:
         if self._state.busy or self._state.sidebar.viewer_active:
@@ -7036,7 +6846,7 @@ class ReplScreen(TuiScreen):
             if not was_busy:
                 self._state.spinner_frame = self._SPINNER_FRAMES[0]
             return
-        if self._foregrounded_active_teammate_prompt_item() is not None:
+        if self._show_prompt_busy_spinner():
             self._state.worker_wait_started_at = None
             if self._state.spinner_frame == "·":
                 self._state.spinner_frame = self._SPINNER_FRAMES[0]
@@ -7096,7 +6906,7 @@ class ReplScreen(TuiScreen):
             self._state.teammate_tree_index,
             self._state.sidebar.viewer_active,
             self._state.sidebar.viewed_index,
-            self._state.sidebar.viewed_transcript_session_id,
+            self._state.sidebar.viewed_session_id,
             agents,
         )
 
@@ -7170,7 +6980,7 @@ class ReplScreen(TuiScreen):
         return True
 
     def _teammate_tree_seed_session_id(self) -> str:
-        viewed_session_id = (self._state.sidebar.viewed_transcript_session_id or "").strip()
+        viewed_session_id = (self._state.sidebar.viewed_session_id or "").strip()
         if viewed_session_id:
             return viewed_session_id
         current_session_id = (getattr(self._backend, "session_id", "") or "").strip()
@@ -7192,7 +7002,7 @@ class ReplScreen(TuiScreen):
             else ""
         )
         if not viewed_owner and self._state.sidebar.viewer_active:
-            viewed_session_id = (self._state.sidebar.viewed_transcript_session_id or "").strip()
+            viewed_session_id = (self._state.sidebar.viewed_session_id or "").strip()
             if viewed_session_id:
                 teammate = teammate_manager.get_teammate(viewed_session_id)
                 if teammate is not None:
@@ -7230,12 +7040,12 @@ class ReplScreen(TuiScreen):
             current_session_id = (self._backend.session_id or "").strip()
             if target == current_session_id:
                 return self._clear_inline_viewer() or True
-            return self._view_transcript_session_inline(target)
+            return self._view_session_inline(target)
         item = teammates[index]
         if not item.session_id.strip():
             return False
         self._clear_teammate_tree()
-        return self._view_transcript_session_inline(item.session_id.strip())
+        return self._view_session_inline(item.session_id.strip())
 
     def _teammate_tree_items(self) -> list[TaskItem]:
         snapshot = self._state.sidebar.task_snapshot
@@ -7269,7 +7079,7 @@ class ReplScreen(TuiScreen):
         if item is None or not item.session_id.strip():
             return False
         self._clear_teammate_tree()
-        return self._view_transcript_session_inline(item.session_id.strip())
+        return self._view_session_inline(item.session_id.strip())
 
     async def _kill_selected_teammate_tree_item(self) -> bool:
         item = self._selected_teammate_tree_item()
@@ -7280,41 +7090,38 @@ class ReplScreen(TuiScreen):
         return True
 
     def _prompt_activity_content_width(self) -> int:
-        render_info = self._transcript_window.render_info
+        render_info = self._message_surface_window.render_info
         if render_info is not None:
             try:
                 return max(int(render_info.window_width), 1)
             except Exception:
                 pass
-        return max(self._transcript_width(), 1)
+        return max(self._message_surface_width(), 1)
 
-    def _render_transcript_jump_notice(self) -> str:
+    def _render_message_surface_jump_notice(self) -> str:
         if self._state.overlay.visible or self._state.search.open:
             return ""
-        if self._transcript_follow_tail:
+        if self._message_surface_follow_tail:
             return ""
-        scroll_info = self._sync_transcript_scroll_state()
+        scroll_info = self._sync_message_surface_scroll_state()
         if scroll_info is None or scroll_info.at_bottom:
             return ""
         return TranscriptChromeFormatter.jump_notice_text(
             self._effective_unseen_message_count()
         )
 
-    def _render_transcript_jump_notice_formatted_text(self) -> FormattedText:
+    def _render_message_surface_jump_notice_formatted_text(self) -> FormattedText:
         return TranscriptChromeFormatter.jump_notice_formatted_text(
-            self._render_transcript_jump_notice(),
+            self._render_message_surface_jump_notice(),
             self._handle_jump_notice_click,
             max_text_width=self._jump_notice_text_width(),
         )
 
-    def _render_transcript_scroll_notice(self) -> str:
-        return ""
-
     def _sticky_prompt_preview(self) -> str:
         return TranscriptChromeFormatter.sticky_prompt_preview(
-            blocks=displayed_transcript_blocks(self._state),
+            blocks=displayed_message_blocks(self._state),
             pending_user_echo=self._state.pending_user_echo,
-            anchor_index=self._state.transcript_unseen_block_index,
+            anchor_index=self._state.message_surface_unseen_block_index,
         )
 
     def _sticky_prompt_content_width(self) -> int:
@@ -7330,13 +7137,10 @@ class ReplScreen(TuiScreen):
             return
         if mouse_event.event_type != MouseEventType.MOUSE_UP:
             return
-        self._state.transcript_sticky_prompt_mode = "clicked"
-        if self._state.screen_mode == "transcript":
-            self._focus_transcript()
-        else:
-            self._focus_composer()
-        if not self._scroll_transcript_to_sticky_prompt():
-            self._follow_transcript_tail()
+        self._state.message_surface_sticky_prompt_mode = "clicked"
+        self._focus_composer()
+        if not self._scroll_message_surface_to_sticky_prompt():
+            self._follow_message_surface_tail()
         self._invalidate()
 
     def _handle_jump_notice_click(self, mouse_event: MouseEvent) -> None:
@@ -7344,22 +7148,16 @@ class ReplScreen(TuiScreen):
             return
         if mouse_event.event_type != MouseEventType.MOUSE_UP:
             return
-        if self._state.screen_mode == "transcript":
-            self._focus_transcript()
-        else:
-            self._focus_composer()
-        self._follow_transcript_tail()
+        self._focus_composer()
+        self._follow_message_surface_tail()
         self._invalidate()
 
-    def _handle_transcript_surface_click(self, mouse_event: MouseEvent) -> bool:
+    def _handle_message_surface_click(self, mouse_event: MouseEvent) -> bool:
         if not self._fullscreen_capability.mouse_clicks_enabled:
             return False
         if mouse_event.event_type != MouseEventType.MOUSE_UP:
             return False
-        if self._state.screen_mode != "transcript":
-            self._focus_composer()
-            return True
-        self._focus_transcript()
+        self._focus_composer()
         return True
 
     def _handle_sidebar_surface_click(self, mouse_event: MouseEvent) -> bool:
@@ -7427,13 +7225,13 @@ class ReplScreen(TuiScreen):
     def _handle_btw_panel_surface_click(self, mouse_event: MouseEvent) -> bool:
         return self._handle_prompt_local_panel_surface_click("btw_panel", mouse_event)
 
-    def _scroll_transcript_to_sticky_prompt(self) -> bool:
+    def _scroll_message_surface_to_sticky_prompt(self) -> bool:
         target_line = self._sticky_prompt_target_scroll_line()
         if target_line is None:
             return False
-        self._transcript_window.vertical_scroll = max(target_line, 0)
-        self._transcript_follow_tail = False
-        self._sync_transcript_scroll_state()
+        self._message_surface_window.vertical_scroll = max(target_line, 0)
+        self._message_surface_follow_tail = False
+        self._sync_message_surface_scroll_state()
         return True
 
     def _sticky_prompt_target_scroll_line(self) -> int | None:
@@ -7443,7 +7241,7 @@ class ReplScreen(TuiScreen):
         if target_index is None:
             return None
         return TranscriptChromeFormatter.scroll_target_for_block_index(
-            displayed_transcript_blocks(self._state),
+            displayed_message_blocks(self._state),
             target_index,
         )
 
@@ -7454,7 +7252,7 @@ class ReplScreen(TuiScreen):
         if target_index is None:
             return None
         return TranscriptChromeFormatter.scroll_line_for_block_index(
-            displayed_transcript_blocks(self._state),
+            displayed_message_blocks(self._state),
             target_index,
         )
 
@@ -7471,8 +7269,8 @@ class ReplScreen(TuiScreen):
 
     def _sticky_prompt_target_block_index(self) -> int | None:
         return TranscriptChromeFormatter.sticky_prompt_target_block_index(
-            blocks=displayed_transcript_blocks(self._state),
-            anchor_index=self._state.transcript_unseen_block_index,
+            blocks=displayed_message_blocks(self._state),
+            anchor_index=self._state.message_surface_unseen_block_index,
         )
 
     def _queued_command_row_width(self) -> int:
@@ -7485,6 +7283,12 @@ class ReplScreen(TuiScreen):
         return min(len(self._state.composer.queued_commands), 4)
 
     def _handle_search_change(self, _buffer: object) -> None:
+        if self._suppress_search_field_change:
+            return
+        if self._prompt_local_config_panel_search_active():
+            if self._set_prompt_local_config_panel_search_query(self._search_field.text):
+                self._invalidate()
+            return
         self._state.composer.suggestions = []
         self._state.composer.selected_suggestion_index = 0
         self._state.search.query = self._search_field.text
@@ -7492,16 +7296,13 @@ class ReplScreen(TuiScreen):
         self._invalidate()
 
     def _handle_palette_change(self, _buffer: object) -> None:
-        if self._state.overlay.kind not in {"command_palette", "history_search", "model_picker"}:
+        if self._state.overlay.kind not in {"command_palette", "model_picker"}:
             return
         self._state.overlay.query = self._palette_field.text
         if self._state.overlay.kind == "command_palette":
             self._rebuild_command_palette()
-        elif self._state.overlay.kind == "model_picker":
-            self._rebuild_model_picker()
         else:
-            self._rebuild_history_search()
-            self._preview_history_search_selection()
+            self._rebuild_model_picker()
         self._invalidate()
 
     def _handle_composer_text_change(self, _buffer: object) -> None:
@@ -7566,7 +7367,7 @@ class ReplScreen(TuiScreen):
             self._state.search.match_count = 0
             self._state.search.current_index = 0
             return
-        count = render_transcript_search_text(self._state).lower().count(query.lower())
+        count = render_message_surface_search_text(self._state).lower().count(query.lower())
         self._state.search.match_count = count
         if count <= 0:
             self._state.search.current_index = 0
@@ -7598,7 +7399,6 @@ class ReplScreen(TuiScreen):
             closed_kind in {
                 "help",
                 "command_palette",
-                "history_search",
                 "model_picker",
                 "theme_picker",
                 "rewind_mode",
@@ -7606,7 +7406,6 @@ class ReplScreen(TuiScreen):
                 "question",
                 "shell_result",
             }
-            and self._state.screen_mode == "prompt"
             and not self._state.overlay.visible
         ):
             if self._state.sidebar.visible and self._state.focus_label == "sidebar":
@@ -7673,10 +7472,6 @@ class ReplScreen(TuiScreen):
 
     def _refresh_inline_footer_hint(self) -> None:
         ReplComposerController.refresh_footer_hint(state=self._state, composer=self._composer)
-
-    @staticmethod
-    def _default_footer_hint() -> str:
-        return ReplComposerController.default_footer_hint()
 
     @staticmethod
     def _is_root_slash_context(text_before_cursor: str) -> bool:
@@ -7832,7 +7627,7 @@ class ReplScreen(TuiScreen):
         return True
 
     def _rewind_target_session_id(self) -> str | None:
-        viewed_session_id = self._requested_viewed_transcript_session_id()
+        viewed_session_id = self._requested_viewed_session_id()
         if viewed_session_id:
             return viewed_session_id
         session_id = self._backend.session_id
@@ -7861,15 +7656,11 @@ class ReplScreen(TuiScreen):
             return None
 
     def _build_prompt_suggestion(self, document: Document) -> Suggestion | None:
-        if self._state.screen_mode != "prompt":
-            return None
         if self._state.busy or self._state.pending_user_echo.strip():
             return None
         if self._state.sidebar.viewer_active:
             return None
         if self._state.overlay.visible or self._prompt_local_panel_active():
-            return None
-        if self._state.composer.external_editor_active:
             return None
         if document.text_after_cursor or "\n" in document.text or document.text:
             return None
@@ -7899,16 +7690,6 @@ class ReplScreen(TuiScreen):
         suggestion = self._composer.buffer.suggestion
         return suggestion is not None and bool(suggestion.text)
 
-    def _can_accept_prompt_suggestion(self) -> bool:
-        suggestion = self._composer.buffer.suggestion
-        if suggestion is None or not suggestion.text:
-            return False
-        if self._application is not None and self._application.layout.current_control is not self._composer.control:
-            return False
-        if not self._composer.buffer.document.is_cursor_at_the_end:
-            return False
-        return not self._composer.buffer.text
-
     def _accept_prompt_suggestion(self) -> bool:
         suggestion = self._composer.buffer.suggestion
         if suggestion is None or not suggestion.text:
@@ -7918,13 +7699,8 @@ class ReplScreen(TuiScreen):
         session_id = self._backend_session_id()
         if session_id is not None:
             mark_prompt_suggestion_accepted(session_id)
-        document = self._composer.buffer.document
-        updated_text = f"{document.text}{suggestion.text}"
-        self._composer.buffer.set_document(
-            Document(text=updated_text, cursor_position=len(updated_text)),
-            bypass_readonly=True,
-        )
-        self._composer.buffer.suggestion = None
+        self._composer.buffer.insert_text(suggestion.text)
+        self._sync_prompt_suggestion()
         return True
 
     def _finalize_prompt_suggestion_submission(self, command: str) -> None:
@@ -8040,9 +7816,6 @@ class ReplScreen(TuiScreen):
             pasted_texts=pasted_texts,
         )
 
-    def _selected_overlay_item(self) -> str | None:
-        return ReplOverlayController.selected_item(self._state.overlay)
-
     def _selected_overlay_value(self) -> str | None:
         return ReplOverlayController.selected_value(self._state.overlay)
 
@@ -8107,6 +7880,7 @@ class ReplScreen(TuiScreen):
     def _refresh_overlay_detail(self) -> None:
         if self._state.overlay.kind == "theme_picker":
             self._state.overlay.detail_lines = []
+            self._apply_theme_picker_preview()
             return
         if self._state.overlay.kind in {"model_picker", "rewind_mode"}:
             self._state.overlay.detail_lines = []
@@ -8121,13 +7895,6 @@ class ReplScreen(TuiScreen):
         ReplOverlayController.rebuild_command_palette(
             overlay=self._state.overlay,
             backend=self._backend,
-        )
-        self._refresh_overlay_detail()
-
-    def _rebuild_history_search(self) -> None:
-        ReplOverlayController.rebuild_history_search(
-            overlay=self._state.overlay,
-            history_entries=self._composer.buffer.history.get_strings(),
         )
         self._refresh_overlay_detail()
 
@@ -8265,7 +8032,7 @@ class ReplScreen(TuiScreen):
                 pass
             self._application.invalidate()
 
-    def _transcript_width(self) -> int:
+    def _message_surface_width(self) -> int:
         columns = self._terminal_columns()
         return max(columns - 4, 1)
 
@@ -8281,7 +8048,6 @@ class ReplScreen(TuiScreen):
             footer_control=self._prompt_footer_main_control,
             search_field=self._search_field,
             palette_field=self._palette_field,
-            transcript_control=self._transcript_control,
             sidebar_control=self._sidebar_control,
             config_panel_control=self._config_panel_control,
             mcp_panel_control=self._mcp_panel_control,
@@ -8291,6 +8057,19 @@ class ReplScreen(TuiScreen):
             teams_panel_control=self._teams_panel_control,
             btw_panel_control=self._btw_panel_control,
         )
+
+    def _ime_cursor_anchor_active(self) -> bool:
+        application = self._application
+        if application is None:
+            return False
+        try:
+            current_control = application.layout.current_control
+        except Exception:
+            return False
+        return current_control in {
+            self._palette_field.control,
+            self._search_field.control,
+        }
 
     def _toggle_sidebar(self) -> None:
         if self._teammate_pills_active():
@@ -8340,13 +8119,7 @@ class ReplScreen(TuiScreen):
         self._sync_composer_cursor_visibility()
 
     def _focus_search(self) -> None:
-        if self._state.screen_mode != "transcript":
-            self._enter_transcript_mode()
-        ReplSurfaceController.focus_search(
-            application=self._application,
-            state=self._state,
-            search_field=self._search_field,
-        )
+        self._focus_composer()
 
     def _close_search(self, *, clear_query: bool) -> None:
         ReplSurfaceController.close_search(
@@ -8355,9 +8128,7 @@ class ReplScreen(TuiScreen):
             search_field=self._search_field,
             composer=self._composer,
             clear_query=clear_query,
-            return_mode=self._state.screen_mode,
-            transcript_window=self._transcript_window,
-            restore_previous=self._state.screen_mode == "transcript" and clear_query,
+            restore_previous=False,
         )
 
     def _focus_palette(self) -> None:
@@ -8476,38 +8247,6 @@ class ReplScreen(TuiScreen):
             focus_label="btw_panel",
         )
 
-    def _focus_transcript(self) -> None:
-        ReplSurfaceController.focus_transcript(
-            application=self._application,
-            state=self._state,
-            transcript_window=self._transcript_window,
-        )
-
-    def _enter_transcript_mode(self) -> None:
-        self._close_prompt_local_panels()
-        self._state.screen_mode = "transcript"
-        self._state.show_transcript_intro = False
-        self._state.footer_selection = "none"
-        self._state.message_actions_block_index = None
-        self._state.message_actions_expanded = False
-        self._state.composer.suggestions = []
-        self._state.composer.selected_suggestion_index = 0
-        if self._composer.buffer.complete_state is not None:
-            self._composer.buffer.cancel_completion()
-        self._focus_transcript()
-
-    def _exit_transcript_mode(self) -> None:
-        self._state.screen_mode = "prompt"
-        self._state.show_transcript_intro = True
-        self._state.message_actions_block_index = None
-        self._state.message_actions_expanded = False
-        self._state.search.open = False
-        self._state.search.query = ""
-        self._state.search.match_count = 0
-        self._state.search.current_index = 0
-        self._search_field.buffer.set_document(Document(""), bypass_readonly=True)
-        self._focus_composer()
-
     def _focus_sidebar(self) -> None:
         snapshot = self._state.sidebar.task_snapshot
         if (
@@ -8527,182 +8266,11 @@ class ReplScreen(TuiScreen):
         )
         self._sync_composer_cursor_visibility()
 
-    def _message_actions_active(self) -> bool:
-        index = self._state.message_actions_block_index
-        return index is not None and 0 <= index < len(self._state.transcript_blocks)
-
-    def _message_actions_navigable_indexes(self) -> list[int]:
-        return [
-            index
-            for index, block in enumerate(self._state.transcript_blocks)
-            if is_message_actions_navigable_block(block)
-        ]
-
-    def _message_actions_user_indexes(self) -> list[int]:
-        return [
-            index
-            for index, block in enumerate(self._state.transcript_blocks)
-            if is_message_actions_user_block(block)
-        ]
-
-    def _message_actions_current_block(self) -> TranscriptBlock | None:
-        index = self._state.message_actions_block_index
-        if index is None or index < 0 or index >= len(self._state.transcript_blocks):
-            return None
-        return self._state.transcript_blocks[index]
-
-    def _enter_message_actions(self) -> bool:
-        if self._state.search.open or self._state.overlay.visible:
-            return False
-        if self._state.screen_mode != "prompt":
-            return False
-        indexes = self._message_actions_navigable_indexes()
-        if not indexes:
-            return False
-        user_indexes = self._message_actions_user_indexes()
-        self._state.message_actions_block_index = (
-            user_indexes[-1] if user_indexes else indexes[-1]
-        )
-        self._state.message_actions_expanded = False
-        self._focus_transcript()
-        self._scroll_message_actions_into_view()
-        return True
-
-    def _clear_message_actions(self, *, collapse_first: bool = False) -> bool:
-        if collapse_first and self._state.message_actions_expanded:
-            self._state.message_actions_expanded = False
-            return True
-        if self._state.message_actions_block_index is None:
-            return False
-        self._state.message_actions_block_index = None
-        self._state.message_actions_expanded = False
-        if self._state.screen_mode == "prompt":
-            self._focus_composer()
-        return True
-
-    def _move_message_actions(self, step: int) -> bool:
-        indexes = self._message_actions_navigable_indexes()
-        if not indexes:
-            return False
-        current = self._state.message_actions_block_index
-        if current not in indexes:
-            self._state.message_actions_block_index = indexes[-1]
-            self._state.message_actions_expanded = False
-            self._scroll_message_actions_into_view()
-            return True
-        position = indexes.index(current)
-        next_position = max(0, min(position + step, len(indexes) - 1))
-        if step > 0 and next_position == position and position == len(indexes) - 1:
-            self._follow_transcript_tail()
-            self._clear_message_actions()
-            return True
-        if next_position == position:
-            return False
-        self._state.message_actions_block_index = indexes[next_position]
-        self._state.message_actions_expanded = False
-        self._scroll_message_actions_into_view()
-        return True
-
-    def _move_message_actions_edge(self, *, to_top: bool) -> bool:
-        indexes = self._message_actions_navigable_indexes()
-        if not indexes:
-            return False
-        target = indexes[0] if to_top else indexes[-1]
-        if self._state.message_actions_block_index == target:
-            return False
-        self._state.message_actions_block_index = target
-        self._state.message_actions_expanded = False
-        self._scroll_message_actions_into_view()
-        return True
-
-    def _move_message_actions_user(self, step: int) -> bool:
-        indexes = self._message_actions_user_indexes()
-        if not indexes:
-            return False
-        current = self._state.message_actions_block_index
-        if current not in indexes:
-            self._state.message_actions_block_index = indexes[-1 if step < 0 else 0]
-            self._state.message_actions_expanded = False
-            self._scroll_message_actions_into_view()
-            return True
-        position = indexes.index(current)
-        next_position = max(0, min(position + step, len(indexes) - 1))
-        if next_position == position:
-            return False
-        self._state.message_actions_block_index = indexes[next_position]
-        self._state.message_actions_expanded = False
-        self._scroll_message_actions_into_view()
-        return True
-
-    def _toggle_message_actions_expanded(self) -> bool:
-        block = self._message_actions_current_block()
-        if block is None or block.action_kind != "collapsed_tool" or not block.expanded_lines:
-            return False
-        self._state.message_actions_expanded = not self._state.message_actions_expanded
-        self._scroll_message_actions_into_view()
-        return True
-
-    def _copy_message_actions_text(self) -> bool:
-        block = self._message_actions_current_block()
-        if block is None or self._application is None:
-            return False
-        text = copy_text_for_block(block)
-        if not text:
-            return False
-        self._application.clipboard.set_data(ClipboardData(text))
-        self._set_footer_message("Copied", transient=True)
-        self._clear_message_actions()
-        return True
-
-    def _copy_message_actions_primary(self) -> bool:
-        block = self._message_actions_current_block()
-        if block is None or self._application is None:
-            return False
-        text = copy_primary_text_for_block(block)
-        if not text:
-            return False
-        self._application.clipboard.set_data(ClipboardData(text))
-        self._set_footer_message("Copied", transient=True)
-        self._clear_message_actions()
-        return True
-
-    def _activate_message_actions_enter(self) -> bool:
-        if self._toggle_message_actions_expanded():
-            return True
-        return self._edit_message_actions_block()
-
-    def _edit_message_actions_block(self) -> bool:
-        block = self._message_actions_current_block()
-        if block is None or not can_edit_message_actions_block(block):
-            return False
-        self._clear_message_actions()
-        self._composer.buffer.set_document(
-            Document(text=block.prompt_preview.strip(), cursor_position=len(block.prompt_preview.strip())),
-            bypass_readonly=True,
-        )
-        self._refresh_inline_footer_hint()
-        self._sync_composer_suggestions()
-        return True
-
-    def _scroll_message_actions_into_view(self) -> None:
-        index = self._state.message_actions_block_index
-        if index is None:
-            return
-        target_line = TranscriptChromeFormatter.scroll_target_for_block_index(
-            self._state.transcript_blocks,
-            index,
-        )
-        self._transcript_window.vertical_scroll = max(target_line, 0)
-
     def _collapsed_task_pill_available(self) -> bool:
         return (
-            self._state.screen_mode == "prompt"
-            and (self._state.task_count > 0 or self._teammate_pills_active())
+            (self._state.task_count > 0 or self._teammate_pills_active())
             and not self._state.sidebar.visible
         )
-
-    def _teams_footer_available(self) -> bool:
-        return False
 
     def _teammate_pills_active(self) -> bool:
         return FooterPillsFormatter._teammate_pills_active(self._state)
@@ -8868,7 +8436,7 @@ class ReplScreen(TuiScreen):
                 return False
             if entry.session_id == current_session_id:
                 return self._clear_inline_viewer()
-            return self._view_transcript_session_inline(entry.session_id)
+            return self._view_session_inline(entry.session_id)
         self._open_tasks_panel()
         return self._tasks_panel_open
 
@@ -9049,7 +8617,7 @@ class ReplScreen(TuiScreen):
             self._state.footer_selection,
             self._state.footer_teammate_index,
             self._state.sidebar.viewer_active,
-            self._state.sidebar.viewed_transcript_session_id,
+            self._state.sidebar.viewed_session_id,
         )
 
     def _prompt_footer_row_left_cache_key(self, row_index: int) -> tuple[Any, ...]:
@@ -9119,7 +8687,7 @@ class ReplScreen(TuiScreen):
             sidebar.selected_index,
             sidebar.viewed_index,
             sidebar.viewer_active,
-            sidebar.viewed_transcript_session_id,
+            sidebar.viewed_session_id,
             self._state.focus_label == "sidebar",
             self._state.focus_label == "tasks_panel",
             self._sidebar_empty_hint_text(),
@@ -9171,6 +8739,13 @@ class ReplScreen(TuiScreen):
         self._set_footer_message("Prompt restored", transient=True)
         return True
 
+    async def _toggle_thinking_mode(self) -> None:
+        enabled = not get_thinking_stream_enabled()
+        set_thinking_stream_enabled(enabled, persist=True)
+        self._state.thinking_enabled = enabled
+        self._set_footer_message(f"think {'on' if enabled else 'off'}", transient=True)
+        self._invalidate()
+
     def _restore_stashed_prompt_after_submit(self) -> bool:
         stashed_text = self._state.composer.stashed_text
         if not stashed_text:
@@ -9211,69 +8786,9 @@ class ReplScreen(TuiScreen):
         self._sync_composer_suggestions()
         return True
 
-    async def _edit_composer_in_external_editor(self) -> bool:
-        self._state.composer.external_editor_active = True
-        self._invalidate()
-        try:
-            result = await ExternalEditorController.edit_text(
-                current_text=self._composer.buffer.text,
-                application=self._application,
-            )
-        finally:
-            self._state.composer.external_editor_active = False
-            self._invalidate()
-        if result.error:
-            self._set_footer_message(result.error)
-            self._invalidate()
-            return False
-        if result.content is None:
-            return False
-        before = self._composer.buffer.text
-        if result.content == before:
-            return False
-        self._composer.buffer.save_to_undo_stack()
-        self._composer.buffer.set_document(
-            Document(text=result.content, cursor_position=len(result.content)),
-            bypass_readonly=True,
-        )
-        self._refresh_inline_footer_hint()
-        self._sync_composer_suggestions()
-        self._set_footer_message("Edited in external editor", transient=True)
-        self._invalidate()
-        return True
 
-    async def _open_transcript_in_external_editor(self) -> bool:
-        text = render_transcript_body(self._state).strip()
-        if not text:
-            return False
-        result = await ExternalEditorController.edit_text(
-            current_text=text,
-            application=self._application,
-        )
-        if result.error:
-            self._set_footer_message(result.error)
-            self._invalidate()
-            return False
-        self._set_footer_message("Opened transcript in external editor", transient=True)
-        self._invalidate()
-        return True
-
-    async def _dump_transcript_to_scrollback(self) -> bool:
-        text = render_transcript_body(self._state).strip()
-        if not text:
-            return False
-
-        def _write_transcript() -> None:
-            sys.stdout.write(text + "\n")
-            sys.stdout.flush()
-
-        await run_in_terminal(_write_transcript, render_cli_done=True, in_executor=False)
-        self._set_footer_message("Dumped transcript to scrollback", transient=True)
-        self._invalidate()
-        return True
-
-    def _scroll_transcript_lines(self, lines: int) -> bool:
-        return self._scroll_window_lines(self._transcript_window, lines, track_anchor=True)
+    def _scroll_message_surface_lines(self, lines: int) -> bool:
+        return self._scroll_window_lines(self._message_surface_window, lines, track_anchor=True)
 
     def _scroll_sidebar_lines(self, lines: int) -> bool:
         if self._move_sidebar_selection(lines):
@@ -9281,25 +8796,25 @@ class ReplScreen(TuiScreen):
         window = self._tasks_panel_window if self._tasks_panel_open else self._sidebar_window
         return self._scroll_window_lines(window, lines, track_anchor=False)
 
-    def _scroll_transcript_page(self, direction: int) -> bool:
-        return self._scroll_window_page(self._transcript_window, direction, track_anchor=True)
+    def _scroll_message_surface_page(self, direction: int) -> bool:
+        return self._scroll_window_page(self._message_surface_window, direction, track_anchor=True)
 
     def _scroll_sidebar_page(self, direction: int) -> bool:
         window = self._tasks_panel_window if self._tasks_panel_open else self._sidebar_window
         return self._scroll_window_page(window, direction, track_anchor=False)
 
-    def _scroll_transcript_half_page(self, direction: int) -> bool:
-        return self._scroll_window_half_page(self._transcript_window, direction, track_anchor=True)
+    def _scroll_message_surface_half_page(self, direction: int) -> bool:
+        return self._scroll_window_half_page(self._message_surface_window, direction, track_anchor=True)
 
     def _scroll_sidebar_half_page(self, direction: int) -> bool:
         window = self._tasks_panel_window if self._tasks_panel_open else self._sidebar_window
         return self._scroll_window_half_page(window, direction, track_anchor=False)
 
-    def _scroll_transcript_to_top(self) -> bool:
-        return self._scroll_window_to_top(self._transcript_window, track_anchor=True)
+    def _scroll_message_surface_to_top(self) -> bool:
+        return self._scroll_window_to_top(self._message_surface_window, track_anchor=True)
 
-    def _scroll_transcript_to_bottom(self) -> bool:
-        return self._scroll_window_to_bottom(self._transcript_window, track_anchor=True)
+    def _scroll_message_surface_to_bottom(self) -> bool:
+        return self._scroll_window_to_bottom(self._message_surface_window, track_anchor=True)
 
     def _scroll_sidebar_to_top(self) -> bool:
         if self._state.sidebar.task_snapshot is not None:
@@ -9315,14 +8830,14 @@ class ReplScreen(TuiScreen):
         window = self._tasks_panel_window if self._tasks_panel_open else self._sidebar_window
         return self._scroll_window_to_bottom(window, track_anchor=False)
 
-    def _transcript_scroll_suffix(self) -> str:
-        scroll_info = self._sync_transcript_scroll_state()
+    def _message_surface_scroll_suffix(self) -> str:
+        scroll_info = self._sync_message_surface_scroll_state()
         if scroll_info is None:
             return ""
         return f"  lines {scroll_info.start_line}-{scroll_info.end_line}/{scroll_info.total_lines}"
 
-    def _transcript_scroll_info(self) -> _ScrollInfo | None:
-        return self._window_scroll_info(self._transcript_window)
+    def _message_surface_scroll_info(self) -> _ScrollInfo | None:
+        return self._window_scroll_info(self._message_surface_window)
 
     def _sidebar_scroll_info(self) -> _ScrollInfo | None:
         return self._window_scroll_info(self._sidebar_window)
@@ -9356,7 +8871,7 @@ class ReplScreen(TuiScreen):
                 snapshot,
                 self._state.sidebar.viewed_index,
             )
-        viewed_session_id = self._state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = self._state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             for item in snapshot.items:
                 if item.session_id.strip() == viewed_session_id:
@@ -9388,7 +8903,7 @@ class ReplScreen(TuiScreen):
         return item
 
     def _apply_viewed_teammate_mode_display(self, snapshot: BackendSnapshot) -> None:
-        viewed_session_id = self._state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = self._state.sidebar.viewed_session_id.strip()
         if not self._state.sidebar.viewer_active or not viewed_session_id:
             return
         override = self._viewed_teammate_mode_overrides.get(viewed_session_id, "").strip()
@@ -9455,16 +8970,10 @@ class ReplScreen(TuiScreen):
         self._state.sidebar.viewed_index = 0
         self._state.sidebar.viewer_active = False
         self._viewed_teammate_mode_overrides.clear()
-        self._state.sidebar.viewed_transcript_session_id = ""
+        self._state.sidebar.viewed_session_id = ""
         await self._refresh_state()
         self._focus_composer()
         return True
-
-    async def _switch_to_viewed_teammate_session(self) -> bool:
-        item = self._current_viewed_teammate_sidebar_item()
-        if item is None:
-            return False
-        return await self._switch_to_session(item.session_id.strip())
 
     async def _switch_to_selected_teammate_session(self) -> bool:
         item = self._current_selected_teammate_sidebar_item()
@@ -9485,8 +8994,6 @@ class ReplScreen(TuiScreen):
         return lead_session_id
 
     def _teammate_escape_return_available(self) -> bool:
-        if self._state.screen_mode != "prompt":
-            return False
         if self._state.busy:
             return False
         if self._composer.buffer.text.strip():
@@ -9501,7 +9008,7 @@ class ReplScreen(TuiScreen):
             return False
         return await self._switch_to_session(target_session_id)
 
-    def _view_transcript_session_inline(self, session_id: str) -> bool:
+    def _view_session_inline(self, session_id: str) -> bool:
         target_session_id = (session_id or "").strip()
         if not target_session_id:
             return False
@@ -9517,7 +9024,7 @@ class ReplScreen(TuiScreen):
                 self._state.sidebar.viewed_index = index
                 break
         self._state.sidebar.viewer_active = True
-        self._state.sidebar.viewed_transcript_session_id = target_session_id
+        self._state.sidebar.viewed_session_id = target_session_id
         self._state.sidebar.selected_index = -1
         self._sync_sidebar_footer_selection()
         self._focus_composer()
@@ -9525,7 +9032,7 @@ class ReplScreen(TuiScreen):
         return True
 
     def _clear_inline_viewer(self) -> bool:
-        if not self._state.sidebar.viewer_active and not self._state.sidebar.viewed_transcript_session_id.strip():
+        if not self._state.sidebar.viewer_active and not self._state.sidebar.viewed_session_id.strip():
             return False
         if self._state.sidebar.visible and self._state.sidebar.task_snapshot is not None:
             self._state.sidebar.selected_index = TaskSidebarFormatter.clamp_viewed_index(
@@ -9535,7 +9042,7 @@ class ReplScreen(TuiScreen):
             )
         self._state.sidebar.viewer_active = False
         self._viewed_teammate_mode_overrides.clear()
-        self._state.sidebar.viewed_transcript_session_id = ""
+        self._state.sidebar.viewed_session_id = ""
         self._sync_sidebar_footer_selection()
         if not self._state.sidebar.visible:
             self._focus_composer()
@@ -9553,7 +9060,7 @@ class ReplScreen(TuiScreen):
                 else:
                     self._clear_inline_viewer()
                 return
-            self._view_transcript_session_inline(item.session_id)
+            self._view_session_inline(item.session_id)
             return
         if action.kind == "mode":
             await self._cycle_teams_panel_mode()
@@ -9769,7 +9276,7 @@ class ReplScreen(TuiScreen):
             self._state.sidebar.selected_index = -1
             self._state.sidebar.viewed_index = 0
             self._state.sidebar.viewer_active = False
-            self._state.sidebar.viewed_transcript_session_id = ""
+            self._state.sidebar.viewed_session_id = ""
             if self._state.task_count <= 0:
                 self._state.footer_selection = "none"
             return
@@ -9795,10 +9302,10 @@ class ReplScreen(TuiScreen):
             )
         if self._sidebar_selection_count() <= 0:
             self._state.sidebar.viewer_active = False
-            self._state.sidebar.viewed_transcript_session_id = ""
+            self._state.sidebar.viewed_session_id = ""
         elif self._state.sidebar.viewer_active and self._current_viewed_sidebar_item() is None:
             self._state.sidebar.viewer_active = False
-            self._state.sidebar.viewed_transcript_session_id = ""
+            self._state.sidebar.viewed_session_id = ""
         if not self._state.sidebar.visible:
             return
         self._sync_sidebar_footer_selection()
@@ -9920,7 +9427,7 @@ class ReplScreen(TuiScreen):
                 limit=self._state.sidebar.item_limit,
             )
         )
-        self._state.sidebar.viewed_transcript_session_id = (
+        self._state.sidebar.viewed_session_id = (
             viewed_item.session_id.strip() if viewed_item is not None else ""
         )
         self._state.sidebar.selected_index = -1
@@ -9943,7 +9450,7 @@ class ReplScreen(TuiScreen):
                     limit=self._state.sidebar.item_limit,
                 )
             self._state.sidebar.viewer_active = False
-            self._state.sidebar.viewed_transcript_session_id = ""
+            self._state.sidebar.viewed_session_id = ""
             self._sync_sidebar_footer_selection()
             return True
         self._sync_sidebar_footer_selection()
@@ -9985,34 +9492,34 @@ class ReplScreen(TuiScreen):
             at_bottom=top >= max_scroll,
         )
 
-    def _sync_transcript_scroll_state(self) -> _ScrollInfo | None:
-        scroll_info = self._transcript_scroll_info()
+    def _sync_message_surface_scroll_state(self) -> _ScrollInfo | None:
+        scroll_info = self._message_surface_scroll_info()
         if scroll_info is None:
             return None
         if scroll_info.at_bottom:
-            self._state.transcript_scroll_anchor_total_lines = None
-            self._state.transcript_new_line_count = 0
-            self._state.transcript_unseen_block_index = None
-            self._state.transcript_unseen_anchor_message_id = ""
-            self._state.transcript_unseen_message_count = 0
-            self._state.transcript_sticky_prompt_mode = "default"
+            self._state.message_surface_scroll_anchor_total_lines = None
+            self._state.message_surface_new_line_count = 0
+            self._state.message_surface_unseen_block_index = None
+            self._state.message_surface_unseen_anchor_message_id = ""
+            self._state.message_surface_unseen_message_count = 0
+            self._state.message_surface_sticky_prompt_mode = "default"
             return scroll_info
-        anchor = self._state.transcript_scroll_anchor_total_lines
+        anchor = self._state.message_surface_scroll_anchor_total_lines
         if anchor is None or scroll_info.total_lines < anchor:
-            self._state.transcript_scroll_anchor_total_lines = scroll_info.total_lines
-            self._state.transcript_new_line_count = 0
+            self._state.message_surface_scroll_anchor_total_lines = scroll_info.total_lines
+            self._state.message_surface_new_line_count = 0
             if (
-                self._state.transcript_sticky_prompt_mode == "clicked"
+                self._state.message_surface_sticky_prompt_mode == "clicked"
                 and not self._sticky_prompt_target_visible(scroll_info)
             ):
-                self._state.transcript_sticky_prompt_mode = "default"
+                self._state.message_surface_sticky_prompt_mode = "default"
             return scroll_info
-        self._state.transcript_new_line_count = max(scroll_info.total_lines - anchor, 0)
+        self._state.message_surface_new_line_count = max(scroll_info.total_lines - anchor, 0)
         if (
-            self._state.transcript_sticky_prompt_mode == "clicked"
+            self._state.message_surface_sticky_prompt_mode == "clicked"
             and not self._sticky_prompt_target_visible(scroll_info)
         ):
-            self._state.transcript_sticky_prompt_mode = "default"
+            self._state.message_surface_sticky_prompt_mode = "default"
         return scroll_info
 
     def _scroll_window_lines(self, window: Window, lines: int, *, track_anchor: bool) -> bool:
@@ -10024,8 +9531,8 @@ class ReplScreen(TuiScreen):
         changed = next_scroll != window.vertical_scroll
         window.vertical_scroll = next_scroll
         if changed and track_anchor:
-            self._transcript_follow_tail = next_scroll >= max_scroll
-            self._sync_transcript_scroll_state()
+            self._message_surface_follow_tail = next_scroll >= max_scroll
+            self._sync_message_surface_scroll_state()
         if changed:
             self._mark_scroll_redraw_suppressed()
             self._invalidate_fast()
@@ -10045,8 +9552,8 @@ class ReplScreen(TuiScreen):
         changed = window.vertical_scroll != 0
         window.vertical_scroll = 0
         if changed and track_anchor:
-            self._transcript_follow_tail = False
-            self._sync_transcript_scroll_state()
+            self._message_surface_follow_tail = False
+            self._sync_message_surface_scroll_state()
         if changed:
             self._mark_scroll_redraw_suppressed()
             self._invalidate_fast()
@@ -10060,25 +9567,25 @@ class ReplScreen(TuiScreen):
         changed = window.vertical_scroll != max_scroll
         window.vertical_scroll = max_scroll
         if changed and track_anchor:
-            self._transcript_follow_tail = True
-            self._sync_transcript_scroll_state()
+            self._message_surface_follow_tail = True
+            self._sync_message_surface_scroll_state()
         if changed:
             self._mark_scroll_redraw_suppressed()
             self._invalidate_fast()
         return changed
 
-    def _follow_transcript_tail(self) -> None:
-        self._transcript_window.vertical_scroll = 10**9
-        self._transcript_follow_tail = True
+    def _follow_message_surface_tail(self) -> None:
+        self._message_surface_window.vertical_scroll = 10 ** 9
+        self._message_surface_follow_tail = True
         self._pending_transcript_scroll_delta = 0
-        self._state.transcript_scroll_anchor_total_lines = None
-        self._state.transcript_new_line_count = 0
-        self._state.transcript_unseen_block_index = None
-        self._state.transcript_unseen_anchor_message_id = ""
-        self._state.transcript_unseen_message_count = 0
-        self._state.transcript_sticky_prompt_mode = "default"
+        self._state.message_surface_scroll_anchor_total_lines = None
+        self._state.message_surface_new_line_count = 0
+        self._state.message_surface_unseen_block_index = None
+        self._state.message_surface_unseen_anchor_message_id = ""
+        self._state.message_surface_unseen_message_count = 0
+        self._state.message_surface_sticky_prompt_mode = "default"
 
-    def _update_transcript_unseen_state(
+    def _update_message_surface_unseen_state(
             self,
             *,
             previous_blocks: list[TranscriptBlock],
@@ -10086,30 +9593,30 @@ class ReplScreen(TuiScreen):
             previous_scroll_info: _ScrollInfo | None,
     ) -> None:
         if previous_scroll_info is None or previous_scroll_info.at_bottom:
-            self._state.transcript_unseen_block_index = None
-            self._state.transcript_unseen_anchor_message_id = ""
-            self._state.transcript_unseen_message_count = 0
+            self._state.message_surface_unseen_block_index = None
+            self._state.message_surface_unseen_anchor_message_id = ""
+            self._state.message_surface_unseen_message_count = 0
             return
-        anchor_index = self._state.transcript_unseen_block_index
+        anchor_index = self._state.message_surface_unseen_block_index
         if anchor_index is None:
             anchor_index = len(previous_blocks)
         anchor_index = min(anchor_index, len(next_blocks))
-        anchor_message_id = self._state.transcript_unseen_anchor_message_id
+        anchor_message_id = self._state.message_surface_unseen_anchor_message_id
         if not anchor_message_id:
             anchor_message_id = self._first_unseen_assistant_message_id(
                 next_blocks,
                 anchor_index=anchor_index,
             )
-        self._state.transcript_unseen_block_index = anchor_index
-        self._state.transcript_unseen_anchor_message_id = anchor_message_id
-        self._state.transcript_unseen_message_count = self._count_unseen_transcript_messages(
+        self._state.message_surface_unseen_block_index = anchor_index
+        self._state.message_surface_unseen_anchor_message_id = anchor_message_id
+        self._state.message_surface_unseen_message_count = self._count_unseen_message_surface_messages(
             next_blocks,
             anchor_message_id=anchor_message_id,
             anchor_index=anchor_index,
         )
 
     @staticmethod
-    def _count_unseen_transcript_messages(
+    def _count_unseen_message_surface_messages(
             blocks: list[TranscriptBlock],
             *,
             anchor_message_id: str,
@@ -10146,18 +9653,18 @@ class ReplScreen(TuiScreen):
         return ""
 
     def _effective_unseen_message_count(self) -> int:
-        if self._state.transcript_unseen_message_count > 0:
-            return self._state.transcript_unseen_message_count
-        if self._has_unseen_transcript_content():
+        if self._state.message_surface_unseen_message_count > 0:
+            return self._state.message_surface_unseen_message_count
+        if self._has_unseen_message_surface_content():
             return 1
         return 0
 
-    def _has_unseen_transcript_content(self) -> bool:
-        anchor_message_id = self._state.transcript_unseen_anchor_message_id.strip()
+    def _has_unseen_message_surface_content(self) -> bool:
+        anchor_message_id = self._state.message_surface_unseen_anchor_message_id.strip()
         if anchor_message_id:
             return any(
                 block.source_message_id == anchor_message_id
-                for block in self._state.transcript_blocks
+                for block in self._state.message_blocks
             )
-        anchor_index = self._state.transcript_unseen_block_index
-        return anchor_index is not None and anchor_index < len(self._state.transcript_blocks)
+        anchor_index = self._state.message_surface_unseen_block_index
+        return anchor_index is not None and anchor_index < len(self._state.message_blocks)

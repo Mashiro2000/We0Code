@@ -94,6 +94,7 @@ async def glob(
 
     if (
             not PermissionPatternResolver.is_project_path(search_path_obj)
+            and not MemoryToolFilter.should_bypass_search_permission(Constants.ToolNames.GLOB)
             and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, search_path_obj)
     ):
         permission_pattern = PermissionPatternResolver.directory_tree(search_path_obj)

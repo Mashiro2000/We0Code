@@ -21,6 +21,7 @@ from we0_agent.tui.prompt_local_panel import (
 )
 from we0_agent.tui.tasks.models import TaskItem
 from we0_agent.tui.tasks.store import TaskStore
+from we0_agent.tui.task_preview_status import TaskPreviewStatusFormatter
 from we0_agent.tui.theme_tokens import resolve_teammate_color, style as themed_style
 
 
@@ -87,6 +88,8 @@ class TeamsPanelTaskLine:
     id: str
     subject: str
     status: str
+    blocked_by: tuple[str, ...] = ()
+    blocks: tuple[str, ...] = ()
 
 
 class TeamsPanel:
@@ -351,10 +354,6 @@ async def _build_team_items(team_name: str) -> list[TeamsPanelItem]:
     }
     items: list[TeamsPanelItem] = []
     agent_manager = get_agent_manager()
-    background_agents = {
-        info.session_id: agent_manager.get(info.session_id)
-        for info in teammate_manager.list_team(team_name)
-    }
     teammate_infos = list(teammate_manager.list_team(team_name))
     for teammate in teammate_infos:
         runtime_member = runtime_members.get(teammate.agent_name)
@@ -490,9 +489,28 @@ def _team_status_markers(item: TeamsPanelItem) -> tuple[str, ...]:
 
 
 def _team_task_fragments(task: TeamsPanelTaskLine) -> list[PromptLocalPanelFragment]:
-    icon = "✔" if task.status == "completed" else "■"
-    style = themed_style("success") if task.status == "completed" else themed_style("text")
-    return [("", "  "), (style, f"{icon} {task.subject}")]
+    presentation = TaskPreviewStatusFormatter.presentation(
+        status=task.status,
+        blocked_by=task.blocked_by,
+    )
+    subject_style = {
+        "completed": themed_style("success"),
+        "running": themed_style("text"),
+        "blocked": themed_style("warning"),
+        "pending": themed_style("text"),
+    }[presentation.variant]
+    detail = TaskPreviewStatusFormatter.detail_text(
+        blocked_by=task.blocked_by,
+        blocks=task.blocks,
+    )
+    detail_style = themed_style("warning") if presentation.variant == "blocked" else themed_style("inactive")
+    fragments: list[PromptLocalPanelFragment] = [
+        ("", "  "),
+        (subject_style, f"{presentation.symbol} {task.subject.strip() or f'Task #{task.id}'}"),
+    ]
+    if detail:
+        fragments.append((detail_style, f" › {detail}"))
+    return fragments
 
 
 def _team_detail_subtitle(item: TeamsPanelItem) -> str:
@@ -634,11 +652,23 @@ def _apply_hidden_override(item: TeamsPanelItem, hidden: bool | None) -> TeamsPa
 
 async def _team_task_lines(team_name: str, agent_name: str) -> tuple[TeamsPanelTaskLine, ...]:
     tasks = await TaskSession.list_all(team_name)
+    unresolved_ids = {
+        task.id
+        for task in tasks
+        if task.status != "completed"
+    }
     filtered = [
         task
         for task in tasks
         if (task.owner or "").strip() in {agent_name, f"{agent_name}@{team_name}"} and task.status != "deleted"
     ]
+    filtered.sort(
+        key=lambda task: TaskPreviewStatusFormatter.sort_key(
+            task_id=task.id,
+            status=task.status,
+            blocked_by=task.blocked_by,
+        )
+    )
     lines: list[TeamsPanelTaskLine] = []
     for task in filtered[:6]:
         lines.append(
@@ -646,6 +676,26 @@ async def _team_task_lines(team_name: str, agent_name: str) -> tuple[TeamsPanelT
                 id=task.id,
                 subject=task.subject,
                 status=task.status,
+                blocked_by=tuple(
+                    sorted(
+                        (
+                            blocker_id
+                            for blocker_id in task.blocked_by
+                            if blocker_id in unresolved_ids
+                        ),
+                        key=TaskPreviewStatusFormatter.task_id_key,
+                    )
+                ),
+                blocks=tuple(
+                    sorted(
+                        (
+                            blocked_id
+                            for blocked_id in task.blocks
+                            if blocked_id in unresolved_ids
+                        ),
+                        key=TaskPreviewStatusFormatter.task_id_key,
+                    )
+                ),
             )
         )
     return tuple(lines)

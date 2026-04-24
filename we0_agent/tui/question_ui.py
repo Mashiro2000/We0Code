@@ -346,11 +346,9 @@ class SelectionUI(ABC):
                         self._page += 1
                 return True
             if key == KeyEvent.ESCAPE:
-                self._done = True
-                asyncio.ensure_future(self._do_cancel())
-                return False
-            if key == KeyEvent.TAB:
                 self.end_focused_type_text_edit()
+                return True
+            if key == KeyEvent.TAB:
                 return True
             return True
 

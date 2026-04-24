@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.utils import get_cwidth
-from rich.segment import Segment
 from rich.style import Style as RichStyle
 
 from we0_agent.common.domain.entities.question import QuestionAskedPayload
@@ -532,12 +531,12 @@ class PromptQuestionPanel:
         if not isinstance(option, TextOption) or not option.preview:
             return []
         lines: list[list[_Fragment]] = [[(themed_style("subtle"), "Preview:")]]
-        markdown_lines = _MarkdownPromptFormatter.render_lines(
+        preview_lines = _MarkdownPromptFormatter.render_lines(
             option.preview,
             width=max(width - 2, 16),
             fallback_style=themed_style("inactive"),
         )
-        for line in markdown_lines:
+        for line in preview_lines:
             lines.append([(themed_style("inactive"), "  "), *line])
         return lines
 

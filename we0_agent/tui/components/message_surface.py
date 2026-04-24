@@ -13,8 +13,14 @@ from prompt_toolkit.utils import get_cwidth
 
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.components.sidebar import TaskSidebarFormatter
-from we0_agent.tui.components.transcript_lines import TranscriptBlockBuilder
-from we0_agent.tui.models import ReplViewState, TranscriptBlock, TranscriptChunk, TranscriptLine
+from we0_agent.tui.components.message_surface_lines import TranscriptBlockBuilder
+from we0_agent.tui.models import (
+    ReplViewState,
+    SessionTaskPreviewItem,
+    TranscriptBlock,
+    TranscriptChunk,
+    TranscriptLine,
+)
 from we0_agent.tui.activity_status import format_activity_duration
 from we0_agent.tui.layout import DEFAULT_LOGO_LINES
 from we0_agent.tui.spinner_verbs import spinner_verb_for_started_at
@@ -54,12 +60,12 @@ def _trim_common_logo_indent(lines: tuple[str, ...]) -> tuple[str, ...]:
     )
 
 
-def render_transcript_body(state: ReplViewState) -> str:
-    body, _cursor = render_transcript_with_cursor(state)
+def render_message_surface_body(state: ReplViewState) -> str:
+    body, _cursor = render_message_surface_with_cursor(state)
     return body
 
 
-def displayed_transcript_blocks(
+def displayed_message_blocks(
         state: ReplViewState,
         *,
         include_intro: bool = True,
@@ -72,45 +78,23 @@ def displayed_transcript_blocks(
     )
 
 
-def render_transcript_search_text(state: ReplViewState) -> str:
+def render_message_surface_search_text(state: ReplViewState) -> str:
     return _flatten_blocks_text(
-        _filter_reasoning_blocks_for_screen(
-            _blocks_with_pending_echo(state, include_intro=False, include_viewer=False),
-            screen_mode=state.screen_mode,
-        ),
-        screen_mode=state.screen_mode,
-        expanded_index=(
-            state.message_actions_block_index
-            if state.message_actions_expanded
-            else None
-        ),
+        _blocks_with_pending_echo(state, include_intro=False, include_viewer=False),
     )
 
 
-def render_transcript_formatted_text(state: ReplViewState) -> FormattedText:
-    blocks = _filter_reasoning_blocks_for_screen(
-        _blocks_with_pending_echo(state),
-        screen_mode=state.screen_mode,
-    )
+def render_message_surface_formatted_text(state: ReplViewState) -> FormattedText:
+    blocks = _blocks_with_pending_echo(state)
     if not blocks:
         fragments: list[tuple[str, str]] = []
-        for index, line in enumerate(_empty_transcript_lines(state)):
+        for index, line in enumerate(_empty_message_surface_lines(state)):
             if index > 0:
                 fragments.append(("", "\n"))
             fragments.extend(_line_to_fragments(line))
         return FormattedText(fragments)
 
-    fragments = _flatten_blocks(
-        blocks,
-        screen_mode=state.screen_mode,
-        selected_index=state.message_actions_block_index,
-        expanded_index=(
-            state.message_actions_block_index
-            if state.message_actions_expanded
-            else None
-        ),
-        show_display_meta=state.screen_mode == "transcript",
-    )
+    fragments = _flatten_blocks(blocks, show_display_meta=False)
     return FormattedText(
         _highlight_search_fragments(
             fragments,
@@ -131,53 +115,71 @@ def render_prompt_logo_formatted_text(state: ReplViewState) -> FormattedText:
     return FormattedText(fragments)
 
 
-def render_transcript_with_cursor(state: ReplViewState) -> tuple[str, int]:
-    blocks = _filter_reasoning_blocks_for_screen(
-        _blocks_with_pending_echo(state),
-        screen_mode=state.screen_mode,
-    )
-    body = _flatten_blocks_text(
-        blocks,
-        screen_mode=state.screen_mode,
-        expanded_index=(
-            state.message_actions_block_index
-            if state.message_actions_expanded
-            else None
-        ),
-    )
+def render_message_surface_with_cursor(state: ReplViewState) -> tuple[str, int]:
+    blocks = _blocks_with_pending_echo(state)
+    body = _flatten_blocks_text(blocks)
     if body:
         return _highlight_search_match(
             body,
             query=state.search.query,
             current_index=state.search.current_index,
         )
-    return ("\n".join(line.plain_text for line in _empty_transcript_lines(state)), 0)
+    return ("\n".join(line.plain_text for line in _empty_message_surface_lines(state)), 0)
 
 
 class BusyTranscriptFormatter:
     _FALLBACK_MESSAGE = "Responding…"
-    _GENERIC_ACTIVITY_LABELS = frozenset({"busy", "idle", "default", "processing", "responding"})
+    _SUPPRESSED_TASK_MESSAGE_RE = re.compile(
+        r"^(?:run|running|ran)\s+\d+\s+bash\s+commands?$",
+        flags=re.IGNORECASE,
+    )
 
     @staticmethod
     def _message(state: ReplViewState) -> str:
         current_task = BusyTranscriptFormatter._current_session_task(state)
         if current_task is not None:
-            task_message = current_task.active_form or current_task.subject
+            task_message = BusyTranscriptFormatter.task_message(current_task)
             if task_message.strip():
                 return BusyTranscriptFormatter._ensure_ellipsis(task_message)
-        label = (state.status_label or "").strip()
-        if label and label.lower() not in BusyTranscriptFormatter._GENERIC_ACTIVITY_LABELS:
-            return BusyTranscriptFormatter._ensure_ellipsis(BusyTranscriptFormatter._humanize(label))
         return BusyTranscriptFormatter._ensure_ellipsis(
             spinner_verb_for_started_at(state.busy_started_at)
         )
 
     @staticmethod
-    def _current_session_task(state: ReplViewState):
+    def _current_session_task(state: ReplViewState) -> SessionTaskPreviewItem | None:
         for item in state.session_tasks:
-            if item.status == "in_progress":
+            if item.status != "in_progress":
+                continue
+            if BusyTranscriptFormatter.task_message(item):
                 return item
         return None
+
+    @staticmethod
+    def task_message(task: SessionTaskPreviewItem) -> str:
+        active_form = BusyTranscriptFormatter._task_text(task.active_form)
+        if active_form:
+            return active_form
+        return BusyTranscriptFormatter.task_subject(task)
+
+    @staticmethod
+    def task_subject(task: SessionTaskPreviewItem) -> str:
+        return BusyTranscriptFormatter._task_text(task.subject)
+
+    @staticmethod
+    def _task_text(text: str) -> str:
+        normalized = BusyTranscriptFormatter._normalize(text)
+        if not normalized:
+            return ""
+        if BusyTranscriptFormatter.is_suppressed_task_message_text(normalized):
+            return ""
+        return normalized
+
+    @staticmethod
+    def is_suppressed_task_message_text(text: str) -> bool:
+        normalized = BusyTranscriptFormatter._normalize(text)
+        if not normalized:
+            return False
+        return BusyTranscriptFormatter._SUPPRESSED_TASK_MESSAGE_RE.fullmatch(normalized) is not None
 
     @staticmethod
     def _detail(state: ReplViewState, *, message: str) -> str:
@@ -199,11 +201,6 @@ class BusyTranscriptFormatter:
     def _normalize(text: str) -> str:
         return " ".join(text.split()).strip()
 
-    @staticmethod
-    def _humanize(label: str) -> str:
-        return label.replace("_", " ").replace("-", " ").strip().title()
-
-
 class BusySpinnerAnimationFormatter:
     _GLIMMER_PADDING = 10
     _GLIMMER_WINDOW_RADIUS = 1
@@ -215,6 +212,7 @@ class BusySpinnerAnimationFormatter:
             *,
             base_style: str = "class:transcript.spinner.text",
             shimmer_style: str = "class:transcript.spinner.text.shimmer",
+            started_at: float | None = None,
             now: float | None = None,
     ) -> list[tuple[str, str]]:
         normalized = BusyTranscriptFormatter._normalize(message)
@@ -227,7 +225,13 @@ class BusySpinnerAnimationFormatter:
 
         current = time.monotonic() if now is None else now
         cycle_length = message_width + (BusySpinnerAnimationFormatter._GLIMMER_PADDING * 2)
-        cycle_position = int(current / BusySpinnerAnimationFormatter._RESPONDING_GLYPH_STEP_SECONDS)
+        if started_at is None:
+            animation_elapsed = current
+        else:
+            animation_elapsed = max(current - started_at, 0.0)
+        cycle_position = int(
+            animation_elapsed / BusySpinnerAnimationFormatter._RESPONDING_GLYPH_STEP_SECONDS
+        )
         glimmer_index = (
             cycle_position % cycle_length
         ) - BusySpinnerAnimationFormatter._GLIMMER_PADDING
@@ -361,14 +365,14 @@ def _blocks_with_pending_echo(
         include_intro: bool = True,
         include_viewer: bool = True,
 ) -> list[TranscriptBlock]:
-    blocks = list(state.transcript_blocks)
+    blocks = list(state.message_blocks)
     if not blocks and state.transcript.strip():
         blocks.append(_fallback_raw_block(state.transcript))
     viewer_block = _viewer_header_block(state) if include_viewer else None
     if (
         viewer_block is not None
         and _viewer_header_moves_to_logo(state)
-        and state.show_transcript_intro
+        and state.show_message_surface_intro
     ):
         viewer_block = None
     if viewer_block is not None:
@@ -377,39 +381,10 @@ def _blocks_with_pending_echo(
     if viewer_intro_block is not None:
         insert_at = 1 if viewer_block is not None else 0
         blocks = [*blocks[:insert_at], viewer_intro_block, *blocks[insert_at:]]
-    if (
-        include_intro
-        and _show_prompt_logo_header(state, viewer_block=viewer_block)
-        and state.screen_mode == "prompt"
-    ):
+    if include_intro and _show_prompt_logo_header(state, viewer_block=viewer_block):
         intro_block = TranscriptBlock(kind="intro", lines=tuple(EmptyTranscriptFormatter.render_lines(state)))
         blocks = [intro_block, *blocks]
     return blocks
-
-
-def _filter_reasoning_blocks_for_screen(
-        blocks: list[TranscriptBlock],
-        *,
-        screen_mode: str,
-) -> list[TranscriptBlock]:
-    if screen_mode != "transcript":
-        return blocks
-    latest_reasoning_index = _latest_reasoning_block_index(blocks)
-    return [
-        block
-        for index, block in enumerate(blocks)
-        if block.kind != "reasoning" or latest_reasoning_index == index
-    ]
-
-
-def _latest_reasoning_block_index(blocks: list[TranscriptBlock]) -> int | None:
-    for index in range(len(blocks) - 1, -1, -1):
-        block = blocks[index]
-        if block.kind == "reasoning":
-            return index
-        if block.source_role == "user" and block.kind == "content":
-            return None
-    return None
 
 
 def _show_prompt_logo_header(
@@ -418,7 +393,7 @@ def _show_prompt_logo_header(
         viewer_block: TranscriptBlock | None,
 ) -> bool:
     del viewer_block
-    if not state.show_transcript_intro or state.screen_mode != "prompt":
+    if not state.show_message_surface_intro:
         return False
     if state.sidebar.viewer_active:
         return _viewer_header_moves_to_logo(state)
@@ -469,7 +444,7 @@ def _viewed_task_item(state: ReplViewState):
     snapshot = state.sidebar.task_snapshot
     if snapshot is None or not state.sidebar.viewer_active:
         return None
-    viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+    viewed_session_id = state.sidebar.viewed_session_id.strip()
     if viewed_session_id:
         for item in snapshot.items:
             if item.session_id.strip() == viewed_session_id:
@@ -565,7 +540,7 @@ def _viewer_item_is_teammate(item: TaskItem) -> bool:
     return teammate_manager.get_by_name(team_name, owner_name) is not None
 
 
-def _empty_transcript_lines(state: ReplViewState) -> list[TranscriptLine]:
+def _empty_message_surface_lines(state: ReplViewState) -> list[TranscriptLine]:
     if not _show_prompt_logo_header(state, viewer_block=None):
         return []
     return EmptyTranscriptFormatter.render_lines(state)
@@ -658,8 +633,8 @@ class EmptyTranscriptFormatter:
 
     @staticmethod
     def _available_columns(state: ReplViewState) -> int:
-        if state.transcript_render_width > 0:
-            return state.transcript_render_width
+        if state.message_surface_width > 0:
+            return state.message_surface_width
         return shutil.get_terminal_size((120, 40)).columns
 
     @staticmethod
@@ -985,52 +960,42 @@ class TranscriptChromeFormatter:
 
 
 def _unseen_insert_index(state: ReplViewState, blocks: list[TranscriptBlock]) -> int:
-    anchor_message_id = state.transcript_unseen_anchor_message_id.strip()
+    anchor_message_id = state.message_surface_unseen_anchor_message_id.strip()
     if anchor_message_id:
         for index, block in enumerate(blocks):
             if block.source_message_id == anchor_message_id:
                 return index
-    anchor_index = state.transcript_unseen_block_index
+    anchor_index = state.message_surface_unseen_block_index
     if anchor_index is None:
         return len(blocks)
     return max(0, min(anchor_index, len(blocks)))
 
 
 def _effective_unseen_message_count(state: ReplViewState, blocks: list[TranscriptBlock]) -> int:
-    if state.transcript_unseen_message_count > 0:
-        return state.transcript_unseen_message_count
+    if state.message_surface_unseen_message_count > 0:
+        return state.message_surface_unseen_message_count
     if _has_unseen_content(state, blocks):
         return 1
     return 0
 
 
 def _has_unseen_content(state: ReplViewState, blocks: list[TranscriptBlock]) -> bool:
-    anchor_message_id = state.transcript_unseen_anchor_message_id.strip()
+    anchor_message_id = state.message_surface_unseen_anchor_message_id.strip()
     if anchor_message_id:
         return any(block.source_message_id == anchor_message_id for block in blocks)
-    anchor_index = state.transcript_unseen_block_index
+    anchor_index = state.message_surface_unseen_block_index
     return anchor_index is not None and anchor_index < len(blocks)
 
 
 def _flatten_blocks(
         blocks: list[TranscriptBlock],
         *,
-        screen_mode: str = "prompt",
-        selected_index: int | None = None,
-        expanded_index: int | None = None,
         show_display_meta: bool = True,
 ) -> list[tuple[str, str]]:
     fragments: list[tuple[str, str]] = []
     previous_block: TranscriptBlock | None = None
-    for block_index, block in enumerate(blocks):
-        expanded_style = (
-            "class:transcript.message_actions.expanded"
-            if expanded_index is not None and expanded_index == block_index
-            else ""
-        )
-        extra_style = expanded_style
-        if selected_index is not None and selected_index == block_index:
-            extra_style = _join_styles(expanded_style, "class:transcript.message_actions.selected")
+    for block in blocks:
+        extra_style = ""
         if previous_block is not None:
             fragments.append(("", "\n"))
             for _ in range(TranscriptBlockBuilder.block_gap_lines(previous_block, block)):
@@ -1044,11 +1009,7 @@ def _flatten_blocks(
             )
             if block.lines:
                 fragments.append(("", "\n"))
-        display_lines = _display_lines_for_block(
-            block,
-            screen_mode=screen_mode,
-            expanded=expanded_index is not None and expanded_index == block_index,
-        )
+        display_lines = _display_lines_for_block(block, expanded=False)
         for line_index, line in enumerate(display_lines):
             if line_index > 0:
                 fragments.append(("", "\n"))
@@ -1059,25 +1020,18 @@ def _flatten_blocks(
 
 def _flatten_blocks_text(
         blocks: list[TranscriptBlock],
-        *,
-        screen_mode: str = "prompt",
-        expanded_index: int | None = None,
 ) -> str:
     if not blocks:
         return ""
 
     rendered: list[str] = []
     previous_block: TranscriptBlock | None = None
-    for block_index, block in enumerate(blocks):
+    for block in blocks:
         if previous_block is not None:
             rendered.extend([""] * TranscriptBlockBuilder.block_gap_lines(previous_block, block))
         rendered.extend(
             line.plain_text
-            for line in _display_lines_for_block(
-                block,
-                screen_mode=screen_mode,
-                expanded=expanded_index is not None and expanded_index == block_index,
-            )
+            for line in _display_lines_for_block(block, expanded=False)
         )
         previous_block = block
     return "\n".join(rendered).rstrip()
@@ -1086,14 +1040,11 @@ def _flatten_blocks_text(
 def _display_lines_for_block(
         block: TranscriptBlock,
         *,
-        screen_mode: str,
         expanded: bool,
 ) -> tuple[TranscriptLine, ...]:
     lines: tuple[TranscriptLine, ...]
     if expanded and block.expanded_lines:
         lines = block.expanded_lines
-    elif screen_mode != "transcript" and block.kind == "reasoning" and block.lines:
-        lines = (block.lines[0],)
     else:
         lines = block.lines
     return tuple(_materialize_dynamic_line(line) for line in lines)

@@ -27,10 +27,12 @@ from we0_agent.tui.prompt_local_panel import (
     PromptLocalPanelFormatter,
     PromptLocalPanelSpec,
 )
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 
 McpView = Literal["list", "detail", "tools"]
 McpTransportKind = Literal["builtin", "stdio", "sse", "http"]
-MCP_SECTION_ORDER: list[str] = ["stdio", "sse", "http", "builtin"]
+_MAX_VISIBLE_MCP_ITEMS = 10
+_MCP_TRANSPORT_ORDER: tuple[McpTransportKind, ...] = ("stdio", "sse", "http", "builtin")
 
 
 @dataclass(slots=True)
@@ -68,14 +70,7 @@ class McpServerItem:
 
 
 @dataclass(slots=True, frozen=True)
-class McpSection:
-    title: str
-    items: tuple[McpServerItem, ...]
-
-
-@dataclass(slots=True, frozen=True)
 class McpPanelSnapshot:
-    sections: tuple[McpSection, ...] = ()
     items: tuple[McpServerItem, ...] = ()
 
     @property
@@ -122,6 +117,7 @@ class McpPanel:
         self._snapshot = McpPanelSnapshot()
         self._list_search = PanelSearchState()
         self._selected_key: str | None = None
+        self._list_window_start = 0
         self._view: McpView = "list"
         self._selected_action_index = 0
         self._selected_tool_index = 0
@@ -153,11 +149,13 @@ class McpPanel:
     def open(self) -> None:
         self._controller.open()
         self._list_search.reset()
+        self._list_window_start = 0
         self._ensure_selection()
 
     def close(self) -> None:
         self._controller.close()
         self._list_search.reset()
+        self._list_window_start = 0
         self._view = "list"
         self._selected_action_index = 0
         self._selected_tool_index = 0
@@ -174,7 +172,14 @@ class McpPanel:
             if not items:
                 return
             current_index = self._selected_index(items)
-            self._selected_key = items[max(0, min(len(items) - 1, current_index + delta))].key
+            next_index = max(0, min(len(items) - 1, current_index + delta))
+            self._selected_key = items[next_index].key
+            self._list_window_start = FixedWindowViewport.next_start(
+                total_items=len(items),
+                focus_index=next_index,
+                current_start=self._list_window_start,
+                max_visible=_MAX_VISIBLE_MCP_ITEMS,
+            )
             return
 
         if self._view == "detail":
@@ -280,6 +285,12 @@ class McpPanel:
             return
         self._list_search.deactivate()
 
+    def set_search_query(self, query: str) -> None:
+        if not self.is_searchable:
+            return
+        self._list_search.query = query
+        self._ensure_selection()
+
     def resume_search_backspace(self) -> bool:
         if not self.is_searchable:
             return False
@@ -311,6 +322,7 @@ class McpPanel:
         items = self._snapshot.items
         if not items:
             self._selected_key = None
+            self._list_window_start = 0
             self._view = "list"
             self._selected_action_index = 0
             self._selected_tool_index = 0
@@ -321,10 +333,17 @@ class McpPanel:
         if self._view == "list":
             if not visible_items:
                 self._selected_key = None
+                self._list_window_start = 0
             elif self._selected_key not in visible_keys:
                 self._selected_key = visible_items[0].key
         elif self._selected_key not in all_keys:
             self._selected_key = items[0].key
+        self._list_window_start = FixedWindowViewport.next_start(
+            total_items=len(visible_items),
+            focus_index=self._selected_index(visible_items),
+            current_start=self._list_window_start,
+            max_visible=_MAX_VISIBLE_MCP_ITEMS,
+        )
         if self._view == "tools":
             item = self.current_item()
             tools = item.tools if item is not None else ()
@@ -367,44 +386,41 @@ class McpPanel:
         lines.append(
             (themed_style("inactive"), f"  {self._snapshot.total_count} server" + ("s" if self._snapshot.total_count != 1 else "")))
         visible_items = self._visible_items()
-        visible_keys = {item.key for item in visible_items}
-        remote_sections = [section for section in self._snapshot.sections if section.title in {"stdio", "sse", "http"}]
-        builtin_sections = [section for section in self._snapshot.sections if section.title == "builtin"]
+        selected_index = self._selected_index(visible_items)
+        first_item_line_index: int | None = None
+        windowed_items, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
+            list(visible_items),
+            focus_index=selected_index,
+            current_start=self._list_window_start,
+            max_visible=_MAX_VISIBLE_MCP_ITEMS,
+        )
         number_width = max(len(str(len(visible_items))), 1)
-        item_counter = 0
-
-        if remote_sections:
+        if windowed_items:
             lines.append(("", ""))
-            lines.append((themed_style("inactive", bold=True), "  mcp"))
-            for section in remote_sections:
-                section_items = tuple(item for item in section.items if item.key in visible_keys)
-                if not section_items:
-                    continue
-                lines.append(("", ""))
-                lines.append((themed_style("subtle"), f"    {section.title}"))
-                for item in section_items:
-                    item_counter += 1
-                    num = str(item_counter).rjust(number_width)
-                    prefix = "❯" if item.key == self._selected_key else " "
-                    style = themed_style("accent", bold=True) if item.key == self._selected_key else item.status_style
-                    lines.append((style, f"  {prefix} {num}. {item.name} · {item.status_text}"))
-                    if item.key == self._selected_key:
-                        focus_line = len(lines) - 1
-
-        for section in builtin_sections:
-            section_items = tuple(item for item in section.items if item.key in visible_keys)
-            if not section_items:
-                continue
-            lines.append(("", ""))
-            lines.append((themed_style("inactive", bold=True), "  builtin"))
-            for item in section_items:
-                item_counter += 1
-                num = str(item_counter).rjust(number_width)
-                prefix = "❯" if item.key == self._selected_key else " "
-                style = themed_style("accent", bold=True) if item.key == self._selected_key else item.status_style
-                lines.append((style, f"  {prefix} {num}. {item.name} · {item.status_text}"))
-                if item.key == self._selected_key:
-                    focus_line = len(lines) - 1
+        for index, item in windowed_items:
+            if first_item_line_index is None:
+                first_item_line_index = len(lines)
+            focused = item.key == self._selected_key
+            num = str(index + 1).rjust(number_width)
+            prefix_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
+            number_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
+            label_style = themed_style("accent", bold=True) if focused else item.status_style
+            type_style = themed_style("accent", bold=True) if focused else themed_style("subtle")
+            status_style = themed_style("accent", bold=True) if focused else item.status_style
+            lines.append(
+                [
+                    ("", "  "),
+                    (prefix_style, "❯ " if focused else "  "),
+                    (number_style, f"{num}. "),
+                    (label_style, item.name),
+                    (themed_style("subtle"), " · "),
+                    (type_style, item.transport_kind),
+                    (themed_style("subtle"), " · "),
+                    (status_style, item.status_text),
+                ]
+            )
+            if focused:
+                focus_line = len(lines) - 1
         if not self._snapshot.items:
             lines.append(("", ""))
             lines.append((themed_style("subtle"), "  No MCP servers configured"))
@@ -418,7 +434,9 @@ class McpPanel:
             lines=lines,
             hint="↑↓ to navigate · Enter to inspect · / to search · Esc to cancel",
             focus_line=focus_line,
-            pinned_top_line_count=SEARCH_BOX_LINE_COUNT,
+            hidden_above=has_above if visible_items else False,
+            hidden_below=has_below if visible_items else False,
+            pinned_top_line_count=first_item_line_index if first_item_line_index is not None else SEARCH_BOX_LINE_COUNT,
         )
 
     def _visible_items(self) -> tuple[McpServerItem, ...]:
@@ -529,8 +547,7 @@ class McpPanel:
 async def build_mcp_snapshot() -> McpPanelSnapshot:
     config = get_mcp_config_loader()
     tools_by_server = await _loaded_tools_by_server()
-    sections: list[McpSection] = []
-    buckets: dict[str, list[McpServerItem]] = {
+    buckets: dict[McpTransportKind, list[McpServerItem]] = {
         "builtin": [],
         "stdio": [],
         "sse": [],
@@ -619,13 +636,12 @@ async def build_mcp_snapshot() -> McpPanelSnapshot:
         )
         buckets[bucket_name].append(item)
 
-    for title in MCP_SECTION_ORDER:
-        section_items = tuple(buckets[title])
-        if section_items:
-            sections.append(McpSection(title=title, items=section_items))
-
-    ordered_items = [item for section in sections for item in section.items]
-    return McpPanelSnapshot(sections=tuple(sections), items=tuple(ordered_items))
+    ordered_items = tuple(
+        item
+        for transport_kind in _MCP_TRANSPORT_ORDER
+        for item in buckets[transport_kind]
+    )
+    return McpPanelSnapshot(items=ordered_items)
 
 
 async def _loaded_tools_by_server() -> dict[str, tuple[str, ...]]:
@@ -666,6 +682,8 @@ def _compose_panel(
         hint: str,
         focus_line: int | None = None,
         pinned_top_line_count: int = 0,
+        hidden_above: bool = False,
+        hidden_below: bool = False,
 ) -> FormattedText:
     return PromptLocalPanelFormatter.compose(
         spec=PromptLocalPanelSpec(
@@ -675,6 +693,8 @@ def _compose_panel(
             hint=hint,
             focus_line=focus_line,
             pinned_top_line_count=pinned_top_line_count,
+            hidden_above=hidden_above,
+            hidden_below=hidden_below,
         ),
         input_frame=input_frame,
     )

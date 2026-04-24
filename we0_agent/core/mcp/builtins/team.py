@@ -375,16 +375,23 @@ async def _shutdown_idle_team_loops(team_name: str) -> None:
     if not tasks:
         return
 
-    try:
-        await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True),
-            timeout=2.0,
-        )
-    except asyncio.TimeoutError as exc:
+    done, pending = await asyncio.wait(tasks, timeout=2.0)
+    if done:
+        await asyncio.gather(*done, return_exceptions=True)
+    if not pending:
+        return
+
+    for task in pending:
+        task.cancel()
+
+    done_after_cancel, pending_after_cancel = await asyncio.wait(pending, timeout=2.0)
+    if done_after_cancel:
+        await asyncio.gather(*done_after_cancel, return_exceptions=True)
+    if pending_after_cancel:
         raise ToolError(
             f"Team '{team_name}' still has idle teammates that did not stop promptly. "
             "Retry or use force=true."
-        ) from exc
+        )
 
 
 @mcp.tool(name=Constants.ToolNames.TEAM_CREATE, description=_TEAM_CREATE_DESCRIPTION)

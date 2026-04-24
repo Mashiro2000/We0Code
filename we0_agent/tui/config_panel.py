@@ -16,6 +16,7 @@ from we0_agent.tui.panel_search import (
     PanelSearchState,
 )
 from we0_agent.tui.theme_tokens import style as themed_style
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 from we0_agent.tui.prompt_local_panel import (
     PromptLocalInputFrameRenderer,
     PromptLocalPanelLine,
@@ -187,6 +188,7 @@ class ConfigPanel:
         # model selector state
         self._model_choices: list[ModelChoice] = []
         self._model_focus: int = 0
+        self._model_window_start: int = 0
         self._model_target: str = ""  # "model" | "tier_fast" | "tier_pro" | "tier_max"
         # language editor state
         self._language_buffer: str = ""
@@ -226,6 +228,7 @@ class ConfigPanel:
         self._view = "list"
         self._items = build_config_items(self._draft)
         self._selected_index = min(self._selected_index, max(len(self._items) - 1, 0))
+        self._model_window_start = 0
 
     def close(self) -> None:
         self._controller.close()
@@ -233,6 +236,7 @@ class ConfigPanel:
         self._draft = ConfigDraft()
         self._list_search.reset()
         self._model_search.reset()
+        self._model_window_start = 0
 
     def refresh(self) -> None:
         self._items = build_config_items(self._draft)
@@ -252,6 +256,12 @@ class ConfigPanel:
             if not choices:
                 return
             self._model_focus = max(0, min(len(choices) - 1, self._model_focus + delta))
+            self._model_window_start = FixedWindowViewport.next_start(
+                total_items=len(choices),
+                focus_index=self._model_focus,
+                current_start=self._model_window_start,
+                max_visible=10,
+            )
 
     def current_item(self) -> ConfigItem | None:
         items = self._visible_items()
@@ -301,6 +311,12 @@ class ConfigPanel:
             self._ensure_search_selection()
             return
         search.deactivate()
+
+    def set_search_query(self, query: str) -> None:
+        if not self.is_searchable:
+            return
+        self._current_search_state().query = query
+        self._ensure_search_selection()
 
     def resume_search_backspace(self) -> bool:
         if not self.is_searchable:
@@ -541,6 +557,9 @@ class ConfigPanel:
             placeholder="models",
         )
         choices = self._visible_model_choices()
+        has_above = False
+        has_below = False
+        first_item_line_index: int | None = None
         lines.append((themed_style("text", bold=True), f"  Choose {title}{self._dirty_suffix()}"))
         lines.append((themed_style("inactive"), f"  {len(choices)} shown"))
 
@@ -554,15 +573,15 @@ class ConfigPanel:
             # determine current model for marker
             current_label = self._current_model_label()
             number_width = len(str(len(choices)))
-            scrollable = len(choices) > 10
-            windowed_choices, has_above, has_below = _windowed_items(
+            windowed_choices, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
                 choices,
-                self._model_focus,
+                focus_index=self._model_focus,
+                current_start=self._model_window_start,
                 max_visible=10,
             )
-            if scrollable:
-                lines.append((themed_style("subtle"), "  ↑") if has_above else ("", ""))
             for idx, choice in windowed_choices:
+                if first_item_line_index is None:
+                    first_item_line_index = len(lines)
                 focused = idx == self._model_focus
                 is_current = choice.label == current_label
                 prefix_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
@@ -582,8 +601,6 @@ class ConfigPanel:
                 )
                 if focused:
                     focus_line = len(lines) - 1
-            if scrollable:
-                lines.append((themed_style("subtle"), "  ↓") if has_below else ("", ""))
 
         return _compose_panel(
             width=width,
@@ -592,7 +609,9 @@ class ConfigPanel:
             lines=lines,
             hint="↑↓ to navigate · Enter to confirm · / to search · Esc to cancel",
             focus_line=focus_line,
-            pinned_top_line_count=SEARCH_BOX_LINE_COUNT,
+            hidden_above=has_above if choices else False,
+            hidden_below=has_below if choices else False,
+            pinned_top_line_count=first_item_line_index if first_item_line_index is not None else SEARCH_BOX_LINE_COUNT,
         )
 
     def _find_current_model_index(self, item: ConfigItem) -> int:
@@ -646,6 +665,7 @@ class ConfigPanel:
             self._view,
             self._selected_index,
             self._model_focus,
+            self._model_window_start,
             self._model_target,
             self._language_buffer,
             self._list_search.query,
@@ -701,8 +721,15 @@ class ConfigPanel:
             choices = self._visible_model_choices()
             if not choices:
                 self._model_focus = 0
+                self._model_window_start = 0
                 return
             self._model_focus = min(self._model_focus, len(choices) - 1)
+            self._model_window_start = FixedWindowViewport.next_start(
+                total_items=len(choices),
+                focus_index=self._model_focus,
+                current_start=self._model_window_start,
+                max_visible=10,
+            )
 
 
 def _compose_panel(
@@ -714,6 +741,8 @@ def _compose_panel(
         hint: str,
         focus_line: int | None = None,
         pinned_top_line_count: int = 0,
+        hidden_above: bool = False,
+        hidden_below: bool = False,
 ) -> FormattedText:
     return PromptLocalPanelFormatter.compose(
         spec=PromptLocalPanelSpec(
@@ -723,6 +752,8 @@ def _compose_panel(
             hint=hint,
             focus_line=focus_line,
             pinned_top_line_count=pinned_top_line_count,
+            hidden_above=hidden_above,
+            hidden_below=hidden_below,
         ),
         input_frame=input_frame,
     )
@@ -735,20 +766,6 @@ def _truncate(text: str, width: int) -> str:
     if limit <= 1:
         return text[:1]
     return text[: limit - 1] + "…"
-
-
-def _windowed_items[T](
-        items: list[T],
-        focus_index: int,
-        *,
-        max_visible: int,
-) -> tuple[list[tuple[int, T]], bool, bool]:
-    if len(items) <= max_visible:
-        return list(enumerate(items)), False, False
-    bounded_focus = max(0, min(focus_index, len(items) - 1))
-    start = min(max(bounded_focus - max_visible + 1, 0), len(items) - max_visible)
-    end = start + max_visible
-    return list(enumerate(items[start:end], start=start)), start > 0, end < len(items)
 
 
 def _formatted_text_line_count(value: FormattedText) -> int:

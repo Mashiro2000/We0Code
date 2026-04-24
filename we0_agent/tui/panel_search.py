@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from prompt_toolkit.utils import get_cwidth
+
 from we0_agent.tui.theme_tokens import style as themed_style
 
 if TYPE_CHECKING:
@@ -64,7 +66,6 @@ class PanelSearchRenderer:
         placeholder: str,
     ) -> tuple[str, bool]:
         content = state.query.strip()
-        is_placeholder = not content and not state.active
         placeholder_text = placeholder.strip()
         if state.active and not content:
             return SEARCH_CURSOR, False
@@ -98,20 +99,24 @@ class PanelSearchRenderer:
             placeholder=placeholder,
         )
         visible = PanelSearchRenderer._fit(content, inner_width - 4)
-        padding = max(inner_width - 4 - len(visible), 0)
+        padding = max(inner_width - 4 - PanelSearchRenderer._display_width(visible), 0)
         border_style = themed_style("subtle")
         content_style = themed_style("subtle") if is_placeholder else themed_style("inactive")
+        visible_fragments = PanelSearchRenderer._visible_fragments(
+            visible,
+            active=state.active and not is_placeholder,
+            style=content_style,
+        )
+        line_fragments: "PromptLocalPanelLine" = [
+            (border_style, "  │ "),
+            (content_style, "⌕ "),
+            *visible_fragments,
+            (content_style, " " * padding),
+            (border_style, " │"),
+        ]
 
         lines.append((border_style, f"  ╭{'─' * inner_width}╮"))
-        lines.append(
-            [
-                (border_style, "  │ "),
-                (content_style, "⌕ "),
-                (content_style, visible),
-                (content_style, " " * padding),
-                (border_style, " │"),
-            ]
-        )
+        lines.append(line_fragments)
         lines.append((border_style, f"  ╰{'─' * inner_width}╯"))
         lines.append(("", ""))
         lines.append((themed_style("subtle"), f"  {PanelSearchRenderer.instruction_text(state)}"))
@@ -121,12 +126,42 @@ class PanelSearchRenderer:
     def _fit(text: str, limit: int) -> str:
         if limit <= 0:
             return ""
-        if len(text) <= limit:
+        if PanelSearchRenderer._display_width(text) <= limit:
             return text
         if limit == 1:
-            return text[:1]
-        return text[: limit - 1] + "…"
+            return "…"
+        kept_chars: list[str] = []
+        used = 0
+        for character in text:
+            char_width = max(get_cwidth(character), 0)
+            if used + char_width > limit - 1:
+                break
+            kept_chars.append(character)
+            used += char_width
+        return "".join(kept_chars) + "…"
 
     @staticmethod
-    def _instruction_text(state: PanelSearchState) -> str:
-        return PanelSearchRenderer.instruction_text(state)
+    def _display_width(text: str) -> int:
+        return sum(max(get_cwidth(character), 0) for character in text)
+
+    @staticmethod
+    def _visible_fragments(
+        visible: str,
+        *,
+        active: bool,
+        style: str,
+    ) -> list[tuple[str, str]]:
+        if not active:
+            return [(style, visible)]
+        cursor_index = visible.find(SEARCH_CURSOR)
+        if cursor_index < 0:
+            cursor_index = len(visible)
+        left = visible[:cursor_index]
+        right = visible[cursor_index:]
+        fragments: list[tuple[str, str]] = []
+        if left:
+            fragments.append((style, left))
+        fragments.append(("[SetCursorPosition]", ""))
+        if right:
+            fragments.append((style, right))
+        return fragments

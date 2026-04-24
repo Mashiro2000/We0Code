@@ -13,6 +13,7 @@ from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.models import QueuedCommandPreview, ReplViewState
 from we0_agent.tui.components.sidebar import TaskSidebarFormatter
 from we0_agent.tui.tasks.models import TaskItem
+from we0_agent.tui.teammate_colors import resolve_teammate_display_color
 from we0_agent.tui.theme_tokens import resolve_teammate_color
 
 
@@ -425,10 +426,13 @@ class PromptHistorySearchRowFormatter:
 class PromptFooterRightSideFormatter:
     @staticmethod
     def fragments(state: ReplViewState) -> list[tuple[str, str]]:
+        fragments: list[tuple[str, str]] = [
+            ("class:prompt.footer.meta", f"think {'on' if state.thinking_enabled else 'off'}"),
+        ]
         count = max(int(state.context_tokens or 0), 0)
-        if count <= 0:
-            return []
-        return [("class:prompt.footer.meta", f"{count} tokens")]
+        if count > 0:
+            fragments.append(("class:prompt.footer.meta", f"  {count} tokens"))
+        return fragments
 
 
 class ModeIndicatorFormatter:
@@ -555,9 +559,8 @@ class HistorySearchFormatter:
     @staticmethod
     def failed_match(state: ReplViewState) -> bool:
         return (
-            state.overlay.visible
-            and state.overlay.kind == "history_search"
-            and bool(state.overlay.query.strip())
+            state.search.open
+            and bool(state.search.query.strip())
             and not state.overlay.items
         )
 
@@ -603,8 +606,6 @@ class PromptHelpMenuFormatter:
         return (
             "double tap Esc to clear input",
             "Shift-Tab to auto-accept edits",
-            "Ctrl-O for verbose output",
-            "Ctrl-T to toggle tasks",
             "Shift-Enter / Opt-Enter for newline",
         )
 
@@ -613,9 +614,8 @@ class PromptHelpMenuFormatter:
         items = [
             "Ctrl-_ to undo",
             "Ctrl-V to paste images",
-            "Esc p to switch model",
             "Ctrl-S to stash prompt",
-            "Ctrl-G to edit in $EDITOR",
+            "Ctrl-T to toggle thinking",
         ]
         if sys.platform != "win32":
             items.insert(1, "Ctrl-Z to suspend")
@@ -1149,12 +1149,16 @@ class FooterPillsFormatter:
         entries: list[tuple[str, list[tuple[str, str]]]] = []
         for notice in state.pending_teammate_notices:
             sender = notice.sender.strip().lstrip("@")
+            if sender in {"multiple teammates", "multiple agents"}:
+                continue
             if not sender or sender == "team-lead":
                 continue
             suffix = f" +{notice.count}" if notice.count > 1 else ""
+            color = FooterPillsFormatter._teammate_notice_color(notice.session_id, sender)
+            style = f"class:footer.badge.agent fg:{color}" if color else "class:footer.badge.agent"
             entries.append((
                 f"pending:{sender}",
-                [("class:footer.badge.agent", FooterPillsFormatter._pill_text(f"@{sender}{suffix}"))],
+                [(style, FooterPillsFormatter._pill_text(f"@{sender}{suffix}"))],
             ))
         return entries
 
@@ -1163,7 +1167,7 @@ class FooterPillsFormatter:
         snapshot = state.sidebar.task_snapshot
         if snapshot is None or not state.sidebar.viewer_active:
             return None
-        viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             for item in snapshot.items:
                 if item.session_id.strip() == viewed_session_id:
@@ -1267,7 +1271,7 @@ class FooterPillsFormatter:
         if selected:
             return FooterPillsFormatter._selected_pill_style(viewed=viewed, color=color)
         if FooterPillsFormatter._teammate_is_idle(item):
-            return FooterPillsFormatter._idle_pill_style(viewed=viewed)
+            return FooterPillsFormatter._idle_pill_style(viewed=viewed, color=color)
         if viewed:
             base_style = "class:footer.badge.agent.viewed.teammate"
             return f"{base_style} fg:{color}" if color else base_style
@@ -1285,8 +1289,10 @@ class FooterPillsFormatter:
         return style
 
     @staticmethod
-    def _idle_pill_style(*, viewed: bool) -> str:
+    def _idle_pill_style(*, viewed: bool, color: str = "") -> str:
         style = "class:footer.badge.agent.viewed.idle"
+        if color:
+            style = f"{style} fg:{color}"
         if not viewed:
             style = f"{style} nobold"
         return style
@@ -1297,18 +1303,18 @@ class FooterPillsFormatter:
 
     @staticmethod
     def _teammate_color(item: TaskItem) -> str:
-        session_id = item.session_id.strip()
-        if session_id:
-            teammate = teammate_manager.get_teammate(session_id)
-            if teammate is not None and (teammate.color or "").strip():
-                return resolve_teammate_color((teammate.color or "").strip())
-        team_name = item.team_name.strip()
-        owner_name = item.owner_name.strip().lstrip("@")
-        if team_name and owner_name:
-            teammate = teammate_manager.get_by_name(team_name, owner_name)
-            if teammate is not None and (teammate.color or "").strip():
-                return resolve_teammate_color((teammate.color or "").strip())
-        return ""
+        return resolve_teammate_display_color(
+            session_id=item.session_id,
+            team_name=item.team_name,
+            agent_name=item.owner_name,
+        )
+
+    @staticmethod
+    def _teammate_notice_color(session_id: str, sender: str) -> str:
+        return resolve_teammate_display_color(
+            session_id=session_id,
+            agent_name=sender,
+        )
 
     @staticmethod
     def _is_hidden_item(item: TaskItem) -> bool:
@@ -1446,7 +1452,7 @@ class FooterContextFormatter:
         snapshot = state.sidebar.task_snapshot
         if snapshot is None or not state.sidebar.viewer_active:
             return False
-        viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             return any(item.session_id.strip() == viewed_session_id for item in snapshot.items)
         return TaskSidebarFormatter.viewed_item_for_index(
@@ -1460,7 +1466,7 @@ class FooterContextFormatter:
         snapshot = state.sidebar.task_snapshot
         if snapshot is None or not state.sidebar.viewer_active:
             return None
-        viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             for item in snapshot.items:
                 if item.session_id.strip() == viewed_session_id:
@@ -1693,9 +1699,31 @@ class FooterStatusFormatter:
 
     @staticmethod
     def task_pill_label(state: ReplViewState) -> str:
+        dream_count = FooterStatusFormatter._dream_only_task_count(state)
+        if dream_count > 0:
+            return "dream" if dream_count == 1 else f"{dream_count} dreams"
         count = max(state.task_count, 0)
         noun = "background task" if count == 1 else "background tasks"
         return f"{count} {noun}"
+
+    @staticmethod
+    def _dream_only_task_count(state: ReplViewState) -> int:
+        snapshot = state.sidebar.task_snapshot
+        if snapshot is None:
+            return 0
+        running_shells = sum(1 for item in snapshot.shells if item.status == "running")
+        running_local_agents = sum(
+            1
+            for item in snapshot.agents
+            if item.status == "running" and item.agent_type not in {"teammate", "dream"}
+        )
+        if running_shells > 0 or running_local_agents > 0:
+            return 0
+        return sum(
+            1
+            for item in snapshot.agents
+            if item.status == "running" and item.agent_type == "dream"
+        )
 
     @staticmethod
     def secondary_fragments(state: ReplViewState) -> list[tuple[str, str]]:

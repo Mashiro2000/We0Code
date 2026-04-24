@@ -9,6 +9,7 @@ from prompt_toolkit.utils import get_cwidth
 from we0_agent.tui.layout import InputFrameRenderer
 from we0_agent.tui.theme import TuiThemeCatalog
 from we0_agent.tui.theme_tokens import style as themed_style
+from we0_agent.tui.viewport_lines import ViewportLineScroller
 
 PromptLocalPanelFragment: TypeAlias = tuple[str, str]
 PromptLocalPanelLine: TypeAlias = (
@@ -35,10 +36,12 @@ class PromptLocalPanelSpec:
     hint: str
     focus_line: int | None = None
     pinned_top_line_count: int = 0
+    hidden_above: bool = False
+    hidden_below: bool = False
 
 
 class PromptLocalPanelFormatter:
-    _PROMPT_LOCAL_VERTICAL_CHROME = 4
+    _PROMPT_LOCAL_VERTICAL_CHROME = 3
 
     @staticmethod
     def preferred_height(
@@ -55,7 +58,7 @@ class PromptLocalPanelFormatter:
             PromptLocalPanelFormatter._line_visual_line_count(line, width)
             for line in themed_lines
         )
-        chrome_height = 4 if hint.strip() else 2
+        chrome_height = 3 if hint.strip() else 1
         return max(1, min(body_visual_lines + chrome_height, max_height))
 
     @staticmethod
@@ -65,20 +68,19 @@ class PromptLocalPanelFormatter:
             input_frame: InputFrameRenderer | None = None,
     ) -> FormattedText:
         del input_frame
-        palette = TuiThemeCatalog.palette()
         themed_lines = PromptLocalPanelFormatter._themed_lines(spec.lines)
         visible_lines = PromptLocalPanelFormatter._scroll_lines(
             lines=themed_lines,
             max_lines=PromptLocalPanelFormatter._prompt_local_body_window_size(spec.height),
             focus_line=spec.focus_line,
+            hidden_above=spec.hidden_above,
+            hidden_below=spec.hidden_below,
             pinned_top_line_count=spec.pinned_top_line_count,
         )
-        divider_style = f"fg:{palette.suggestion}"
+        palette = TuiThemeCatalog.palette()
         hint_style = f"fg:{palette.inactive}"
 
-        parts: list[tuple[str, str]] = [
-            (divider_style, "─" * max(spec.width, 1)),
-        ]
+        parts: list[tuple[str, str]] = []
         if visible_lines:
             parts.append(("", "\n\n"))
             for index, line_fragments in enumerate(visible_lines):
@@ -100,39 +102,24 @@ class PromptLocalPanelFormatter:
             lines: list[list[PromptLocalPanelFragment]],
             max_lines: int,
             focus_line: int | None,
+            hidden_above: bool = False,
+            hidden_below: bool = False,
             pinned_top_line_count: int = 0,
     ) -> list[list[PromptLocalPanelFragment]]:
-        if len(lines) <= max_lines:
-            return lines
-
-        if 0 < pinned_top_line_count < max_lines:
-            pinned = lines[:pinned_top_line_count]
-            body_lines = lines[pinned_top_line_count:]
-            if not body_lines:
-                return pinned[:max_lines]
-
-            body_window = max_lines - pinned_top_line_count
-            body_focus = None
-            if focus_line is not None and focus_line >= pinned_top_line_count:
-                body_focus = focus_line - pinned_top_line_count
-            body_visible = PromptLocalPanelFormatter._scroll_lines(
-                lines=body_lines,
-                max_lines=body_window,
-                focus_line=body_focus,
-                pinned_top_line_count=0,
-            )
-            return list(pinned) + body_visible
-
-        target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-        start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-        end = start + max_lines
-
-        visible = list(lines[start:end])
-        if start > 0 and visible:
-            visible[0] = [(themed_style("subtle"), "  ↑")]
-        if end < len(lines) and visible:
-            visible[-1] = [(themed_style("subtle"), "  ↓")]
-        return visible
+        return ViewportLineScroller.scroll(
+            lines,
+            max_lines=max_lines,
+            focus_line=focus_line,
+            hidden_above=hidden_above,
+            hidden_below=hidden_below,
+            pinned_top_line_count=pinned_top_line_count,
+            marker_factory=lambda direction, active: [
+                (
+                    themed_style("subtle"),
+                    "  ↑" if active and direction == "up" else ("  ↓" if active else "   "),
+                )
+            ],
+        )
 
     @staticmethod
     def _themed_lines(lines: list[PromptLocalPanelLine]) -> list[list[PromptLocalPanelFragment]]:

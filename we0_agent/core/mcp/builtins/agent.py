@@ -27,7 +27,8 @@ from we0_agent.core.mcp.mcp_manager import MCPServerManager
 from we0_agent.core.mcp.models import SessionToolOverlay
 from we0_agent.core.permission.permission import PermissionNext
 from we0_agent.core.provider.model_provider import model_card_manager
-from we0_agent.core.session.message import MessageModel, TextPart
+from we0_agent.core.session.message import AssistantMessage, MessageModel, TextPart
+from we0_agent.core.session.message_access import TokenUsageReader
 from we0_agent.core.session.runtime_lane import RuntimeGate, RuntimeLaneRegistry
 from we0_agent.core.session.session import Session
 from we0_agent.core.team.mailbox import TeamMailbox
@@ -582,7 +583,7 @@ async def agent_tool(
                 )
             )
 
-        agent_manager.register(
+        bg_agent = agent_manager.register(
             agent_id=session.id,
             session_id=session.id,
             parent_session_id=ctx.tool_session_id,
@@ -615,6 +616,9 @@ async def agent_tool(
             description=description,
             model=selected_model,
             background=True,
+            output_file=bg_agent.output_file,
+            tool_use_count=bg_agent.progress.tool_use_count,
+            token_count=bg_agent.progress.token_count,
         )
 
         logger.info(f"[Agent] background task launched session_id={session.id} agent={agent_info.name}")
@@ -696,6 +700,13 @@ async def agent_tool(
                 text = p.text
                 break
 
+    result_token_count = fg_writer.total_tokens
+    if result is not None and isinstance(result.info, AssistantMessage):
+        result_token_count = max(
+            result_token_count,
+            TokenUsageReader.score(result.info.tokens),
+        )
+
     output, result_metadata = build_agent_result(
         session_id=session.id,
         agent_type=agent_info.name,
@@ -705,7 +716,7 @@ async def agent_tool(
         result_text=text,
         output_file=fg_output_file,
         tool_use_count=fg_writer.tool_use_count,
-        token_count=fg_writer.total_tokens,
+        token_count=result_token_count,
     )
 
     logger.info(f"[Agent] task completed session_id={session.id} agent={agent_info.name}")

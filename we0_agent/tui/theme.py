@@ -51,7 +51,6 @@ _COMMON_LIGHT_LAYOUT_FIELDS = {
 }
 _COMMON_DARK_CHAT_SURFACE_FIELDS = {
     "selection_bg": _hex(38, 79, 120),
-    "message_actions_background": _hex(44, 50, 62),
     "bash_message_background_color": _hex(65, 60, 65),
 }
 _COMMON_DARK_THEME_FIELDS = {
@@ -204,7 +203,6 @@ class ThemePalette:
     surface_bg: str
     user_message_background: str
     selection_bg: str
-    message_actions_background: str
     bash_message_background_color: str
     text: str
     inverse_text: str
@@ -465,7 +463,6 @@ class TuiThemeCatalog:
         **_COMMON_LIGHT_LAYOUT_FIELDS,
         user_message_background=_hex(182, 182, 182),
         selection_bg=_LIGHT_SELECTION_BG,
-        message_actions_background=_hex(174, 180, 190),
         bash_message_background_color=_LIGHT_BASH_BACKGROUND,
         text=_HEX_BLACK,
         inverse_text=_HEX_WHITE,
@@ -548,7 +545,6 @@ class TuiThemeCatalog:
         **_COMMON_LIGHT_LAYOUT_FIELDS,
         user_message_background=_hex(182, 182, 182),
         selection_bg=_LIGHT_SELECTION_BG,
-        message_actions_background=_hex(174, 180, 190),
         bash_message_background_color=_LIGHT_BASH_BACKGROUND,
         text=_HEX_BLACK,
         inverse_text=_HEX_WHITE,
@@ -594,7 +590,6 @@ class TuiThemeCatalog:
         **_COMMON_DARK_LAYOUT_FIELDS,
         user_message_background="ansibrightblack",
         selection_bg="ansiblue",
-        message_actions_background="ansibrightblack",
         bash_message_background_color="ansiblack",
         text=_HEX_WHITE,
         inverse_text="ansiblack",
@@ -640,7 +635,6 @@ class TuiThemeCatalog:
         **_COMMON_LIGHT_LAYOUT_FIELDS,
         user_message_background=_hex(182, 182, 182),
         selection_bg="ansicyan",
-        message_actions_background=_hex(174, 180, 190),
         bash_message_background_color=_hex(220, 220, 220),
         text="ansiblack",
         inverse_text="ansiwhite",

@@ -106,7 +106,6 @@ class TaskPanelFormatter:
 
     @staticmethod
     def _groups(snapshot: TaskSnapshot) -> tuple[TaskPanelGroup, ...]:
-        teammate_agents = tuple(item for item in snapshot.agents if item.agent_type == "teammate")
         shells = tuple(snapshot.shells)
         local_agents = tuple(
             item
@@ -115,8 +114,6 @@ class TaskPanelFormatter:
         )
         dreams = tuple(item for item in snapshot.agents if item.agent_type == "dream")
         groups: list[TaskPanelGroup] = []
-        if teammate_agents:
-            groups.append(TaskPanelGroup(label="Agents", total_count=len(teammate_agents), items=teammate_agents))
         if shells:
             groups.append(TaskPanelGroup(label="Shells", total_count=len(snapshot.shells), items=shells))
         if local_agents:
@@ -131,7 +128,7 @@ class TaskPanelFormatter:
         running_agents = sum(
             1
             for item in snapshot.agents
-            if item.is_running and item.agent_type != "dream"
+            if item.is_running and item.agent_type not in {"dream", "teammate"}
         )
         running_dreams = sum(
             1

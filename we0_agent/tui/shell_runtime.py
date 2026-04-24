@@ -19,6 +19,8 @@ from we0_agent.core.commands import (
     CommandTemplateRenderer,
     ModelReferenceParser,
 )
+from we0_agent.core.memory.dream_runner import DreamRunner
+from we0_agent.core.memory.session_gate import AutoMemorySessionGate
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.foreground_session import foreground_session_store
@@ -28,15 +30,12 @@ from we0_agent.core.session.message import (
     FilePart,
     MessageModel,
     TextPart,
-    UserMessage,
 )
 from we0_agent.core.session.session import Session
-from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.session.prompt_registry import prompts
 from we0_agent.core.skills.skills_scanner import skill_scanner
 from we0_agent.core.storage.cron_storage import CronStorageState
 from we0_agent.core.team.runtime import TeamRuntimeRecovery
-from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.core.utils.markdown_frontmatter import MarkdownFrontmatterParser
 from we0_agent.tui.prompt import (
     PromptMode,
@@ -119,6 +118,7 @@ class Shell:
         self._notification_watcher_attached: bool = False
         self._team_recovery_attempted: set[str] = set()
         self._cron_recovery_attempted: set[str] = set()
+        self._initial_auto_dream_attempted: set[str] = set()
         self._runtime_init_task: asyncio.Task[None] | None = None
         self._runtime_init_error: str | None = None
         self._follow_up_dispatcher: FollowUpDispatcher | None = None
@@ -343,6 +343,7 @@ class Shell:
         await self._restore_session_cron_runtime(session_id)
         await self.sync_session_context_tokens(session_id)
         await self._sync_session_runtime_preferences(session_id)
+        self._schedule_initial_auto_dream_check(session_id)
 
     async def switch_foreground_session(self, session_id: str, *, repaint: bool) -> bool | None:
         return await self._switch_foreground_session(session_id, repaint=repaint)
@@ -352,10 +353,12 @@ class Shell:
             await self._recover_team_runtime(self._session_id)
             await self._restore_session_cron_runtime(self._session_id)
             await self._sync_session_runtime_preferences(self._session_id)
+            self._schedule_initial_auto_dream_check(self._session_id)
             return self._session_id, False
         row = await Session.create()
         self._session_id = row.id
         await self._sync_session_runtime_preferences(row.id)
+        self._schedule_initial_auto_dream_check(row.id)
         return row.id, True
 
     async def ensure_session(self) -> tuple[str, bool]:
@@ -384,6 +387,32 @@ class Shell:
 
     async def sync_session_runtime_preferences(self, session_id: str | None = None) -> None:
         await self._sync_session_runtime_preferences(session_id)
+
+    def _schedule_initial_auto_dream_check(self, session_id: str | None) -> None:
+        sid = (session_id or "").strip()
+        if not sid or sid in self._initial_auto_dream_attempted:
+            return
+        self._initial_auto_dream_attempted.add(sid)
+        loop = asyncio.get_running_loop()
+        loop.create_task(self._run_initial_auto_dream_check(sid))
+
+    async def _run_initial_auto_dream_check(self, session_id: str) -> None:
+        project_root = self._command_root()
+        memory_settings = SettingsStore.current(project_root).code.memory
+        if not memory_settings.enabled or not memory_settings.auto_dream:
+            return
+        row = await Session.get(session_id)
+        if not AutoMemorySessionGate.is_enabled(session_id, row):
+            return
+        runner = DreamRunner()
+        await runner.check_and_run(
+            session_id,
+            Constants.PathConstants.project_namespace_dir("memory").as_posix(),
+            Constants.PathConstants.project_sessions_dir().as_posix(),
+            auto_dream_enabled=memory_settings.auto_dream,
+            min_hours=memory_settings.dream_min_hours,
+            min_sessions=memory_settings.dream_min_sessions,
+        )
 
     async def _build_prompt_input(
             self,

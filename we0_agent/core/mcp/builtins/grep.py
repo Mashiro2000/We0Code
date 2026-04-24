@@ -60,6 +60,7 @@ async def grep(
 
     if (
             not PermissionPatternResolver.is_project_path(search_path_obj)
+            and not MemoryToolFilter.should_bypass_search_permission(Constants.ToolNames.GREP)
             and not MemoryToolFilter.should_bypass_path_permission(ctx.tool_session_id, search_path_obj)
     ):
         if is_file_target:

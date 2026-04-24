@@ -4,7 +4,6 @@ from datetime import datetime
 import shutil
 from typing import cast
 
-from prompt_toolkit.application import Application
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.key_binding import KeyBindings

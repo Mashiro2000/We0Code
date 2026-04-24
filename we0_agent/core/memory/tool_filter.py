@@ -17,7 +17,9 @@ import tree_sitter_bash
 from tree_sitter import Language, Node, Parser
 
 from we0_agent.common.constants.constants import Constants
+from we0_agent.common.domain.entities.runtime_context import RuntimeLabel
 from we0_agent.core.mcp.models import CanUseToolCallback, CanUseToolResult, SessionToolOverlay
+from we0_agent.core.session.runtime_lane import RuntimeLaneRegistry
 
 _READ_ONLY_BASH_COMMANDS = frozenset({
     "awk",
@@ -155,6 +157,17 @@ class MemoryToolFilter:
             any(cls._is_within(path, root) for root in roots)
             for path in external_paths
         )
+
+    @classmethod
+    def should_bypass_search_permission(cls, tool_name: str) -> bool:
+        execution = RuntimeLaneRegistry.current()
+        if execution.label != RuntimeLabel.DREAM:
+            return False
+        normalized_tool = (tool_name or "").strip().lower()
+        return normalized_tool in {
+            Constants.ToolNames.GREP.lower(),
+            Constants.ToolNames.GLOB.lower(),
+        }
 
     @classmethod
     def is_path_within_memory_dir(cls, file_path: str, memory_dir: str | Path) -> bool:

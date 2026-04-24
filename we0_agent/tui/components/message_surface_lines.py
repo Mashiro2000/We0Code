@@ -64,7 +64,6 @@ from we0_agent.tui.tool_labels import (
 )
 from we0_agent.tui.components.tool_result_preview import (
     TaskOutputPreview,
-    ToolResultPreview,
     ToolResultPreviewLine,
     ToolResultPreviewFormatter,
 )
@@ -101,6 +100,9 @@ _BASH_STDERR_RE = re.compile(
 _PERSISTED_OUTPUT_RE = re.compile(
     r"<persisted-output>\s*(?P<body>.*?)\s*</persisted-output>",
     re.DOTALL,
+)
+_MARKDOWN_TABLE_SEPARATOR_RE = re.compile(
+    r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$"
 )
 _ULTRATHINK_TRIGGER_RE = re.compile(r"\bultrathink\b", re.IGNORECASE)
 _WORD_DIFF_TOKEN_RE = re.compile(r"\s+|[A-Za-z0-9_.-]+|[^A-Za-z0-9_.\-\s]+")
@@ -301,10 +303,11 @@ class TranscriptBlockBuilder:
                     TranscriptBlockBuilder._build_assistant_error_lines(message.info.error)
                 )
                 content_counts_as_unseen_message = True
+            ordered_parts = TranscriptBlockBuilder._ordered_assistant_parts(message.parts)
             part_index = 0
-            while part_index < len(message.parts):
-                part = message.parts[part_index]
-                if isinstance(part, ReasoningPart) and part.text.strip():
+            while part_index < len(ordered_parts):
+                part = ordered_parts[part_index]
+                if isinstance(part, ReasoningPart):
                     flushed_content = bool(content_lines)
                     append(
                         content_lines,
@@ -343,7 +346,7 @@ class TranscriptBlockBuilder:
                 if isinstance(part, ToolPart):
                     if collapse_tool_groups:
                         grouped_agent_tools, next_index = GroupedAgentToolRenderer.collect_group(
-                            message.parts,
+                            ordered_parts,
                             start_index=part_index,
                             width=max((width or 120) - 8, 24),
                         )
@@ -487,6 +490,8 @@ class TranscriptBlockBuilder:
     def block_gap_lines(previous: TranscriptBlock, current: TranscriptBlock) -> int:
         if previous.kind == "tool" and current.kind == "tool":
             return 1
+        if TranscriptBlockBuilder._separates_reasoning_from_assistant_text(previous, current):
+            return 1
         if TranscriptBlockBuilder._shares_assistant_turn(previous, current):
             return 0
         if TranscriptBlockBuilder._shares_user_continuation_rhythm(previous, current):
@@ -511,6 +516,17 @@ class TranscriptBlockBuilder:
         if not previous.source_message_id or previous.source_message_id != current.source_message_id:
             return False
         return previous.kind in {"content", "tool", "reasoning"} and current.kind in {"content", "tool", "reasoning"}
+
+    @staticmethod
+    def _separates_reasoning_from_assistant_text(previous: TranscriptBlock, current: TranscriptBlock) -> bool:
+        return (
+            previous.source_role == "assistant"
+            and current.source_role == "assistant"
+            and bool(previous.source_message_id)
+            and previous.source_message_id == current.source_message_id
+            and previous.kind == "reasoning"
+            and current.kind == "content"
+        )
 
     @staticmethod
     def _shares_user_continuation_rhythm(previous: TranscriptBlock, current: TranscriptBlock) -> bool:
@@ -754,7 +770,7 @@ class TranscriptBlockBuilder:
                 and (display_text or image_labels)
         ):
             render_width = max(width or 120, 20)
-            rendered_lines = RichStyleAdapter.renderable_to_transcript_lines(
+            rendered_lines = RichStyleAdapter.renderable_to_message_lines(
                 render_user_message_with_images(
                     TranscriptBlockBuilder._truncate_user_display_text(display_text),
                     image_labels,
@@ -1265,7 +1281,7 @@ class TranscriptBlockBuilder:
             new_lines=False,
         )
         lines = [
-            RichStyleAdapter.to_transcript_line(
+            RichStyleAdapter.to_message_line(
                 segments,
                 fallback_style="class:transcript.assistant.text",
                 first_prefix_style="class:transcript.assistant.prefix",
@@ -1285,22 +1301,58 @@ class TranscriptBlockBuilder:
         )
 
     @staticmethod
+    def _ordered_assistant_parts(parts: Sequence[object]) -> list[object]:
+        reasoning_parts = [part for part in parts if isinstance(part, ReasoningPart)]
+        other_parts = [part for part in parts if not isinstance(part, ReasoningPart)]
+        return [*reasoning_parts, *other_parts]
+
+    @staticmethod
+    def _reasoning_is_markdown_renderable(text: str) -> bool:
+        if "```" in text:
+            return True
+        lines = text.splitlines()
+        if TranscriptBlockBuilder._contains_markdown_table(lines):
+            return True
+        return any(
+            line.lstrip().startswith(("#", "> ", "- ", "* ", "1. "))
+            for line in lines
+        )
+
+    @staticmethod
+    def _contains_markdown_table(lines: list[str]) -> bool:
+        for index in range(1, len(lines)):
+            if not _MARKDOWN_TABLE_SEPARATOR_RE.match(lines[index]):
+                continue
+            header = lines[index - 1].strip()
+            if "|" in header:
+                return True
+        return False
+
+    @staticmethod
     def _build_reasoning_lines(text: str, *, width: int | None) -> list[TranscriptLine]:
         stripped_text = text.strip()
-        if not stripped_text:
-            return []
         render_width = max((width or 120) - 2, 18)
-        body_lines = RichStyleAdapter.renderable_to_transcript_lines(
-            render_markdown(stripped_text),
-            width=render_width,
-            fallback_style="class:transcript.reasoning.text",
-        )
         lines: list[TranscriptLine] = [
             TranscriptLineFactory.line(
                 TranscriptChunk("∴ ", "class:transcript.reasoning.prefix"),
                 TranscriptChunk("Thinking…", "class:transcript.reasoning.text"),
             )
         ]
+        if not stripped_text:
+            return lines
+        if TranscriptBlockBuilder._reasoning_is_markdown_renderable(stripped_text):
+            body_lines = RichStyleAdapter.renderable_to_message_lines(
+                render_markdown(stripped_text),
+                width=render_width,
+                fallback_style="class:transcript.reasoning.text",
+            )
+        else:
+            body_lines = [
+                TranscriptLine(
+                    chunks=(TranscriptChunk(line, "class:transcript.reasoning.text"),)
+                )
+                for line in stripped_text.splitlines()
+            ]
         for line in body_lines:
             lines.append(
                 TranscriptLine(
@@ -1322,7 +1374,7 @@ class TranscriptBlockBuilder:
             width: int,
             max_lines: int,
     ) -> tuple[list[TranscriptLine], int]:
-        rendered_lines = RichStyleAdapter.renderable_to_transcript_lines(
+        rendered_lines = RichStyleAdapter.renderable_to_message_lines(
             render_markdown(markup),
             width=max(width, 1),
             fallback_style="class:transcript.tool.body",
@@ -2299,7 +2351,7 @@ class TaskOutputToolRenderer:
         if not body_markup or body_limit <= 0:
             return summary_lines[:max_lines]
 
-        rendered_body = RichStyleAdapter.renderable_to_transcript_lines(
+        rendered_body = RichStyleAdapter.renderable_to_message_lines(
             render_markdown(body_markup),
             width=max(width, 1),
             fallback_style="class:transcript.tool.body",
@@ -2590,23 +2642,7 @@ class AgentToolRenderer:
         return max(end - start, 0.0)
 
 
-@dataclass(frozen=True)
-class _GroupedAgentEntry:
-    part: ToolPart
-    label: str
-    status_text: str
-    is_resolved: bool
-    is_error: bool
-    is_backgrounded: bool
-    tool_use_count: int
-    token_count: int
-    agent_type: str
-
-
 class GroupedAgentToolRenderer:
-    _STATUS_LINE_CONTINUATION_PREFIX = "  │  ⎿  "
-    _STATUS_LINE_LAST_PREFIX = "     ⎿  "
-
     @classmethod
     def collect_group(
         cls,
@@ -2637,7 +2673,6 @@ class GroupedAgentToolRenderer:
         if len(grouped_parts) < 2:
             return None, start_index
 
-        summary_lines = cls._summary_lines(grouped_parts, width=width)
         expanded_lines: list[TranscriptLine] = []
         for offset, part in enumerate(grouped_parts):
             if offset > 0:
@@ -2647,265 +2682,11 @@ class GroupedAgentToolRenderer:
             )
         return (
             _CollapsedToolGroupRender(
-                summary_lines=tuple(summary_lines),
+                summary_lines=tuple(expanded_lines),
                 expanded_lines=tuple(expanded_lines),
             ),
             index,
         )
-
-    @classmethod
-    def _summary_lines(
-        cls,
-        parts: Sequence[ToolPart],
-        *,
-        width: int,
-    ) -> list[TranscriptLine]:
-        entries = [cls._entry_from_part(part, width=width) for part in parts]
-        any_unresolved = any(not entry.is_resolved for entry in entries)
-        any_error = any(entry.is_error for entry in entries)
-        all_complete = not any_unresolved
-        all_backgrounded = all(entry.is_backgrounded for entry in entries)
-        common_type = cls._common_agent_type(entries)
-
-        summary_chunks: list[TranscriptChunk] = [
-            cls._group_prefix_chunk(
-                unresolved=any_unresolved,
-                error=any_error,
-            ),
-        ]
-        text_style = (
-            "class:transcript.tool.summary.text.running"
-            if any_unresolved
-            else "class:transcript.tool.summary.text"
-        )
-        count_style = (
-            "class:transcript.tool.count.running"
-            if any_unresolved
-            else "class:transcript.tool.count"
-        )
-        summary_chunks.append(
-            TranscriptChunk(
-                "Running " if any_unresolved else "",
-                text_style,
-            )
-        )
-        summary_chunks.append(
-            TranscriptChunk(str(len(entries)), count_style)
-        )
-        summary_chunks.append(
-            TranscriptChunk(
-                cls._summary_suffix(
-                    count=len(entries),
-                    unresolved=any_unresolved,
-                    all_backgrounded=all_backgrounded,
-                    common_type=common_type,
-                    all_complete=all_complete,
-                ),
-                text_style,
-            )
-        )
-        if any_unresolved:
-            summary_chunks.append(TranscriptChunk("…", text_style))
-
-        rendered: list[TranscriptLine] = [TranscriptLineFactory.line(*summary_chunks)]
-        for index, entry in enumerate(entries):
-            is_last = index == len(entries) - 1
-            rendered.extend(cls._entry_lines(entry, is_last=is_last))
-        return rendered
-
-    @classmethod
-    def _entry_from_part(cls, part: ToolPart, *, width: int) -> _GroupedAgentEntry:
-        state = part.state
-        label = cls._agent_label(part)
-        agent_type = cls._agent_type(part)
-        metadata = state.metadata if isinstance(state, (ToolStateRunning, ToolStateCompleted)) else None
-        parsed = ToolResultPreviewFormatter.parse_agent_result_metadata(metadata)
-        tool_use_count = max(int(parsed.tool_use_count), 0) if parsed is not None else 0
-        token_count = max(int(parsed.token_count), 0) if parsed is not None else 0
-        is_backgrounded = bool(parsed.background) if parsed is not None else False
-        if isinstance(state, ToolStateCompleted) and not is_backgrounded:
-            preview = ToolResultPreviewFormatter.build_preview(
-                part.tool,
-                state.output or "",
-                metadata=state.metadata,
-                max_lines=1,
-                max_width=max(width, 1),
-            )
-            if preview.lines and preview.lines[0].text.strip().lower() == "started in the background":
-                is_backgrounded = True
-        if isinstance(state, ToolStateRunning):
-            status_text = cls._running_status_text(part, width=width) or "Initializing…"
-            return _GroupedAgentEntry(
-                part=part,
-                label=label,
-                status_text=status_text,
-                is_resolved=False,
-                is_error=False,
-                is_backgrounded=False,
-                tool_use_count=tool_use_count,
-                token_count=token_count,
-                agent_type=agent_type,
-            )
-        if isinstance(state, ToolStateError):
-            return _GroupedAgentEntry(
-                part=part,
-                label=label,
-                status_text="Done",
-                is_resolved=True,
-                is_error=True,
-                is_backgrounded=False,
-                tool_use_count=tool_use_count,
-                token_count=token_count,
-                agent_type=agent_type,
-            )
-        return _GroupedAgentEntry(
-            part=part,
-            label=label,
-            status_text="Done",
-            is_resolved=True,
-            is_error=False,
-            is_backgrounded=is_backgrounded,
-            tool_use_count=tool_use_count,
-            token_count=token_count,
-            agent_type=agent_type,
-        )
-
-    @classmethod
-    def _entry_lines(
-        cls,
-        entry: _GroupedAgentEntry,
-        *,
-        is_last: bool,
-    ) -> list[TranscriptLine]:
-        noun = "tool use" if entry.tool_use_count == 1 else "tool uses"
-        main_chunks: list[TranscriptChunk] = [
-            TranscriptChunk(
-                "  └─ " if is_last else "  ├─ ",
-                "class:transcript.tool.branch",
-            ),
-            TranscriptChunk(entry.label, "class:transcript.tool.header"),
-        ]
-        if not entry.is_backgrounded:
-            main_chunks.append(TranscriptChunk(" · ", "class:transcript.tool.meta"))
-            main_chunks.append(
-                TranscriptChunk(
-                    f"{entry.tool_use_count} {noun}",
-                    "class:transcript.tool.meta",
-                )
-            )
-            main_chunks.append(TranscriptChunk(" · ", "class:transcript.tool.meta"))
-            main_chunks.append(
-                TranscriptChunk(
-                    f"{entry.token_count:,} tokens",
-                    "class:transcript.tool.meta",
-                )
-            )
-        lines = [TranscriptLineFactory.line(*main_chunks)]
-        if entry.is_backgrounded:
-            return lines
-        status_prefix = (
-            cls._STATUS_LINE_LAST_PREFIX if is_last else cls._STATUS_LINE_CONTINUATION_PREFIX
-        )
-        lines.append(
-            TranscriptLineFactory.line(
-                TranscriptChunk(status_prefix, "class:transcript.tool.branch"),
-                TranscriptChunk(entry.status_text, "class:transcript.tool.meta"),
-            )
-        )
-        return lines
-
-    @classmethod
-    def _summary_suffix(
-        cls,
-        *,
-        count: int,
-        unresolved: bool,
-        all_backgrounded: bool,
-        common_type: str | None,
-        all_complete: bool,
-    ) -> str:
-        del count
-        if unresolved:
-            return f" {common_type}…" if common_type else " agents"
-        if all_backgrounded:
-            return " background agents launched"
-        if all_complete:
-            return f" {common_type} finished" if common_type else " agents finished"
-        return " agents"
-
-    @classmethod
-    def _group_prefix_chunk(
-        cls,
-        *,
-        unresolved: bool,
-        error: bool,
-    ) -> TranscriptChunk:
-        if unresolved:
-            text = TranscriptGlyphs.ASSISTANT_PREFIX
-            style = "class:transcript.tool.summary.prefix.running.dynamic"
-        elif error:
-            text = TranscriptGlyphs.ASSISTANT_PREFIX
-            style = "class:transcript.tool.prefix.error"
-        else:
-            text = TranscriptGlyphs.ASSISTANT_PREFIX
-            style = "class:transcript.tool.prefix.completed"
-        return TranscriptChunk(text, style)
-
-    @classmethod
-    def _common_agent_type(cls, entries: Sequence[_GroupedAgentEntry]) -> str | None:
-        agent_types = {
-            entry.agent_type.strip()
-            for entry in entries
-            if entry.agent_type.strip()
-        }
-        if len(agent_types) != 1:
-            return None
-        common = next(iter(agent_types))
-        if common.lower() == "agent":
-            return None
-        return f"{common} agents"
-
-    @classmethod
-    def _agent_label(cls, part: ToolPart) -> str:
-        label = ToolCallFormatter.header_label(part.tool, part.state)
-        if label.detail:
-            return f"{label.name}({label.detail})"
-        return label.name
-
-    @classmethod
-    def _agent_type(cls, part: ToolPart) -> str:
-        state = part.state
-        metadata = state.metadata if isinstance(state, (ToolStateRunning, ToolStateCompleted)) else None
-        parsed = ToolResultPreviewFormatter.parse_agent_result_metadata(metadata)
-        if parsed is not None and parsed.agent_type.strip():
-            return parsed.agent_type.strip()
-        detail = ToolCallFormatter._string_value(part.state.input, "subagent_type")
-        return detail or "Agent"
-
-    @classmethod
-    def _running_status_text(cls, part: ToolPart, *, width: int) -> str:
-        state = part.state
-        metadata = state.metadata if isinstance(state, ToolStateRunning) else None
-        parsed = ToolResultPreviewFormatter.parse_agent_result_metadata(metadata)
-        output_file = (parsed.output_file or "").strip() if parsed is not None else ""
-        if not output_file:
-            return ""
-        messages = _AGENT_OUTPUT_READER.read_agent_messages(output_file)
-        if not messages:
-            return ""
-        nested_blocks = TranscriptBlockBuilder.build(
-            list(messages[-3:]),
-            width=max(width - 5, 18),
-            collapse_tool_groups=False,
-        )
-        for block in reversed(nested_blocks):
-            if block.kind != "tool":
-                continue
-            for line in block.lines:
-                text = line.plain_text.strip()
-                if text:
-                    return text
-        return ""
 
 
 class BashToolRenderer:
@@ -3026,7 +2807,7 @@ class FileCreateToolRenderer:
         if not text:
             return [TranscriptLineFactory.single_style_line("", "class:transcript.tool.body")]
         if TuiThemeCatalog.syntax_highlighting_disabled():
-            return RichStyleAdapter.renderable_to_transcript_lines(
+            return RichStyleAdapter.renderable_to_message_lines(
                 render_markdown(text),
                 width=max(width, 1),
                 fallback_style="class:transcript.tool.body",
@@ -3036,7 +2817,7 @@ class FileCreateToolRenderer:
             lexer_name = Syntax.guess_lexer(normalized_path, text) or "text"
         except Exception:
             lexer_name = "text"
-        return RichStyleAdapter.renderable_to_transcript_lines(
+        return RichStyleAdapter.renderable_to_message_lines(
             Syntax(
                 text.rstrip("\n"),
                 lexer_name,
@@ -3522,7 +3303,7 @@ class FileUpdateToolRenderer:
             lexer_name = Syntax.guess_lexer(normalized_path, text) or "text"
         except Exception:
             lexer_name = "text"
-        rendered_lines = RichStyleAdapter.renderable_to_transcript_lines(
+        rendered_lines = RichStyleAdapter.renderable_to_message_lines(
             Syntax(
                 text,
                 lexer_name,
@@ -3845,7 +3626,7 @@ class SearchReadTranscriptFormatter:
                     group.append(part)
                     continue
                 return None
-            if isinstance(part, ReasoningPart) and part.text.strip():
+            if isinstance(part, ReasoningPart):
                 return None
             if isinstance(part, TextPart) and part.text.strip():
                 return None
@@ -3885,6 +3666,12 @@ class SearchReadTranscriptFormatter:
                 expanded_lines=tuple(cls._expanded_lines(group)),
             )
         if not is_active_group:
+            expanded_lines = tuple(cls._expanded_lines(group))
+            return _CollapsedToolGroupRender(
+                summary_lines=expanded_lines,
+                expanded_lines=expanded_lines,
+            )
+        if cls._prefer_real_rows_for_active_bash_group(counted_group):
             expanded_lines = tuple(cls._expanded_lines(group))
             return _CollapsedToolGroupRender(
                 summary_lines=expanded_lines,
@@ -3971,6 +3758,19 @@ class SearchReadTranscriptFormatter:
             if tool_name not in allowed_tools:
                 return False
         return len(counted_group) >= 2
+
+    @classmethod
+    def _prefer_real_rows_for_active_bash_group(
+            cls,
+            counted_group: list[ToolPart],
+    ) -> bool:
+        if len(counted_group) < 2:
+            return False
+        bash_tool = Constants.ToolNames.BASH.lower()
+        for part in counted_group:
+            if (part.tool or "").strip().lower() != bash_tool:
+                return False
+        return True
 
     @staticmethod
     def _expanded_lines(group: list[ToolPart]) -> list[TranscriptLine]:
@@ -4150,7 +3950,7 @@ class TeammateTranscriptFormatter:
             )
             if normalized_markup is None:
                 continue
-            rendered_lines = RichStyleAdapter.renderable_to_transcript_lines(
+            rendered_lines = RichStyleAdapter.renderable_to_message_lines(
                     render_teammate_messages(normalized_markup),
                     width=max(width or 120, 20),
                     fallback_style="class:transcript.team.body.text",
@@ -4313,7 +4113,7 @@ class ToolPreviewStyleMapper:
 
 class RichStyleAdapter:
     @staticmethod
-    def renderable_to_transcript_lines(
+    def renderable_to_message_lines(
             renderable,
             *,
             width: int,
@@ -4326,7 +4126,7 @@ class RichStyleAdapter:
             new_lines=False,
         )
         return [
-            RichStyleAdapter.render_segments_to_transcript_line(
+            RichStyleAdapter.render_segments_to_message_line(
                 segments,
                 fallback_style=fallback_style,
             )
@@ -4334,7 +4134,7 @@ class RichStyleAdapter:
         ]
 
     @staticmethod
-    def render_segments_to_transcript_line(
+    def render_segments_to_message_line(
             segments: list[Segment],
             *,
             fallback_style: str,
@@ -4359,13 +4159,13 @@ class RichStyleAdapter:
         return TranscriptLineFactory.single_style_line("", fallback_style)
 
     @staticmethod
-    def to_transcript_line(
+    def to_message_line(
             segments: list[Segment],
             *,
             fallback_style: str,
             first_prefix_style: str,
     ) -> TranscriptLine:
-        line = RichStyleAdapter.render_segments_to_transcript_line(
+        line = RichStyleAdapter.render_segments_to_message_line(
             segments,
             fallback_style=fallback_style,
         )
@@ -4434,7 +4234,7 @@ class RichStyleAdapter:
         return trimmed
 
 
-def build_transcript_blocks(
+def build_message_blocks(
         messages: list[MessageWithParts],
         *,
         revert: SessionRevert | None = None,
@@ -4450,8 +4250,7 @@ def build_transcript_blocks(
         tail_collapsed_group_active=tail_collapsed_group_active,
     )
 
-
-def build_transcript_text(
+def build_message_surface_text(
         messages: list[MessageWithParts],
         *,
         revert: SessionRevert | None = None,

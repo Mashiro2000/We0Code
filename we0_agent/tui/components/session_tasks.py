@@ -11,11 +11,13 @@ from we0_agent.core.session.status import SessionStatus
 from we0_agent.tui.activity_status import format_activity_duration
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.components.sidebar import TaskSidebarFormatter
-from we0_agent.tui.components.transcript import BusyTranscriptFormatter
+from we0_agent.tui.components.message_surface import BusyTranscriptFormatter
 from we0_agent.tui.models import ReplViewState, SessionTaskPreviewItem, TranscriptChunk, TranscriptLine
 from we0_agent.tui.spinner_verbs import SPINNER_VERBS, TURN_COMPLETION_VERBS
 from we0_agent.tui.tasks.models import TaskItem, TaskSnapshot
 from we0_agent.tui.tasks.store import TaskStore
+from we0_agent.tui.task_preview_status import TaskPreviewStatusFormatter
+from we0_agent.tui.teammate_colors import resolve_teammate_display_color
 from we0_agent.tui.theme_tokens import resolve_teammate_color
 
 _DETAIL_READER = TaskStore(
@@ -71,12 +73,25 @@ class SpinnerTaskFormatter:
         if not tasks:
             return []
         render_width = width or max(shutil.get_terminal_size((120, 40)).columns - 6, 20)
-        visible = tasks[: SpinnerTaskFormatter._MAX_VISIBLE_TASKS]
+        ordered = sorted(
+            tasks,
+            key=lambda item: TaskPreviewStatusFormatter.sort_key(
+                task_id=item.id,
+                status=item.status,
+                blocked_by=item.blocked_by,
+            ),
+        )
+        open_blocks = SpinnerTaskFormatter._open_blocks_by_task_id(ordered)
+        visible = ordered[: SpinnerTaskFormatter._MAX_VISIBLE_TASKS]
         rows: list[TranscriptLine] = [
-            SpinnerTaskFormatter._line_for_task(task, width=render_width)
+            SpinnerTaskFormatter._line_for_task(
+                task,
+                width=render_width,
+                blocks=open_blocks.get(task.id, ()),
+            )
             for task in visible
         ]
-        hidden = len(tasks) - len(visible)
+        hidden = len(ordered) - len(visible)
         if hidden > 0:
             rows.append(
                 TranscriptLine(
@@ -89,9 +104,16 @@ class SpinnerTaskFormatter:
         return rows
 
     @staticmethod
-    def _line_for_task(task: SessionTaskPreviewItem, *, width: int) -> TranscriptLine:
-        icon, icon_style, text_style = SpinnerTaskFormatter._row_styles(task)
-        detail = SpinnerTaskFormatter._detail_text(task)
+    def _line_for_task(
+            task: SessionTaskPreviewItem,
+            *,
+            width: int,
+            blocks: tuple[str, ...] = (),
+    ) -> TranscriptLine:
+        icon, icon_style, text_style, detail_style = SpinnerTaskFormatter._row_styles(
+            task,
+        )
+        detail = SpinnerTaskFormatter._detail_text(task, blocks=blocks)
         prefix = f"{icon} "
         detail_suffix = f" › {detail}" if detail else ""
         available_width = max(width - get_cwidth(prefix), 8)
@@ -105,27 +127,75 @@ class SpinnerTaskFormatter:
             TranscriptChunk(subject, text_style),
         ]
         if detail_suffix:
-            chunks.append(TranscriptChunk(detail_suffix, "class:transcript.spinner.task.meta"))
+            chunks.append(TranscriptChunk(detail_suffix, detail_style))
         return TranscriptLine(chunks=tuple(chunks))
 
     @staticmethod
-    def _detail_text(task: SessionTaskPreviewItem) -> str:
-        if task.blocked_by:
-            blockers = ", ".join(f"#{task_id}" for task_id in task.blocked_by)
-            return f"blocked by {blockers}"
-        return ""
+    def _detail_text(
+            task: SessionTaskPreviewItem,
+            *,
+            blocks: tuple[str, ...] = (),
+    ) -> str:
+        return TaskPreviewStatusFormatter.detail_text(
+            blocked_by=task.blocked_by,
+            blocks=blocks,
+        )
 
     @staticmethod
     def _row_styles(
             task: SessionTaskPreviewItem,
-    ) -> tuple[str, str, str]:
-        if task.status == "completed":
-            return ("✔", "class:transcript.spinner.task.completed", "class:transcript.spinner.task.completed")
-        if task.status == "in_progress":
-            return ("■", "class:transcript.spinner.task.running", "class:transcript.spinner.task.running")
-        if task.blocked_by:
-            return ("◻", "class:transcript.spinner.task.pending", "class:transcript.spinner.task.pending")
-        return ("◻", "class:transcript.spinner.task.pending", "class:transcript.spinner.task.pending")
+    ) -> tuple[str, str, str, str]:
+        presentation = TaskPreviewStatusFormatter.presentation(
+            status=task.status,
+            blocked_by=task.blocked_by,
+        )
+        if presentation.variant == "completed":
+            return (
+                presentation.symbol,
+                "class:transcript.spinner.task.completed",
+                "class:transcript.spinner.task.completed",
+                "class:transcript.spinner.task.meta",
+            )
+        if presentation.variant == "running":
+            return (
+                presentation.symbol,
+                "class:transcript.spinner.task.running",
+                "class:transcript.spinner.task.running",
+                "class:transcript.spinner.task.meta",
+            )
+        if presentation.variant == "blocked":
+            return (
+                presentation.symbol,
+                "class:transcript.spinner.task.warning",
+                "class:transcript.spinner.task.warning",
+                "class:transcript.spinner.task.warning",
+            )
+        return (
+            presentation.symbol,
+            "class:transcript.spinner.task.pending",
+            "class:transcript.spinner.task.pending",
+            "class:transcript.spinner.task.meta",
+        )
+
+    @staticmethod
+    def _open_blocks_by_task_id(
+            tasks: list[SessionTaskPreviewItem],
+    ) -> dict[str, tuple[str, ...]]:
+        open_blocks: dict[str, list[str]] = {}
+        for task in tasks:
+            if task.status == "completed":
+                continue
+            for blocker_id in task.blocked_by:
+                open_blocks.setdefault(blocker_id, []).append(task.id)
+        return {
+            task_id: tuple(
+                sorted(
+                    blocked_ids,
+                    key=TaskPreviewStatusFormatter.task_id_key,
+                )
+            )
+            for task_id, blocked_ids in open_blocks.items()
+        }
 
     @staticmethod
     def _truncate(text: str, *, width: int) -> str:
@@ -563,28 +633,21 @@ class TeammateTreeFormatter:
 
     @staticmethod
     def _teammate_label_style(item: TaskItem, *, selected: bool, viewed: bool) -> str:
+        color = TeammateTreeFormatter._teammate_color(item) or resolve_teammate_color("cyan")
         del viewed
         if selected:
-            return "class:transcript.team.selected"
-        color = TeammateTreeFormatter._teammate_color(item) or resolve_teammate_color("cyan")
+            return f"class:transcript.team.selected fg:{color}" if color else "class:transcript.team.selected"
         if color:
             return f"fg:{color}"
         return "class:transcript.team.label"
 
     @staticmethod
     def _teammate_color(item: TaskItem) -> str:
-        session_id = item.session_id.strip()
-        if session_id:
-            teammate = teammate_manager.get_teammate(session_id)
-            if teammate is not None and (teammate.color or "").strip():
-                return resolve_teammate_color((teammate.color or "").strip())
-        team_name = item.team_name.strip()
-        owner_name = item.owner_name.strip().lstrip("@")
-        if team_name and owner_name:
-            teammate = teammate_manager.get_by_name(team_name, owner_name)
-            if teammate is not None and (teammate.color or "").strip():
-                return resolve_teammate_color((teammate.color or "").strip())
-        return ""
+        return resolve_teammate_display_color(
+            session_id=item.session_id,
+            team_name=item.team_name,
+            agent_name=item.owner_name,
+        )
 
     @staticmethod
     def _is_hidden_item(item: TaskItem) -> bool:
@@ -680,7 +743,7 @@ class TeammateTreeFormatter:
         snapshot = state.sidebar.task_snapshot
         if snapshot is None or not state.sidebar.viewer_active:
             return ""
-        viewed_session_id = state.sidebar.viewed_transcript_session_id.strip()
+        viewed_session_id = state.sidebar.viewed_session_id.strip()
         if viewed_session_id:
             for item in snapshot.items:
                 if item.session_id.strip() != viewed_session_id:

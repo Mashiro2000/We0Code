@@ -27,7 +27,6 @@ from we0_agent.core.project.bootstrap import (
     instance_bootstrap_background,
     instance_bootstrap_foreground,
 )
-from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.question.question import Question
 from we0_agent.core.session.foreground_session import foreground_session_store
@@ -39,14 +38,17 @@ from we0_agent.core.session.btw import BtwResult, ask_btw
 from we0_agent.core.session.task import TaskSession
 from we0_agent.core.skills.skills_scanner import skill_scanner
 from we0_agent.core.session.prompt import SessionPrompt
-from we0_agent.core.session.session import Session, SessionHistoryStats
+from we0_agent.core.session.session import Session
 from we0_agent.core.session.status import SessionStatus
 from we0_agent.core.storage import db as storage_db
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.backend import CommandPaletteEntry, ModelPickerEntry
 from we0_agent.tui.components.sidebar import TaskSidebarFormatter
-from we0_agent.tui.components.transcript_lines import build_transcript_blocks, build_transcript_text
+from we0_agent.tui.components.message_surface_lines import (
+    build_message_blocks,
+    build_message_surface_text,
+)
 from we0_agent.tui.clipboard import ImagePayload
 from we0_agent.tui.models import (
     EditableQueuedUserInputRecall,
@@ -94,14 +96,14 @@ class BackendSnapshot:
     pending_question: QuestionAskedPayload | None
     log_path: str = ""
     permission_mode: PermissionModeLabel = "ask"
-    transcript_blocks: list[TranscriptBlock] = field(default_factory=list)
+    message_blocks: list[TranscriptBlock] = field(default_factory=list)
     pending_permissions: list[PermissionRequest] = field(default_factory=list)
     pending_questions: list[QuestionAskedPayload] = field(default_factory=list)
     task_snapshot: TaskSnapshot | None = None
     session_tasks: tuple[SessionTaskPreviewItem, ...] = ()
     pending_teammate_notices: tuple[PendingTeammateNotice, ...] = ()
     teammate_parent_session_available: bool = False
-    viewed_transcript_session_id: str | None = None
+    viewed_session_id: str | None = None
     viewed_team_mode: str = ""
     last_user_agent: str | None = None
 
@@ -168,10 +170,10 @@ class _SessionTaskPreviewBuilder:
 
 
 @dataclass(slots=True, frozen=True)
-class _TranscriptSnapshotCache:
+class _MessageSurfaceSnapshotCache:
     key: tuple[object, ...]
     transcript: str
-    transcript_blocks: list[TranscriptBlock]
+    message_blocks: list[TranscriptBlock]
 
 
 class _TaskSnapshotInterruptAdapter:
@@ -642,7 +644,7 @@ class TuiBackendAdapter:
         self._queue_wakeup = asyncio.Event()
         self._submit_lock = asyncio.Lock()
         self._last_shell_result: str | None = None
-        self._transcript_snapshot_cache: _TranscriptSnapshotCache | None = None
+        self._message_surface_snapshot_cache: _MessageSurfaceSnapshotCache | None = None
 
     @property
     def session_id(self) -> str | None:
@@ -1137,10 +1139,10 @@ class TuiBackendAdapter:
     async def snapshot(self, *, width: int = 120, viewed_session_id: str | None = None) -> BackendSnapshot:
         session_id = self._shell.session_id
         requested_viewed_session_id = (viewed_session_id or "").strip() or None
-        resolved_viewed_session_id = requested_viewed_session_id or self._viewed_transcript_session_id(session_id)
+        resolved_viewed_session_id = requested_viewed_session_id or self._viewed_session_id(session_id)
         transcript_session_id = resolved_viewed_session_id or session_id
         status = SessionStatus.get(session_id).type if session_id else "idle"
-        transcript, transcript_blocks = await self._render_transcript_snapshot(
+        transcript, message_blocks = await self._render_message_surface_snapshot(
             transcript_session_id=transcript_session_id,
             width=width,
             tail_collapsed_group_active=status == "busy",
@@ -1178,7 +1180,7 @@ class TuiBackendAdapter:
             status_label=status,
             permission_mode=permission_mode,
             transcript=transcript,
-            transcript_blocks=transcript_blocks,
+            message_blocks=message_blocks,
             context_tokens=tokens,
             tasks=tasks.body,
             task_count=tasks.count,
@@ -1193,7 +1195,7 @@ class TuiBackendAdapter:
             session_tasks=session_tasks,
             pending_teammate_notices=pending_teammate_notices,
             teammate_parent_session_available=teammate_parent_session_available,
-            viewed_transcript_session_id=resolved_viewed_session_id,
+            viewed_session_id=resolved_viewed_session_id,
             viewed_team_mode=viewed_team_mode,
             last_user_agent=last_user_agent,
         )
@@ -1237,7 +1239,7 @@ class TuiBackendAdapter:
             return "acceptEdits"
         return "default"
 
-    async def _render_transcript_snapshot(
+    async def _render_message_surface_snapshot(
             self,
             *,
             transcript_session_id: str | None,
@@ -1245,7 +1247,7 @@ class TuiBackendAdapter:
             tail_collapsed_group_active: bool,
     ) -> tuple[str, list[TranscriptBlock]]:
         if not transcript_session_id:
-            self._transcript_snapshot_cache = None
+            self._message_surface_snapshot_cache = None
             return "", []
         history_stats = await Session.history_stats(transcript_session_id)
         revert = await self._current_revert(transcript_session_id)
@@ -1255,31 +1257,31 @@ class TuiBackendAdapter:
             history_stats,
             revert.model_dump_json() if revert is not None else "",
         )
-        cached = self._transcript_snapshot_cache
+        cached = self._message_surface_snapshot_cache
         if cached is not None and cached.key == base_cache_key:
-            return cached.transcript, cached.transcript_blocks
+            return cached.transcript, cached.message_blocks
 
         messages = await Session.stream_messages(transcript_session_id)
-        transcript_blocks = await self._render_transcript_blocks(
+        message_blocks = await self._render_message_blocks(
             messages,
             revert=revert,
             session_id=transcript_session_id,
             width=width,
             tail_collapsed_group_active=tail_collapsed_group_active,
         )
-        transcript = build_transcript_text(
+        transcript = build_message_surface_text(
             messages,
             revert=revert,
             session_id=transcript_session_id,
             width=width,
             tail_collapsed_group_active=tail_collapsed_group_active,
         )
-        self._transcript_snapshot_cache = _TranscriptSnapshotCache(
+        self._message_surface_snapshot_cache = _MessageSurfaceSnapshotCache(
             key=base_cache_key,
             transcript=transcript,
-            transcript_blocks=transcript_blocks,
+            message_blocks=message_blocks,
         )
-        return transcript, transcript_blocks
+        return transcript, message_blocks
 
     @staticmethod
     def _pending_teammate_notices(
@@ -1465,7 +1467,7 @@ class TuiBackendAdapter:
                 return (row.title or "").strip()
         return ""
 
-    async def _render_transcript_blocks(
+    async def _render_message_blocks(
             self,
             messages: list,
             *,
@@ -1474,7 +1476,7 @@ class TuiBackendAdapter:
             width: int,
             tail_collapsed_group_active: bool = False,
     ) -> list[TranscriptBlock]:
-        return build_transcript_blocks(
+        return build_message_blocks(
             messages,
             revert=revert,
             session_id=session_id,
@@ -1491,7 +1493,7 @@ class TuiBackendAdapter:
         return Session.from_row(row).revert
 
     @staticmethod
-    def _viewed_transcript_session_id(session_id: str | None) -> str | None:
+    def _viewed_session_id(session_id: str | None) -> str | None:
         normalized_session_id = (session_id or "").strip()
         if not normalized_session_id:
             return None
@@ -1532,29 +1534,6 @@ class TuiBackendAdapter:
             count=len(snapshot.items),
             snapshot=snapshot,
         )
-
-    def _format_shell_result(
-            self,
-            *,
-            command: str,
-            stdout: str,
-            stderr: str,
-            exit_code: int,
-    ) -> str:
-        lines = [f"$ {command}", f"exit_code: {exit_code}"]
-        if stdout.strip():
-            stdout_lines = stdout.strip().splitlines()
-            lines.append("stdout:")
-            lines.extend(stdout_lines[:8])
-            if len(stdout_lines) > 8:
-                lines.append(f"... {len(stdout_lines) - 8} more stdout lines")
-        if stderr.strip():
-            stderr_lines = stderr.strip().splitlines()
-            lines.append("stderr:")
-            lines.extend(stderr_lines[:8])
-            if len(stderr_lines) > 8:
-                lines.append(f"... {len(stderr_lines) - 8} more stderr lines")
-        return "\n".join(lines)
 
     def _first_pending_permission(self, session_id: str | None) -> PermissionRequest | None:
         pending = self._pending_permissions(session_id)

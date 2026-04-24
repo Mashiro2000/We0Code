@@ -15,7 +15,6 @@ from prompt_toolkit.completion import (
     Completion,
     FuzzyCompleter,
     WordCompleter,
-    merge_completers,
 )
 from prompt_toolkit.document import Document
 from pydantic import BaseModel, Field
@@ -141,8 +140,7 @@ def get_current_prompt_indicator() -> tuple[PromptMode, PromptStatus]:
 
 
 def set_thinking_stream_enabled(enabled: bool, *, persist: bool = False) -> None:
-    del persist
-    _set_thinking_enabled(enabled, persist=False)
+    _set_thinking_enabled(enabled, persist=persist)
 
 
 def get_thinking_stream_enabled() -> bool:

@@ -30,6 +30,7 @@ from we0_agent.tui.prompt_local_panel import (
     PromptLocalPanelLine,
     PromptLocalPanelSpec,
 )
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 
 ProviderView = Literal[
     "list",
@@ -465,6 +466,7 @@ class ProviderPanel:
         self._view: ProviderView = "list"
         self._selected_action_index = 0
         self._selected_model_index = 0
+        self._model_window_start = 0
         self._selected_model_detail_action_index = 0
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
@@ -548,6 +550,7 @@ class ProviderPanel:
         self._view = "list"
         self._selected_action_index = 0
         self._selected_model_index = 0
+        self._model_window_start = 0
         self._selected_model_detail_action_index = 0
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
@@ -569,6 +572,7 @@ class ProviderPanel:
         self._view = "list"
         self._selected_action_index = 0
         self._selected_model_index = 0
+        self._model_window_start = 0
         self._selected_model_detail_action_index = 0
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = 0
@@ -653,6 +657,12 @@ class ProviderPanel:
         if not models:
             return
         self._selected_model_index = max(0, min(len(models) - 1, self._selected_model_index + delta))
+        self._model_window_start = FixedWindowViewport.next_start(
+            total_items=len(models),
+            focus_index=self._selected_model_index,
+            current_start=self._model_window_start,
+            max_visible=10,
+        )
 
     def open_detail(self) -> None:
         self._hide_api_key_reveal()
@@ -738,6 +748,7 @@ class ProviderPanel:
             self._view = "models"
             self._model_search.reset()
             self._selected_model_index = 0
+            self._model_window_start = 0
             return
         if action == "fetch":
             await self._fetch_models(item)
@@ -994,6 +1005,12 @@ class ProviderPanel:
             self._ensure_selection()
             return
         search.deactivate()
+
+    def set_search_query(self, query: str) -> None:
+        if not self.is_searchable:
+            return
+        self._current_search_state().query = query
+        self._ensure_selection()
 
     def resume_search_backspace(self) -> bool:
         if not self.is_searchable:
@@ -1296,6 +1313,7 @@ class ProviderPanel:
     def _restore_save_restore_state(self, state: ProviderPanelSaveRestoreState) -> None:
         self._selected_action_index = 0
         self._selected_model_index = 0
+        self._model_window_start = 0
         self._selected_model_detail_action_index = 0
         self._selected_feature_index = 0
         self._selected_provider_edit_field_index = state.provider_edit_field_index
@@ -1422,6 +1440,7 @@ class ProviderPanel:
             self._view,
             self._selected_action_index,
             self._selected_model_index,
+            self._model_window_start,
             self._selected_model_detail_action_index,
             self._selected_feature_index,
             self._selected_provider_edit_field_index,
@@ -1564,10 +1583,17 @@ class ProviderPanel:
             models = self._visible_models(item) if item is not None else ()
             if not models:
                 self._selected_model_index = 0
+                self._model_window_start = 0
                 if self._view in {"model_detail", "model_features"}:
                     self._view = "models"
             else:
                 self._selected_model_index = min(self._selected_model_index, len(models) - 1)
+                self._model_window_start = FixedWindowViewport.next_start(
+                    total_items=len(models),
+                    focus_index=self._selected_model_index,
+                    current_start=self._model_window_start,
+                    max_visible=10,
+                )
         if self._view == "model_detail":
             actions = self._model_detail_actions()
             if not actions:
@@ -1889,6 +1915,9 @@ class ProviderPanel:
             ),
         ))
         lines.append(("", ""))
+        has_above = False
+        has_below = False
+        first_item_line_index: int | None = None
         if not models:
             message = "  No models configured"
             if self._model_search.has_query:
@@ -1896,15 +1925,15 @@ class ProviderPanel:
             lines.append((themed_style("subtle"), message))
         else:
             number_width = max(len(str(len(models))), 1)
-            scrollable = len(models) > 10
-            windowed_models, has_above, has_below = _windowed_items(
+            windowed_models, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
                 list(models),
-                self._selected_model_index,
+                focus_index=self._selected_model_index,
+                current_start=self._model_window_start,
                 max_visible=10,
             )
-            if scrollable:
-                lines.append((themed_style("subtle"), "  ↑") if has_above else ("", ""))
             for index, model in windowed_models:
+                if first_item_line_index is None:
+                    first_item_line_index = len(lines)
                 focused = self._selected_model_index == index
                 status = _model_status_text(model.enabled)
                 prefix_style = themed_style("accent", bold=True) if focused else themed_style("inactive")
@@ -1927,8 +1956,6 @@ class ProviderPanel:
                 )
                 if focused:
                     focus_line = len(lines) - 1
-            if scrollable:
-                lines.append((themed_style("subtle"), "  ↓") if has_below else ("", ""))
         return _compose_panel(
             width=width,
             height=height,
@@ -1936,7 +1963,9 @@ class ProviderPanel:
             lines=lines,
             hint="↑↓ to navigate · Enter to inspect · / to search · Ctrl-S to save · Esc to back",
             focus_line=focus_line,
-            pinned_top_line_count=SEARCH_BOX_LINE_COUNT,
+            hidden_above=has_above if models else False,
+            hidden_below=has_below if models else False,
+            pinned_top_line_count=first_item_line_index if first_item_line_index is not None else SEARCH_BOX_LINE_COUNT,
         )
 
     def _render_custom_provider(self, *, width: int, height: int, toast_text: str) -> FormattedText:
@@ -2770,16 +2799,16 @@ class ProviderPanel:
         item: ProviderPanelItem | None,
     ) -> tuple[ProviderPanelModelItem, ...]:
         visible_models = [
-            model
-            for model in self._effective_models(item)
+            (index, model)
+            for index, model in enumerate(self._effective_models(item))
             if self._model_search.matches(
                 model.model_id,
                 _model_status_text(model.enabled),
                 "enabled" if model.enabled else "disabled",
             )
         ]
-        visible_models.sort(key=lambda model: (not model.enabled, model.model_id))
-        return tuple(visible_models)
+        visible_models.sort(key=lambda entry: (not entry[1].enabled, entry[0]))
+        return tuple(model for _index, model in visible_models)
 
     def _visible_feature_choices(self) -> tuple[ModelFeature, ...]:
         return tuple(
@@ -3136,6 +3165,8 @@ def _compose_panel(
     hint: str,
     focus_line: int | None = None,
     pinned_top_line_count: int = 0,
+    hidden_above: bool = False,
+    hidden_below: bool = False,
 ) -> FormattedText:
     return PromptLocalPanelFormatter.compose(
         spec=PromptLocalPanelSpec(
@@ -3145,23 +3176,11 @@ def _compose_panel(
             hint=hint,
             focus_line=focus_line,
             pinned_top_line_count=pinned_top_line_count,
+            hidden_above=hidden_above,
+            hidden_below=hidden_below,
         ),
         input_frame=input_frame,
     )
-
-
-def _windowed_items[T](
-    items: list[T],
-    focus_index: int,
-    *,
-    max_visible: int,
-) -> tuple[list[tuple[int, T]], bool, bool]:
-    if len(items) <= max_visible:
-        return list(enumerate(items)), False, False
-    bounded_focus = max(0, min(focus_index, len(items) - 1))
-    start = min(max(bounded_focus - max_visible + 1, 0), len(items) - max_visible)
-    end = start + max_visible
-    return list(enumerate(items[start:end], start=start)), start > 0, end < len(items)
 
 
 def _formatted_text_line_count(value: FormattedText) -> int:

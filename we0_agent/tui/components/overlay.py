@@ -8,25 +8,19 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.utils import get_cwidth
 
 from we0_agent.common.settings.ui_theme import ThemeSetting
-from we0_agent.tui.components.transcript_lines import _word_diff_opcodes
+from we0_agent.tui.components.message_surface_lines import _word_diff_opcodes
 from we0_agent.tui.models import OverlayItem, OverlayState, TranscriptChunk, TranscriptLine
 from we0_agent.tui.panel_search import (
-    SEARCH_BOX_LINE_COUNT,
     PanelSearchRenderer,
     PanelSearchState,
 )
-from we0_agent.tui.prompt_local_panel import (
-    PromptLocalPanelFormatter,
-    PromptLocalPanelLine,
-    PromptLocalPanelSpec,
-)
+from we0_agent.tui.prompt_local_panel import PromptLocalPanelLine
 from we0_agent.tui.theme import ThemePalette, TuiThemeCatalog
 from we0_agent.tui.theme_tokens import style as themed_style
+from we0_agent.tui.viewport_lines import FixedWindowViewport, ViewportLineScroller
 
 
-_MODEL_PICKER_HEADER_LINE_COUNT = 3
 _MODEL_PICKER_MAX_VISIBLE_ITEMS = 10
-_PROMPT_LOCAL_MODEL_PICKER_MAX_VISIBLE_ITEMS = 6
 _THEME_PICKER_PREVIEW_SAMPLE = (
     "function greet() {",
     '  console.log("Hello, World!");',
@@ -64,8 +58,6 @@ class OverlayChromeFormatter:
             return f" {title} "
         if overlay.kind == "theme_picker":
             return f" {title} "
-        if overlay.kind == "history_search":
-            return f" {title}  ·  recent prompts "
         if overlay.kind == "rewind_mode":
             return f" {title} "
         if overlay.kind == "permission":
@@ -160,7 +152,7 @@ def render_overlay_formatted_text(overlay: OverlayState) -> FormattedText:
 
     if overlay.items:
         _append_blank_line(fragments)
-        _append_line(fragments, "Options", "class:overlay.section")
+        # _append_line(fragments, "Options", "class:overlay.section")
         for index, item in enumerate(overlay.items):
             _append_blank_line(fragments)
             fragments.extend(
@@ -197,7 +189,7 @@ def render_model_picker_panel_formatted_text(
     if not overlay.visible or overlay.kind != "model_picker":
         return FormattedText([])
 
-    lines, focus_line = _render_model_picker_lines(
+    lines, focus_line, has_above, has_below, content_pinned_top_line_count = _render_model_picker_lines(
         overlay,
         width=width,
         include_search_box=include_search_box,
@@ -206,14 +198,12 @@ def render_model_picker_panel_formatted_text(
         lines=lines,
         max_lines=max(height, 1),
         focus_line=focus_line,
+        hidden_above=has_above,
+        hidden_below=has_below,
         pinned_top_line_count=(
             pinned_top_line_count
             if pinned_top_line_count is not None
-            else min(
-                (SEARCH_BOX_LINE_COUNT if include_search_box else 0)
-                + _MODEL_PICKER_HEADER_LINE_COUNT,
-                max(height, 1),
-            )
+            else min(content_pinned_top_line_count, max(height, 1))
         ),
     )
     fragments: list[tuple[str, str]] = []
@@ -230,55 +220,13 @@ def model_picker_body_line_count(
         width: int,
         include_search_box: bool = True,
 ) -> int:
-    lines, _focus_line = _render_model_picker_lines(
+    lines, _focus_line, _has_above, _has_below, _pinned_top_line_count = _render_model_picker_lines(
         overlay,
         width=width,
         include_search_box=include_search_box,
     )
-    return len(lines)
-
-
-def render_prompt_local_model_picker_formatted_text(
-        overlay: OverlayState,
-        *,
-        width: int,
-        height: int,
-) -> FormattedText:
-    if not overlay.visible or overlay.kind != "model_picker":
-        return FormattedText([])
-
-    compact_search = height <= 11
-    lines, focus_line = _render_prompt_local_model_picker_lines(
-        overlay,
-        width=width,
-        compact_search=compact_search,
-    )
-    return PromptLocalPanelFormatter.compose(
-        spec=PromptLocalPanelSpec(
-            width=max(width, 1),
-            height=max(height, 1),
-            lines=lines,
-            hint="Enter to select · / to search · Esc to cancel",
-            focus_line=focus_line,
-            pinned_top_line_count=4 if compact_search else SEARCH_BOX_LINE_COUNT,
-        ),
-    )
-
-
-def prompt_local_model_picker_preferred_height(
-        overlay: OverlayState,
-        *,
-        width: int,
-        max_height: int,
-) -> int:
-    if not overlay.visible or overlay.kind != "model_picker":
-        return 0
-    rendered = render_prompt_local_model_picker_formatted_text(
-        overlay,
-        width=width,
-        height=max(max_height, 1),
-    )
-    return max(1, min(_formatted_text_line_count(rendered), max(max_height, 1)))
+    marker_slots = 2 if len(overlay.items) > _MODEL_PICKER_MAX_VISIBLE_ITEMS else 0
+    return len(lines) + marker_slots
 
 
 def render_theme_picker_panel_formatted_text(
@@ -322,66 +270,12 @@ def theme_picker_body_line_count(
     return len(lines)
 
 
-def render_prompt_local_theme_picker_formatted_text(
-        overlay: OverlayState,
-        *,
-        width: int,
-        height: int,
-) -> FormattedText:
-    if not overlay.visible or overlay.kind != "theme_picker":
-        return FormattedText([])
-
-    lines, focus_line = _render_prompt_local_theme_picker_lines(
-        overlay,
-        width=width,
-        height=height,
-    )
-    return PromptLocalPanelFormatter.compose(
-        spec=PromptLocalPanelSpec(
-            width=max(width, 1),
-            height=max(height, 1),
-            lines=lines,
-            hint="Enter to select · Esc to cancel",
-            focus_line=focus_line,
-            pinned_top_line_count=4,
-        ),
-    )
-
-
-def prompt_local_theme_picker_preferred_height(
-        overlay: OverlayState,
-        *,
-        width: int,
-        max_height: int,
-) -> int:
-    if not overlay.visible or overlay.kind != "theme_picker":
-        return 0
-    rendered = render_prompt_local_theme_picker_formatted_text(
-        overlay,
-        width=width,
-        height=max(max_height, 1),
-    )
-    return max(1, min(_formatted_text_line_count(rendered), max(max_height, 1)))
-
-
 def render_prompt_local_picker_formatted_text(
         overlay: OverlayState,
         *,
         width: int,
         height: int,
 ) -> FormattedText:
-    if overlay.kind == "model_picker":
-        return render_prompt_local_model_picker_formatted_text(
-            overlay,
-            width=width,
-            height=height,
-        )
-    if overlay.kind == "theme_picker":
-        return render_prompt_local_theme_picker_formatted_text(
-            overlay,
-            width=width,
-            height=height,
-        )
     return render_overlay_formatted_text(overlay)
 
 
@@ -391,18 +285,6 @@ def prompt_local_picker_preferred_height(
         width: int,
         max_height: int,
 ) -> int:
-    if overlay.kind == "model_picker":
-        return prompt_local_model_picker_preferred_height(
-            overlay,
-            width=width,
-            max_height=max_height,
-        )
-    if overlay.kind == "theme_picker":
-        return prompt_local_theme_picker_preferred_height(
-            overlay,
-            width=width,
-            max_height=max_height,
-        )
     return 0
 
 
@@ -641,7 +523,7 @@ def _render_model_picker_lines(
         width: int,
         include_search_box: bool = True,
         max_visible_items: int = _MODEL_PICKER_MAX_VISIBLE_ITEMS,
-) -> tuple[list[PromptLocalPanelLine], int | None]:
+) -> tuple[list[PromptLocalPanelLine], int | None, bool, bool, int]:
     lines: list[PromptLocalPanelLine] = []
     if include_search_box:
         search_state = PanelSearchState(
@@ -654,20 +536,22 @@ def _render_model_picker_lines(
             state=search_state,
             placeholder="models",
         )
+    pinned_top_line_count = len(lines)
     lines.append((themed_style("text", bold=True), "  Enabled chat models"))
     lines.append((themed_style("inactive"), f"  {len(overlay.items)} shown"))
+    pinned_top_line_count += 2
 
     focus_line: int | None = None
+    has_above = False
+    has_below = False
     number_width = max(len(str(len(overlay.items))), 1) if overlay.items else 1
     if overlay.items:
-        scrollable = len(overlay.items) > max_visible_items
-        windowed_items, has_above, has_below = _windowed_picker_items(
+        windowed_items, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
             list(overlay.items),
-            overlay.selected_index,
+            focus_index=overlay.selected_index,
+            current_start=overlay.window_start,
             max_visible=max_visible_items,
         )
-        if scrollable:
-            lines.append((themed_style("subtle"), "  ↑") if has_above else ("", ""))
         for index, item in windowed_items:
             selected = index == overlay.selected_index
             num = str(index + 1).rjust(number_width)
@@ -691,100 +575,11 @@ def _render_model_picker_lines(
             lines.append(row)
             if selected:
                 focus_line = len(lines) - 1
-        if scrollable:
-            lines.append((themed_style("subtle"), "  ↓") if has_below else ("", ""))
     else:
         lines.append(("", ""))
         empty_message = overlay.body.strip() or "No enabled models available."
         lines.append((themed_style("subtle"), f"  {empty_message}"))
-    return lines, focus_line
-
-
-def _render_prompt_local_model_picker_lines(
-        overlay: OverlayState,
-        *,
-        width: int,
-        compact_search: bool = False,
-) -> tuple[list[PromptLocalPanelLine], int | None]:
-    lines: list[PromptLocalPanelLine] = []
-    search_state = PanelSearchState(
-        query=overlay.query,
-        active=overlay.search_active,
-    )
-    if compact_search:
-        _append_compact_search_box(
-            lines,
-            width=max(width, 24),
-            state=search_state,
-            placeholder="models",
-        )
-    else:
-        PanelSearchRenderer.append_search_box(
-            lines,
-            width=max(width, 24),
-            state=search_state,
-            placeholder="models",
-        )
-    lines.append(
-        (
-            themed_style("text", bold=True),
-            f"  {(overlay.title.strip() or 'Select model')}",
-        )
-    )
-    body_lines, focus_line = _render_model_picker_lines(
-        overlay,
-        width=width,
-        include_search_box=False,
-        max_visible_items=_PROMPT_LOCAL_MODEL_PICKER_MAX_VISIBLE_ITEMS,
-    )
-    if len(body_lines) >= 2:
-        lines.append(body_lines[1])
-        lines.extend(body_lines[2:])
-    else:
-        lines.extend(body_lines)
-    adjusted_focus_line = (
-        focus_line + (4 if compact_search else SEARCH_BOX_LINE_COUNT)
-        if focus_line is not None
-        else None
-    )
-    return lines, adjusted_focus_line
-
-
-def _append_compact_search_box(
-        lines: list[PromptLocalPanelLine],
-        *,
-        width: int,
-        state: PanelSearchState,
-        placeholder: str,
-) -> None:
-    inner_width = max(width - 6, 16)
-    content, is_placeholder = PanelSearchRenderer.search_content(
-        state,
-        placeholder=placeholder,
-    )
-    visible = PanelSearchRenderer._fit(content, inner_width - 4)
-    padding = max(inner_width - 4 - len(visible), 0)
-    border_style = themed_style("subtle")
-    content_style = themed_style("subtle") if is_placeholder else themed_style("inactive")
-    instruction_style = themed_style("subtle")
-
-    lines.append((border_style, f"  ╭{'─' * inner_width}╮"))
-    lines.append(
-        [
-            (border_style, "  │ "),
-            (content_style, "⌕ "),
-            (content_style, visible),
-            (content_style, " " * padding),
-            (border_style, " │"),
-        ]
-    )
-    lines.append((border_style, f"  ╰{'─' * inner_width}╯"))
-    lines.append(
-        (
-            instruction_style,
-            f"  {PanelSearchRenderer.instruction_text(state)}",
-        )
-    )
+    return lines, focus_line, has_above, has_below, pinned_top_line_count
 
 
 def _render_theme_picker_lines(
@@ -870,47 +665,6 @@ def _render_theme_picker_lines(
     return lines, focus_line
 
 
-def _render_prompt_local_theme_picker_lines(
-        overlay: OverlayState,
-        *,
-        width: int,
-        height: int,
-) -> tuple[list[PromptLocalPanelLine], int | None]:
-    del height
-    theme_lines, focus_line = _render_theme_picker_lines(overlay, width=width)
-    lines: list[PromptLocalPanelLine] = [
-        (
-            themed_style("accent", bold=True),
-            f"  {(overlay.title.strip() or 'Theme')}",
-        ),
-        ("", ""),
-    ]
-    for index, line in enumerate(theme_lines):
-        if index == 0:
-            continue
-        if index >= len(theme_lines) - 2:
-            continue
-        lines.append(_theme_picker_prompt_local_line(line))
-    adjusted_focus_line = focus_line + 2 if focus_line is not None else None
-    return lines, adjusted_focus_line
-
-
-def _theme_picker_prompt_local_line(line: _ThemePickerRenderLine) -> PromptLocalPanelLine:
-    if line.transcript_line is not None:
-        return [
-            (chunk.style or "", chunk.text)
-            for chunk in line.transcript_line.chunks
-        ]
-    return (line.style, line.text)
-
-
-def _formatted_text_line_count(text: FormattedText) -> int:
-    plain = "".join(fragment for _style, fragment, *_rest in text)
-    if not plain:
-        return 1
-    return plain.count("\n") + 1
-
-
 def _selected_theme_setting(overlay: OverlayState) -> ThemeSetting:
     if overlay.items and 0 <= overlay.selected_index < len(overlay.items):
         value = overlay.items[overlay.selected_index].value
@@ -968,40 +722,16 @@ def _scroll_theme_picker_lines(
         focus_line: int | None,
         pinned_top_line_count: int = 0,
 ) -> list[_ThemePickerRenderLine]:
-    if len(lines) <= max_lines:
-        return lines
-
-    effective_pinned_top_line_count = min(
-        max(pinned_top_line_count, 0),
-        max(max_lines - 1, 0),
+    return ViewportLineScroller.scroll(
+        lines,
+        max_lines=max_lines,
+        focus_line=focus_line,
+        pinned_top_line_count=pinned_top_line_count,
+        marker_factory=lambda direction, active: _ThemePickerRenderLine(
+            style=themed_style("subtle"),
+            text="  ↑" if active and direction == "up" else ("  ↓" if active else "   "),
+        ),
     )
-
-    if 0 < effective_pinned_top_line_count < max_lines:
-        pinned = lines[:effective_pinned_top_line_count]
-        body_lines = lines[effective_pinned_top_line_count:]
-        if not body_lines:
-            return pinned[:max_lines]
-        body_window = max_lines - effective_pinned_top_line_count
-        body_focus = None
-        if focus_line is not None and focus_line >= effective_pinned_top_line_count:
-            body_focus = focus_line - effective_pinned_top_line_count
-        body_visible = _scroll_theme_picker_lines(
-            lines=body_lines,
-            max_lines=body_window,
-            focus_line=body_focus,
-            pinned_top_line_count=0,
-        )
-        return list(pinned) + body_visible
-
-    target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-    start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-    end = start + max_lines
-    visible = list(lines[start:end])
-    if start > 0 and visible:
-        visible[0] = _ThemePickerRenderLine(style=themed_style("subtle"), text="  ↑")
-    if end < len(lines) and visible:
-        visible[-1] = _ThemePickerRenderLine(style=themed_style("subtle"), text="  ↓")
-    return visible
 
 
 def _build_theme_picker_preview_lines(
@@ -1322,56 +1052,22 @@ def _scroll_picker_lines(
         lines: list[PromptLocalPanelLine],
         max_lines: int,
         focus_line: int | None,
+        hidden_above: bool = False,
+        hidden_below: bool = False,
         pinned_top_line_count: int = 0,
 ) -> list[PromptLocalPanelLine]:
-    if len(lines) <= max_lines:
-        return lines
-
-    effective_pinned_top_line_count = min(
-        max(pinned_top_line_count, 0),
-        max(max_lines - 1, 0),
+    return ViewportLineScroller.scroll(
+        lines,
+        max_lines=max_lines,
+        focus_line=focus_line,
+        hidden_above=hidden_above,
+        hidden_below=hidden_below,
+        pinned_top_line_count=pinned_top_line_count,
+        marker_factory=lambda direction, active: (
+            themed_style("subtle"),
+            "  ↑" if active and direction == "up" else ("  ↓" if active else "   "),
+        ),
     )
-
-    if 0 < effective_pinned_top_line_count < max_lines:
-        pinned = lines[:effective_pinned_top_line_count]
-        body_lines = lines[effective_pinned_top_line_count:]
-        if not body_lines:
-            return pinned[:max_lines]
-        body_window = max_lines - effective_pinned_top_line_count
-        body_focus = None
-        if focus_line is not None and focus_line >= effective_pinned_top_line_count:
-            body_focus = focus_line - effective_pinned_top_line_count
-        body_visible = _scroll_picker_lines(
-            lines=body_lines,
-            max_lines=body_window,
-            focus_line=body_focus,
-            pinned_top_line_count=0,
-        )
-        return list(pinned) + body_visible
-
-    target = 0 if focus_line is None else max(0, min(focus_line, len(lines) - 1))
-    start = max(0, min(target - max_lines // 2, len(lines) - max_lines))
-    end = start + max_lines
-    visible = list(lines[start:end])
-    if start > 0 and visible:
-        visible[0] = (themed_style("subtle"), "  ↑")
-    if end < len(lines) and visible:
-        visible[-1] = (themed_style("subtle"), "  ↓")
-    return visible
-
-
-def _windowed_picker_items[T](
-        items: list[T],
-        focus_index: int,
-        *,
-        max_visible: int,
-) -> tuple[list[tuple[int, T]], bool, bool]:
-    if len(items) <= max_visible:
-        return list(enumerate(items)), False, False
-    bounded_focus = max(0, min(focus_index, len(items) - 1))
-    start = min(max(bounded_focus - max_visible + 1, 0), len(items) - max_visible)
-    end = start + max_visible
-    return list(enumerate(items[start:end], start=start)), start > 0, end < len(items)
 
 
 def _model_picker_line_fragments(

@@ -350,6 +350,34 @@ class Session:
             field: str,
             delta: str,
     ) -> None:
+        now = int(_time.time() * 1000)
+        row: Optional[PartRow] = None
+        async for db in get_session():
+            result = await db.execute(select(PartRow).where(col(PartRow.id) == part_id))
+            row = result.scalars().first()
+            if row is None:
+                continue
+
+            raw = _parse_json_blob(row.data)
+            if not isinstance(raw, dict):
+                raw = {}
+
+            current_value = raw.get(field)
+            if not isinstance(current_value, str):
+                current_value = ""
+            raw[field] = current_value + delta
+
+            stmt = (
+                sa_update(PartRow)
+                .where(col(PartRow.id) == part_id)
+                .values(
+                    data=json.dumps(raw, ensure_ascii=False),
+                    time_updated=now,
+                )
+            )
+            await db.execute(stmt)
+            await db.commit()
+
         await Bus.publish(BusEvents.MessagePartDelta, MessagePartDeltaPayload(
             session_id=session_id,
             message_id=message_id,

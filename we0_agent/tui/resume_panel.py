@@ -23,6 +23,7 @@ from we0_agent.tui.prompt_local_panel import (
     PromptLocalPanelSpec,
 )
 from we0_agent.tui.theme_tokens import style as themed_style
+from we0_agent.tui.viewport_lines import FixedWindowViewport
 
 
 @dataclass(slots=True)
@@ -52,6 +53,10 @@ class ResumePanelSnapshot:
 
 class ResumePanelSessionLoader:
     @staticmethod
+    def _include_row(row: SessionRow) -> bool:
+        return not str(row.parent_id or "").strip()
+
+    @staticmethod
     async def load(directory: str | None) -> tuple[SessionInfo, ...]:
         if directory:
             return await Instance.provide(
@@ -75,7 +80,11 @@ class ResumePanelSessionLoader:
                 )
             )
             rows = result.scalars().all()
-            return tuple(ResumePanelSessionLoader._to_session_info(row) for row in rows)
+            return tuple(
+                ResumePanelSessionLoader._to_session_info(row)
+                for row in rows
+                if ResumePanelSessionLoader._include_row(row)
+            )
         return ()
 
     @staticmethod
@@ -118,6 +127,7 @@ class ResumePanel:
         self._snapshot = ResumePanelSnapshot()
         self._list_search = PanelSearchState()
         self._selected_index = 0
+        self._window_start = 0
 
     @property
     def is_open(self) -> bool:
@@ -132,6 +142,10 @@ class ResumePanel:
         return self._list_search.active
 
     @property
+    def search_query(self) -> str:
+        return self._list_search.query
+
+    @property
     def selected_session_id(self) -> str | None:
         item = self.current_item()
         return item.id if item is not None else None
@@ -142,11 +156,13 @@ class ResumePanel:
         if initial_query.strip():
             self._list_search.query = initial_query.strip()
         self._selected_index = 0
+        self._window_start = 0
 
     def close(self) -> None:
         self._controller.close()
         self._list_search.reset()
         self._selected_index = 0
+        self._window_start = 0
 
     async def refresh(self) -> bool:
         previous_snapshot = self._snapshot
@@ -164,6 +180,12 @@ class ResumePanel:
         if not items:
             return
         self._selected_index = max(0, min(len(items) - 1, self._selected_index + delta))
+        self._window_start = FixedWindowViewport.next_start(
+            total_items=len(items),
+            focus_index=self._selected_index,
+            current_start=self._window_start,
+            max_visible=self._MAX_RENDERED_SESSIONS,
+        )
 
     def start_search(self) -> None:
         self._list_search.activate()
@@ -195,6 +217,10 @@ class ResumePanel:
             return
         self._list_search.deactivate()
 
+    def set_search_query(self, query: str) -> None:
+        self._list_search.query = query
+        self._ensure_selection()
+
     def resume_search_backspace(self) -> bool:
         if self._list_search.active or not self._list_search.has_query:
             return False
@@ -211,12 +237,15 @@ class ResumePanel:
 
     def preferred_height(self, *, width: int, max_height: int, toast_text: str = "") -> int:
         spec = self._build_spec(width=width, height=max_height, toast_text=toast_text)
-        return PromptLocalPanelFormatter.preferred_height(
+        preferred = PromptLocalPanelFormatter.preferred_height(
             lines=spec.lines,
             width=width,
             max_height=max_height,
             hint=spec.hint,
         )
+        if spec.hidden_above or spec.hidden_below:
+            preferred = min(preferred + 2, max_height)
+        return preferred
 
     def render(self, *, width: int, height: int, toast_text: str = "") -> FormattedText:
         spec = self._build_spec(width=width, height=height, toast_text=toast_text)
@@ -258,10 +287,13 @@ class ResumePanel:
         elif not visible_sessions:
             lines.append((themed_style("subtle"), "  No sessions match the current filter."))
         else:
-            window_start = self._window_start(len(visible_sessions))
-            window_end = min(window_start + self._MAX_RENDERED_SESSIONS, len(visible_sessions))
-            for absolute_index in range(window_start, window_end):
-                item = visible_sessions[absolute_index]
+            windowed_sessions, _window_start, has_above, has_below = FixedWindowViewport.slice_items(
+                list(visible_sessions),
+                focus_index=self._selected_index,
+                current_start=self._window_start,
+                max_visible=self._MAX_RENDERED_SESSIONS,
+            )
+            for offset, (absolute_index, item) in enumerate(windowed_sessions):
                 selected = absolute_index == self._selected_index
                 prefix = "❯" if selected else " "
                 title_style = themed_style("accent", bold=True) if selected else themed_style("text", bold=True)
@@ -270,7 +302,7 @@ class ResumePanel:
                 if selected:
                     focus_line = len(lines) - 1
                 lines.append((meta_style, f"    {self._metadata_for(item)}"))
-                if absolute_index != window_end - 1:
+                if offset != len(windowed_sessions) - 1:
                     lines.append(("", ""))
 
         return PromptLocalPanelSpec(
@@ -280,14 +312,23 @@ class ResumePanel:
             hint="↑↓ to navigate · Enter to resume · / to search · Esc to cancel",
             focus_line=focus_line,
             pinned_top_line_count=pinned_top_line_count,
+            hidden_above=has_above if visible_sessions else False,
+            hidden_below=has_below if visible_sessions else False,
         )
 
     def _ensure_selection(self) -> None:
         sessions = self._visible_sessions()
         if not sessions:
             self._selected_index = 0
+            self._window_start = 0
             return
         self._selected_index = max(0, min(self._selected_index, len(sessions) - 1))
+        self._window_start = FixedWindowViewport.next_start(
+            total_items=len(sessions),
+            focus_index=self._selected_index,
+            current_start=self._window_start,
+            max_visible=self._MAX_RENDERED_SESSIONS,
+        )
 
     def _visible_sessions(self) -> tuple[SessionInfo, ...]:
         if not self._list_search.has_query:
@@ -302,16 +343,6 @@ class ResumePanel:
                 session.directory,
             )
         )
-
-    def _window_start(self, total_count: int) -> int:
-        if total_count <= self._MAX_RENDERED_SESSIONS:
-            return 0
-        max_start = total_count - self._MAX_RENDERED_SESSIONS
-        if self._selected_index <= 0:
-            return 0
-        if self._selected_index >= total_count - 1:
-            return max_start
-        return max(0, min(self._selected_index - 1, max_start))
 
     def _project_label(self) -> str:
         directory = (self._current_directory or "").strip()

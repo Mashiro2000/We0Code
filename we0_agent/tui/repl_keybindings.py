@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
 from typing import TYPE_CHECKING, cast
 
 from prompt_toolkit.data_structures import Point
@@ -15,7 +14,6 @@ from prompt_toolkit.mouse_events import MouseEvent
 from prompt_toolkit.renderer import HeightIsUnknownError
 from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
 
-from we0_agent.common.domain.entities.permission import Reply
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.clipboard import read_clipboard_text
 from we0_agent.tui.keyboard import KeyEvent as UiKeyEvent
@@ -27,7 +25,6 @@ from we0_agent.tui.prompt import (
     PromptStatus,
     UserInput,
     get_current_prompt_indicator,
-    set_current_prompt_indicator,
 )
 from we0_agent.tui.slash import RewindMode, RewindRequest
 
@@ -47,15 +44,6 @@ class _PromptEnterSequencePatcher:
             "\x1b[13;4u",     # CSI-u Shift+Alt+Enter
         ):
             ANSI_SEQUENCES[sequence] = (Keys.Escape, Keys.ControlM)
-        for sequence in (
-            "\x1b[27;6;79~",   # xterm modifyOtherKeys Ctrl+Shift+O
-            "\x1b[27;6;111~",  # xterm modifyOtherKeys Ctrl+Shift+o
-            "\x1b[79;6u",      # CSI-u Ctrl+Shift+O
-            "\x1b[111;6u",     # CSI-u Ctrl+Shift+o
-        ):
-            ANSI_SEQUENCES[sequence] = (Keys.F24,)
-
-
 _PromptEnterSequencePatcher.install()
 
 
@@ -68,8 +56,7 @@ class ReplKeyBindingsFactory:
     @staticmethod
     def _collapsed_task_footer_active(screen: ReplScreen) -> bool:
         return (
-            screen._state.screen_mode == "prompt"
-            and screen._state.footer_selection == "tasks"
+            screen._state.footer_selection == "tasks"
             and not screen._state.sidebar.visible
             and screen._collapsed_task_pill_available()
         )
@@ -77,8 +64,7 @@ class ReplKeyBindingsFactory:
     @staticmethod
     def _collapsed_footer_active(screen: ReplScreen) -> bool:
         return (
-            screen._state.screen_mode == "prompt"
-            and screen._state.footer_selection == "tasks"
+            screen._state.footer_selection == "tasks"
             and not screen._state.sidebar.visible
             and screen._collapsed_task_pill_available()
         )
@@ -88,11 +74,7 @@ class ReplKeyBindingsFactory:
         application = screen._application
         if application is None:
             return False
-        if screen._state.screen_mode != "prompt":
-            return False
         if screen._state.overlay.visible or screen._prompt_local_panel_active():
-            return False
-        if screen._message_actions_active():
             return False
         if application.layout.current_control is not screen._composer.control:
             return False
@@ -231,22 +213,15 @@ class ReplKeyBindingsFactory:
 
         @kb.add("c-c")
         def _exit(event) -> None:
-            if screen._message_actions_active():
-                screen._clear_pending_escape()
-                if screen._clear_message_actions():
-                    event.app.invalidate()
-                return
             if screen._prompt_question_panel is not None:
                 screen._clear_pending_escape()
                 if screen._dispatch_prompt_question_key(UiKeyEvent.ESCAPE):
                     event.app.invalidate()
                 return
-            if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-                screen._clear_pending_escape()
-                screen._cancel_history_search_selection()
-                event.app.invalidate()
-                return
-            if event.app.layout.current_control is screen._search_field.control:
+            if (
+                event.app.layout.current_control is screen._search_field.control
+                and screen._state.search.open
+            ):
                 screen._clear_pending_escape()
                 screen._close_search(clear_query=True)
                 event.app.invalidate()
@@ -265,14 +240,8 @@ class ReplKeyBindingsFactory:
                 ):
                     event.app.invalidate()
                 return
-            if ReplKeyBindingsFactory._transcript_exit_active(screen):
-                screen._clear_pending_escape()
-                screen._exit_transcript_mode()
-                event.app.invalidate()
-                return
             if (
-                screen._state.screen_mode == "prompt"
-                and event.app.layout.current_control is screen._composer.control
+                event.app.layout.current_control is screen._composer.control
                 and screen._has_clearable_prompt_input(screen._composer.buffer)
             ):
                 screen._apply_single_ctrl_c_action(screen._composer.buffer)
@@ -280,72 +249,8 @@ class ReplKeyBindingsFactory:
                 return
             screen._handle_exit_request(event)
 
-        @kb.add(
-            "c-t",
-            filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and not screen._state.overlay.visible
-                and not screen._prompt_local_panel_active()
-            ),
-        )
-        def _toggle_sidebar(event) -> None:
-            screen._clear_pending_escape()
-            screen._toggle_sidebar()
-            event.app.invalidate()
-
-        @kb.add("c-o")
-        def _toggle_transcript_focus(event) -> None:
-            screen._clear_pending_escape()
-            if screen._state.screen_mode == "transcript":
-                screen._exit_transcript_mode()
-            else:
-                screen._enter_transcript_mode()
-            event.app.invalidate()
-
-        @kb.add("f24")
-        def _toggle_teammate_preview(event) -> None:
-            screen._clear_pending_escape()
-            if screen._toggle_teammate_message_preview():
-                event.app.invalidate()
-
-        @kb.add(
-            "c-p",
-            eager=True,
-            filter=Condition(lambda: ReplKeyBindingsFactory._ctrl_p_active(screen)),
-        )
-        def _ctrl_p_previous(event) -> None:
-            if ReplKeyBindingsFactory._overlay_selection_active(screen):
-                screen._clear_pending_escape()
-                if ReplOverlayController.move_selection(overlay=screen._state.overlay, step=-1):
-                    screen._refresh_overlay_detail()
-                    event.app.invalidate()
-                return
-            if ReplKeyBindingsFactory._transcript_surface_active(screen):
-                screen._clear_pending_escape()
-                screen._scroll_transcript_lines(-1)
-                return
-            if ReplKeyBindingsFactory._sidebar_surface_active(screen):
-                screen._clear_pending_escape()
-                screen._scroll_sidebar_lines(-1)
-                return
-            if (
-                ReplKeyBindingsFactory._collapsed_footer_active(screen)
-            ):
-                screen._clear_pending_escape()
-                if screen._clear_footer_selection():
-                    event.app.invalidate()
-                return
-
-        @kb.add("escape", "p", eager=True)
-        def _model_picker_hotkey(event) -> None:
-            screen._clear_pending_escape()
-            screen._schedule_model_picker_overlay_open()
-            event.app.invalidate()
-
         @kb.add("c-x", "c-k")
         def _kill_agents(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if screen._consume_pending_kill_agents():
                 async def _confirm_kill_agents() -> None:
@@ -384,18 +289,14 @@ class ReplKeyBindingsFactory:
             ReplKeyBindingsFactory._handle_escape(screen, event)
 
         @kb.add(
-            "c-f",
-            filter=Condition(lambda: ReplKeyBindingsFactory._ctrl_f_active(screen)),
+            "escape",
+            eager=True,
+            filter=Condition(lambda: ReplKeyBindingsFactory._permission_input_active(screen)),
         )
-        def _open_search(event) -> None:
-            if ReplKeyBindingsFactory._transcript_surface_active(screen):
-                screen._clear_pending_escape()
-                screen._scroll_transcript_page(1)
-                return
-            if ReplKeyBindingsFactory._sidebar_surface_active(screen):
-                screen._clear_pending_escape()
-                screen._scroll_sidebar_page(1)
-                return
+        def _permission_input_escape(event) -> None:
+            screen._clear_pending_escape()
+            if screen._permission_dialog_end_input_mode():
+                event.app.invalidate()
 
         @kb.add(Keys.ScrollUp)
         def _mouse_scroll_up(event) -> None:
@@ -441,15 +342,6 @@ class ReplKeyBindingsFactory:
                 if screen._scroll_overlay_body_lines(-1):
                     event.app.invalidate()
                 return
-            if (
-                screen._state.overlay.visible
-                and screen._state.overlay.kind == "history_search"
-                and event.app.layout.current_control is screen._palette_field.control
-            ):
-                screen._clear_pending_escape()
-                if screen._move_history_search_selection(-1):
-                    event.app.invalidate()
-                return
             if screen._state.overlay.visible:
                 return
             screen._clear_pending_escape()
@@ -457,7 +349,7 @@ class ReplKeyBindingsFactory:
                 if screen._queue_sidebar_scroll_lines(-1):
                     event.app.invalidate()
                 return
-            if screen._queue_transcript_scroll_lines(-1):
+            if screen._queue_message_surface_scroll_lines(-1):
                 event.app.invalidate()
 
         @kb.add(Keys.ScrollDown)
@@ -504,15 +396,6 @@ class ReplKeyBindingsFactory:
                 if screen._scroll_overlay_body_lines(1):
                     event.app.invalidate()
                 return
-            if (
-                screen._state.overlay.visible
-                and screen._state.overlay.kind == "history_search"
-                and event.app.layout.current_control is screen._palette_field.control
-            ):
-                screen._clear_pending_escape()
-                if screen._move_history_search_selection(1):
-                    event.app.invalidate()
-                return
             if screen._state.overlay.visible:
                 return
             screen._clear_pending_escape()
@@ -520,7 +403,7 @@ class ReplKeyBindingsFactory:
                 if screen._queue_sidebar_scroll_lines(1):
                     event.app.invalidate()
                 return
-            if screen._queue_transcript_scroll_lines(1):
+            if screen._queue_message_surface_scroll_lines(1):
                 event.app.invalidate()
 
         @kb.add(Keys.Vt100MouseEvent, eager=True)
@@ -591,15 +474,6 @@ class ReplKeyBindingsFactory:
                 if screen._scroll_overlay_body_lines(delta):
                     event.app.invalidate()
                 return
-            if (
-                screen._state.overlay.visible
-                and screen._state.overlay.kind == "history_search"
-                and event.app.layout.current_control is screen._palette_field.control
-            ):
-                screen._clear_pending_escape()
-                if screen._move_history_search_selection(delta):
-                    event.app.invalidate()
-                return
             if screen._state.overlay.visible:
                 return
             screen._clear_pending_escape()
@@ -607,51 +481,8 @@ class ReplKeyBindingsFactory:
                 if screen._queue_sidebar_scroll_lines(delta):
                     event.app.invalidate()
                 return
-            if screen._queue_transcript_scroll_lines(delta):
+            if screen._queue_message_surface_scroll_lines(delta):
                 event.app.invalidate()
-
-        @kb.add(
-            "c-b",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)
-                or ReplKeyBindingsFactory._sidebar_surface_active(screen)
-            ),
-        )
-        def _full_page_up(event) -> None:
-            screen._clear_pending_escape()
-            if ReplKeyBindingsFactory._transcript_surface_active(screen):
-                screen._scroll_transcript_page(-1)
-                return
-            screen._scroll_sidebar_page(-1)
-
-        @kb.add("c-r")
-        def _open_history_search(event) -> None:
-            if screen._prompt_local_config_panel_interaction_active():
-                return
-            if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-                screen._clear_pending_escape()
-                if screen._move_history_search_selection(1):
-                    event.app.invalidate()
-                return
-            if screen._state.screen_mode != "prompt":
-                return
-            screen._clear_pending_escape()
-            screen._open_history_search_overlay()
-            event.app.invalidate()
-
-        @kb.add("f1")
-        def _open_help(event) -> None:
-            if screen._prompt_local_config_panel_interaction_active():
-                return
-            screen._clear_pending_escape()
-            screen._open_help_overlay()
-            event.app.invalidate()
-
-        @kb.add("c-l")
-        def _redraw(event) -> None:
-            screen._clear_pending_escape()
-            screen._invalidate()
-            event.app.invalidate()
 
         @kb.add("c-s")
         def _stash_prompt(event) -> None:
@@ -671,48 +502,24 @@ class ReplKeyBindingsFactory:
                 screen._submit_task = asyncio.create_task(_save_provider_panel())
                 event.app.invalidate()
                 return
-            if screen._state.screen_mode != "prompt":
-                return
             if event.app.layout.current_control is not screen._composer.control:
                 return
             screen._clear_pending_escape()
             if screen._toggle_composer_stash():
                 event.app.invalidate()
 
-        @kb.add("c-_")
-        def _undo_prompt(event) -> None:
-            if screen._state.screen_mode != "prompt":
+        @kb.add("c-t")
+        def _toggle_thinking(event) -> None:
+            if screen._state.overlay.visible or screen._prompt_local_panel_active():
                 return
-            if event.app.layout.current_control is not screen._composer.control:
-                return
-            screen._clear_pending_escape()
-            if screen._undo_composer_edit():
-                event.app.invalidate()
-
-        @kb.add("c-g")
-        def _external_editor(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
-            if event.app.layout.current_control is not screen._composer.control:
+            if screen._prompt_question_panel is not None:
                 return
             screen._clear_pending_escape()
-            async def _run_editor() -> None:
-                await screen._edit_composer_in_external_editor()
 
-            screen._submit_task = asyncio.create_task(_run_editor())
-            event.app.invalidate()
+            async def _apply_thinking_toggle() -> None:
+                await screen._toggle_thinking_mode()
 
-        @kb.add("c-x", "c-e")
-        def _external_editor_chord(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
-            if event.app.layout.current_control is not screen._composer.control:
-                return
-            screen._clear_pending_escape()
-            async def _run_editor() -> None:
-                await screen._edit_composer_in_external_editor()
-
-            screen._submit_task = asyncio.create_task(_run_editor())
+            screen._submit_task = asyncio.create_task(_apply_thinking_toggle())
             event.app.invalidate()
 
         @kb.add(
@@ -730,11 +537,6 @@ class ReplKeyBindingsFactory:
                     screen._focus_palette()
                 event.app.invalidate()
                 return
-            if screen._state.screen_mode == "transcript":
-                screen._clear_pending_escape()
-                screen._focus_search()
-                event.app.invalidate()
-                return
             if event.app.layout.current_control is screen._composer.control:
                 screen._clear_pending_escape()
                 event.current_buffer.insert_text("/")
@@ -748,11 +550,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(lambda: not ReplKeyBindingsFactory._secondary_input_focused(screen)),
         )
         def _question_or_help(event) -> None:
-            if screen._state.screen_mode == "transcript":
-                screen._clear_pending_escape()
-                screen._open_help_overlay()
-                event.app.invalidate()
-                return
             if event.app.layout.current_control is screen._composer.control and event.current_buffer.text:
                 screen._clear_pending_escape()
                 event.current_buffer.insert_text("?")
@@ -761,51 +558,9 @@ class ReplKeyBindingsFactory:
             screen._open_help_overlay()
             event.app.invalidate()
 
-        @kb.add(
-            "backspace",
-            eager=True,
-            filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._state.overlay.visible
-                and screen._state.overlay.kind == "help"
-                and screen._application is not None
-                and screen._application.layout.current_control is screen._composer.control
-            ),
-        )
-        @kb.add(
-            "delete",
-            eager=True,
-            filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._state.overlay.visible
-                and screen._state.overlay.kind == "help"
-                and screen._application is not None
-                and screen._application.layout.current_control is screen._composer.control
-            ),
-        )
-        def _close_prompt_help_owner(event) -> None:
-            screen._clear_pending_escape()
-            screen._close_overlay()
-            event.app.invalidate()
-
         @kb.add("escape")
         def _escape(event) -> None:
             ReplKeyBindingsFactory._handle_escape(screen, event)
-
-        @kb.add(
-            "backspace",
-            filter=Condition(
-                lambda: screen._application is not None
-                and screen._application.layout.current_control is screen._palette_field.control
-                and screen._state.overlay.kind == "history_search"
-                and screen._state.overlay.visible
-                and not screen._palette_field.buffer.text
-            ),
-        )
-        def _history_search_backspace_cancel(event) -> None:
-            screen._clear_pending_escape()
-            screen._cancel_history_search_selection()
-            event.app.invalidate()
 
         @kb.add(
             "backspace",
@@ -824,25 +579,26 @@ class ReplKeyBindingsFactory:
             event.app.invalidate()
 
         @kb.add(
-            "c-j",
+            "backspace",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
-                and screen._application.layout.current_control is screen._composer.control
+                lambda: screen._application is not None
+                and screen._application.layout.current_control is screen._search_field.control
+                and screen._prompt_local_config_panel_search_active()
+                and not screen._search_field.buffer.text
             ),
         )
-        def _ignore_ctrl_j(event) -> None:
+        def _prompt_local_panel_backspace_exit_search(event) -> None:
             screen._clear_pending_escape()
-            event.app.invalidate()
+            if screen._prompt_local_config_panel_search_backspace():
+                event.app.invalidate()
 
         @kb.add(
             "escape",
             "c-m",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -879,16 +635,13 @@ class ReplKeyBindingsFactory:
                     screen._provider_panel.move(1)
                 event.app.invalidate()
                 return
-            if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-                screen._clear_pending_escape()
-                screen._accept_history_search_selection()
-                event.app.invalidate()
-                return
-            if screen._state.screen_mode != "prompt":
-                return
             if event.app.layout.current_control is not screen._composer.control:
                 return
             screen._clear_pending_escape()
+            if screen._accept_prompt_suggestion():
+                screen._refresh_inline_footer_hint()
+                event.app.invalidate()
+                return
             if screen._state.composer.suggestions:
                 if screen._accept_composer_completion():
                     screen._sync_composer_suggestions()
@@ -902,20 +655,8 @@ class ReplKeyBindingsFactory:
 
         @kb.add(
             "right",
-            eager=True,
-            filter=Condition(lambda: screen._can_accept_prompt_suggestion()),
-        )
-        def _accept_prompt_suggestion(event) -> None:
-            screen._clear_pending_escape()
-            if screen._accept_prompt_suggestion():
-                screen._refresh_inline_footer_hint()
-                event.app.invalidate()
-
-        @kb.add(
-            "right",
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and not screen._state.sidebar.visible
+                lambda: not screen._state.sidebar.visible
                 and (
                     ReplKeyBindingsFactory._collapsed_footer_active(screen)
                     or screen._collapsed_task_pill_available()
@@ -939,301 +680,33 @@ class ReplKeyBindingsFactory:
                 event.app.invalidate()
 
         @kb.add("s-up")
-        def _message_actions_shift_up(event) -> None:
+        def _shift_up(event) -> None:
             screen._clear_pending_escape()
-            if screen._message_actions_active():
-                if screen._move_message_actions_user(-1):
-                    event.app.invalidate()
-                return
             if (
-                screen._state.screen_mode == "prompt"
-                and screen._teammate_tree_available()
+                                screen._teammate_tree_available()
             ):
                 if screen._move_teammate_tree_selection(-1):
                     event.app.invalidate()
                 return
-            if screen._enter_message_actions():
-                event.app.invalidate()
 
         @kb.add("s-down")
-        def _message_actions_shift_down(event) -> None:
+        def _shift_down(event) -> None:
             screen._clear_pending_escape()
-            if screen._message_actions_active():
-                if screen._move_message_actions_user(1):
-                    event.app.invalidate()
-                return
             if (
-                screen._state.screen_mode == "prompt"
-                and screen._teammate_tree_available()
+                                screen._teammate_tree_available()
             ):
                 if screen._move_teammate_tree_selection(1):
                     event.app.invalidate()
                     return
             if (
-                screen._state.screen_mode == "prompt"
-                and ReplKeyBindingsFactory._collapsed_task_footer_active(screen)
+                                ReplKeyBindingsFactory._collapsed_task_footer_active(screen)
             ):
                 if screen._open_collapsed_task_pill():
                     event.app.invalidate()
                 return
 
-        @kb.add(
-            "down",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_down(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions(1):
-                event.app.invalidate()
-
-        @kb.add(
-            "up",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_up(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions(-1):
-                event.app.invalidate()
-
-        @kb.add(
-            "j",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_j(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions(1):
-                event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_k(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions(-1):
-                event.app.invalidate()
-
-        @kb.add(
-            "c-home",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_top(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=True):
-                event.app.invalidate()
-
-        @kb.add(
-            "home",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_home(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=True):
-                event.app.invalidate()
-
-        @kb.add(
-            "escape",
-            "up",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_meta_up(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=True):
-                event.app.invalidate()
-
-        @kb.add(
-            "c-end",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_bottom(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=False):
-                event.app.invalidate()
-
-        @kb.add(
-            "end",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_end(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=False):
-                event.app.invalidate()
-
-        @kb.add(
-            "escape",
-            "down",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_meta_down(event) -> None:
-            screen._clear_pending_escape()
-            if screen._move_message_actions_edge(to_top=False):
-                event.app.invalidate()
-
-        @kb.add(
-            "pageup",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_page_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_page(-1)
-
-        @kb.add(
-            "pagedown",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_page_down(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_page(1)
-
-        @kb.add(
-            "c-u",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_half_page_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_half_page(-1)
-
-        @kb.add(
-            "home",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_home(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_top()
-
-        @kb.add(
-            "c-home",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_ctrl_home(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_top()
-
-        @kb.add(
-            "end",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_end(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_bottom()
-
-        @kb.add(
-            "c-end",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_ctrl_end(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_bottom()
-
-        @kb.add(
-            "g",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_g(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_top()
-
-        @kb.add(
-            "G",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_G(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_to_bottom()
-
-        @kb.add(
-            "[",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_dump(event) -> None:
-            screen._clear_pending_escape()
-            async def _dump() -> None:
-                await screen._dump_transcript_to_scrollback()
-
-            screen._submit_task = asyncio.create_task(_dump())
-            event.app.invalidate()
-
-        @kb.add(
-            "v",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_open_editor(event) -> None:
-            screen._clear_pending_escape()
-            async def _open() -> None:
-                await screen._open_transcript_in_external_editor()
-
-            screen._submit_task = asyncio.create_task(_open())
-            event.app.invalidate()
-
-        @kb.add(
-            "q",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_exit_active(screen)),
-        )
-        def _transcript_q(event) -> None:
-            screen._clear_pending_escape()
-            screen._exit_transcript_mode()
-            event.app.invalidate()
-
-        @kb.add(
-            "pageup",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_page_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_page(-1)
-
-        @kb.add(
-            "pagedown",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_page_down(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_page(1)
-
-        @kb.add(
-            "c-u",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_half_page_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_half_page(-1)
-
-        @kb.add(
-            "home",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_home(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_to_top()
-
-        @kb.add(
-            "c-home",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_ctrl_home(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_to_top()
-
-        @kb.add(
-            "end",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_end(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_to_bottom()
-
-        @kb.add(
-            "c-end",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_ctrl_end(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_to_bottom()
-
         @kb.add("s-tab")
         def _cycle_mode(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if ReplKeyBindingsFactory._teams_panel_active(screen):
                 async def _cycle_teams_mode() -> None:
@@ -1253,8 +726,7 @@ class ReplKeyBindingsFactory:
             "!",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1271,8 +743,7 @@ class ReplKeyBindingsFactory:
             "left",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1291,8 +762,7 @@ class ReplKeyBindingsFactory:
             "right",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1311,8 +781,7 @@ class ReplKeyBindingsFactory:
             "delete",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1340,8 +809,7 @@ class ReplKeyBindingsFactory:
             "backspace",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1357,8 +825,7 @@ class ReplKeyBindingsFactory:
             "c-h",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1388,8 +855,7 @@ class ReplKeyBindingsFactory:
             "backspace",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1401,21 +867,7 @@ class ReplKeyBindingsFactory:
             "delete",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
-                and screen._application.layout.current_control is screen._composer.control
-                and not screen._state.overlay.visible
-                and not screen._prompt_local_panel_active()
-                and screen._composer_cursor_at_start()
-                and get_current_prompt_indicator()[0] == PromptMode.SHELL
-            ),
-        )
-        @kb.add(
-            "c-u",
-            eager=True,
-            filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._application is not None
+                lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1426,16 +878,6 @@ class ReplKeyBindingsFactory:
         def _exit_shell_mode_at_cursor_start(event) -> None:
             screen._clear_pending_escape()
             if screen._exit_shell_mode_from_cursor_start():
-                event.app.invalidate()
-
-        @kb.add(
-            "c-n",
-            filter=Condition(lambda: ReplKeyBindingsFactory._overlay_selection_active(screen)),
-        )
-        def _overlay_ctrl_n(event) -> None:
-            screen._clear_pending_escape()
-            if ReplOverlayController.move_selection(overlay=screen._state.overlay, step=1):
-                screen._refresh_overlay_detail()
                 event.app.invalidate()
 
         @kb.add(
@@ -1465,42 +907,6 @@ class ReplKeyBindingsFactory:
             ),
         )
         def _overlay_up(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_question_panel is not None:
-                if screen._dispatch_prompt_question_key(UiKeyEvent.UP):
-                    event.app.invalidate()
-                return
-            if ReplOverlayController.move_selection(overlay=screen._state.overlay, step=-1):
-                screen._refresh_overlay_detail()
-                event.app.invalidate()
-
-        @kb.add(
-            "j",
-            eager=True,
-            filter=Condition(
-                lambda: screen._prompt_question_panel is not None
-                or ReplKeyBindingsFactory._overlay_selection_active(screen)
-            ),
-        )
-        def _overlay_j(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_question_panel is not None:
-                if screen._dispatch_prompt_question_key(UiKeyEvent.DOWN):
-                    event.app.invalidate()
-                return
-            if ReplOverlayController.move_selection(overlay=screen._state.overlay, step=1):
-                screen._refresh_overlay_detail()
-                event.app.invalidate()
-
-        @kb.add(
-            "k",
-            eager=True,
-            filter=Condition(
-                lambda: screen._prompt_question_panel is not None
-                or ReplKeyBindingsFactory._overlay_selection_active(screen)
-            ),
-        )
-        def _overlay_k(event) -> None:
             screen._clear_pending_escape()
             if screen._prompt_question_panel is not None:
                 if screen._dispatch_prompt_question_key(UiKeyEvent.UP):
@@ -1615,16 +1021,12 @@ class ReplKeyBindingsFactory:
 
         @kb.add("down", eager=True, filter=Condition(lambda: screen._composer_completion_active()))
         def _composer_down(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if screen._move_composer_completion(1):
                 event.app.invalidate()
 
         @kb.add("up", eager=True, filter=Condition(lambda: screen._composer_completion_active()))
         def _composer_up(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if screen._move_composer_completion(-1):
                 event.app.invalidate()
@@ -1646,8 +1048,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(lambda: screen._can_history_backward()),
         )
         def _composer_history_up(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if screen._composer_history_backward():
                 event.app.invalidate()
@@ -1659,7 +1059,6 @@ class ReplKeyBindingsFactory:
                 lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not ReplKeyBindingsFactory._sidebar_surface_active(screen)
-                and screen._state.screen_mode == "prompt"
                 and screen._composer.buffer.complete_state is None
                 and bool(screen._state.composer.suggestions)
                 and not screen._state.overlay.visible
@@ -1679,7 +1078,6 @@ class ReplKeyBindingsFactory:
                 lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
                 and not ReplKeyBindingsFactory._sidebar_surface_active(screen)
-                and screen._state.screen_mode == "prompt"
                 and bool(screen._state.composer.suggestions)
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
@@ -1697,8 +1095,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(lambda: screen._can_history_forward()),
         )
         def _composer_history_down(event) -> None:
-            if screen._state.screen_mode != "prompt":
-                return
             screen._clear_pending_escape()
             if screen._composer_history_forward():
                 event.app.invalidate()
@@ -1729,28 +1125,6 @@ class ReplKeyBindingsFactory:
                 event.app.invalidate()
 
         @kb.add(
-            "j",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._btw_panel_active(screen)
-            ),
-        )
-        def _btw_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_local_config_panel_move(1):
-                event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._btw_panel_active(screen)
-            ),
-        )
-        def _btw_panel_k(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_local_config_panel_move(-1):
-                event.app.invalidate()
-
-        @kb.add(
             "down",
             filter=Condition(lambda: ReplKeyBindingsFactory._tasks_panel_active(screen)),
         )
@@ -1764,24 +1138,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(lambda: ReplKeyBindingsFactory._tasks_panel_active(screen)),
         )
         def _tasks_panel_up(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_local_config_panel_move(-1):
-                event.app.invalidate()
-
-        @kb.add(
-            "j",
-            filter=Condition(lambda: ReplKeyBindingsFactory._tasks_panel_active(screen)),
-        )
-        def _tasks_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            if screen._prompt_local_config_panel_move(1):
-                event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(lambda: ReplKeyBindingsFactory._tasks_panel_active(screen)),
-        )
-        def _tasks_panel_k(event) -> None:
             screen._clear_pending_escape()
             if screen._prompt_local_config_panel_move(-1):
                 event.app.invalidate()
@@ -1825,32 +1181,6 @@ class ReplKeyBindingsFactory:
             event.app.invalidate()
 
         @kb.add(
-            "j",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._config_panel_active(screen)
-                and not screen._config_panel.is_search_active
-                and screen._config_panel.view != "language"
-            ),
-        )
-        def _config_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._config_panel.move(1)
-            event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._config_panel_active(screen)
-                and not screen._config_panel.is_search_active
-                and screen._config_panel.view != "language"
-            ),
-        )
-        def _config_panel_k(event) -> None:
-            screen._clear_pending_escape()
-            screen._config_panel.move(-1)
-            event.app.invalidate()
-
-        @kb.add(
             "down",
             filter=Condition(lambda: ReplKeyBindingsFactory._teams_panel_active(screen)),
         )
@@ -1864,24 +1194,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(lambda: ReplKeyBindingsFactory._teams_panel_active(screen)),
         )
         def _teams_panel_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._teams_panel.move(-1)
-            event.app.invalidate()
-
-        @kb.add(
-            "j",
-            filter=Condition(lambda: ReplKeyBindingsFactory._teams_panel_active(screen)),
-        )
-        def _teams_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._teams_panel.move(1)
-            event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(lambda: ReplKeyBindingsFactory._teams_panel_active(screen)),
-        )
-        def _teams_panel_k(event) -> None:
             screen._clear_pending_escape()
             screen._teams_panel.move(-1)
             event.app.invalidate()
@@ -1919,30 +1231,6 @@ class ReplKeyBindingsFactory:
             ),
         )
         def _provider_panel_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._provider_panel.move(-1)
-            event.app.invalidate()
-
-        @kb.add(
-            "j",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._provider_panel_active(screen)
-                and not screen._provider_panel.is_search_active
-            ),
-        )
-        def _provider_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._provider_panel.move(1)
-            event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._provider_panel_active(screen)
-                and not screen._provider_panel.is_search_active
-            ),
-        )
-        def _provider_panel_k(event) -> None:
             screen._clear_pending_escape()
             screen._provider_panel.move(-1)
             event.app.invalidate()
@@ -2033,30 +1321,6 @@ class ReplKeyBindingsFactory:
             event.app.invalidate()
 
         @kb.add(
-            "j",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._resume_panel_active(screen)
-                and not screen._resume_panel.is_search_active
-            ),
-        )
-        def _resume_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._resume_panel.move(1)
-            event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._resume_panel_active(screen)
-                and not screen._resume_panel.is_search_active
-            ),
-        )
-        def _resume_panel_k(event) -> None:
-            screen._clear_pending_escape()
-            screen._resume_panel.move(-1)
-            event.app.invalidate()
-
-        @kb.add(
             "down",
             filter=Condition(lambda: ReplKeyBindingsFactory._rewind_panel_active(screen)),
         )
@@ -2112,62 +1376,6 @@ class ReplKeyBindingsFactory:
             event.app.invalidate()
 
         @kb.add(
-            "j",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._mcp_panel_active(screen)
-                and not screen._mcp_panel.is_search_active
-            ),
-        )
-        def _mcp_panel_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._mcp_panel.move(1)
-            event.app.invalidate()
-
-        @kb.add(
-            "k",
-            filter=Condition(
-                lambda: ReplKeyBindingsFactory._mcp_panel_active(screen)
-                and not screen._mcp_panel.is_search_active
-            ),
-        )
-        def _mcp_panel_k(event) -> None:
-            screen._clear_pending_escape()
-            screen._mcp_panel.move(-1)
-            event.app.invalidate()
-
-        @kb.add(
-            "down",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_down(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_lines(1)
-
-        @kb.add(
-            "up",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_up(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_lines(-1)
-
-        @kb.add(
-            "j",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_lines(1)
-
-        @kb.add(
-            "k",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_k(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_lines(-1)
-
-        @kb.add(
             "c-m",
             eager=True,
             filter=Condition(lambda: ReplKeyBindingsFactory._collapsed_footer_active(screen)),
@@ -2176,32 +1384,6 @@ class ReplKeyBindingsFactory:
             screen._clear_pending_escape()
             if screen._handle_footer_main_click():
                 event.app.invalidate()
-
-        @kb.add(
-            "c-n",
-            filter=Condition(
-                lambda: screen._application is not None
-                and screen._application.layout.current_control is screen._composer.control
-                and screen._state.footer_selection == "none"
-                and screen._collapsed_task_pill_available()
-                and not screen._composer_completion_active()
-                and not screen._can_history_forward()
-                and not screen._state.overlay.visible
-                and not screen._state.search.open
-            ),
-        )
-        def _composer_ctrl_n_footer(event) -> None:
-            screen._clear_pending_escape()
-            if screen._select_first_footer_item():
-                event.app.invalidate()
-
-        @kb.add(
-            "c-n",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_ctrl_n(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_lines(1)
 
         @kb.add(
             "space",
@@ -2265,22 +1447,6 @@ class ReplKeyBindingsFactory:
                 event.app.invalidate()
 
         @kb.add(
-            "space",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_space(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_page(1)
-
-        @kb.add(
-            "b",
-            filter=Condition(lambda: ReplKeyBindingsFactory._transcript_surface_active(screen)),
-        )
-        def _transcript_b(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_transcript_page(-1)
-
-        @kb.add(
             "down",
             filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
         )
@@ -2295,42 +1461,6 @@ class ReplKeyBindingsFactory:
         def _sidebar_up(event) -> None:
             screen._clear_pending_escape()
             screen._scroll_sidebar_lines(-1)
-
-        @kb.add(
-            "j",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_j(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_lines(1)
-
-        @kb.add(
-            "k",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_k(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_lines(-1)
-
-        @kb.add(
-            "c-n",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_ctrl_n(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_lines(1)
-
-        @kb.add(
-            "space",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_space(event) -> None:
-            screen._clear_pending_escape()
-            if screen._sidebar_viewer_active():
-                if screen._clear_sidebar_selection():
-                    event.app.invalidate()
-                return
-            screen._scroll_sidebar_page(1)
 
         @kb.add(
             "left",
@@ -2372,39 +1502,14 @@ class ReplKeyBindingsFactory:
             screen._submit_task = asyncio.create_task(_stop_sidebar_item_task())
             event.app.invalidate()
 
-        @kb.add(
-            "b",
-            filter=Condition(lambda: ReplKeyBindingsFactory._sidebar_surface_active(screen)),
-        )
-        def _sidebar_b(event) -> None:
-            screen._clear_pending_escape()
-            screen._scroll_sidebar_page(-1)
-
-        @kb.add(
-            "c",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_copy(event) -> None:
-            screen._clear_pending_escape()
-            if screen._copy_message_actions_text():
-                event.app.invalidate()
-
-        @kb.add(
-            "p",
-            filter=Condition(lambda: screen._message_actions_active()),
-        )
-        def _message_actions_copy_primary(event) -> None:
-            screen._clear_pending_escape()
-            if screen._copy_message_actions_primary():
-                event.app.invalidate()
-
         @kb.add("enter")
+        @kb.add(
+            "enter",
+            eager=True,
+            filter=Condition(lambda: ReplKeyBindingsFactory._permission_input_active(screen)),
+        )
         def _submit(event) -> None:
             screen._clear_pending_escape()
-            if screen._message_actions_active():
-                if screen._activate_message_actions_enter():
-                    event.app.invalidate()
-                return
             if screen._prompt_question_panel is not None:
                 if screen._dispatch_prompt_question_key(UiKeyEvent.ENTER):
                     event.app.invalidate()
@@ -2562,19 +1667,8 @@ class ReplKeyBindingsFactory:
                 )
                 event.app.invalidate()
                 return
-            if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-                screen._execute_history_search_selection()
-                event.app.invalidate()
-                return
             if screen._state.overlay.visible and screen._state.overlay.kind == "permission":
-                choice = screen._selected_overlay_value()
-                if choice in {"once", "always", "reject"}:
-                    screen._submit_task = asyncio.create_task(
-                        screen._reply_permission(
-                            cast(Reply, choice),
-                            message=screen._permission_dialog_feedback(cast(Reply, choice)),
-                        )
-                    )
+                screen._permission_dialog_submit_selected_option()
                 event.app.invalidate()
                 return
             if screen._state.overlay.visible and screen._state.overlay.kind == "question":
@@ -2645,8 +1739,6 @@ class ReplKeyBindingsFactory:
                     event.app.invalidate()
                 return
             if event.app.layout.current_control is screen._composer.control:
-                if screen._state.screen_mode != "prompt":
-                    return
                 if screen._state.composer.suggestions and not screen._exact_root_slash_match():
                     suggestion_index = max(screen._state.composer.selected_suggestion_index, 0)
                     suggestion_kind = (
@@ -2686,8 +1778,7 @@ class ReplKeyBindingsFactory:
             "f",
             eager=True,
             filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._teammate_tree_selecting()
+                lambda: screen._teammate_tree_selecting()
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
             ),
@@ -2702,25 +1793,6 @@ class ReplKeyBindingsFactory:
             event.app.invalidate()
 
         @kb.add(
-            "k",
-            eager=True,
-            filter=Condition(
-                lambda: screen._state.screen_mode == "prompt"
-                and screen._teammate_tree_selecting()
-                and not screen._state.overlay.visible
-                and not screen._prompt_local_panel_active()
-            ),
-        )
-        def _teammate_tree_kill(event) -> None:
-            screen._clear_pending_escape()
-
-            async def _kill_teammate_tree() -> None:
-                await screen._kill_selected_teammate_tree_item()
-
-            screen._submit_task = asyncio.create_task(_kill_teammate_tree())
-            event.app.invalidate()
-
-        @kb.add(
             "tab",
             eager=True,
             filter=Condition(lambda: screen._state.overlay.visible and screen._state.overlay.kind == "permission"),
@@ -2732,6 +1804,8 @@ class ReplKeyBindingsFactory:
         )
         def _permission_tab(event) -> None:
             screen._clear_pending_escape()
+            if ReplKeyBindingsFactory._permission_input_active(screen):
+                return
             if screen._permission_dialog_toggle_input_mode():
                 event.app.invalidate()
 
@@ -2741,7 +1815,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(
                 lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
-                and screen._state.screen_mode == "prompt"
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
             ),
@@ -2761,7 +1834,6 @@ class ReplKeyBindingsFactory:
             filter=Condition(
                 lambda: screen._application is not None
                 and screen._application.layout.current_control is screen._composer.control
-                and screen._state.screen_mode == "prompt"
                 and not screen._state.overlay.visible
                 and not screen._prompt_local_panel_active()
             ),
@@ -2887,8 +1959,7 @@ class ReplKeyBindingsFactory:
     @staticmethod
     def _escape_immediate_active(screen: ReplScreen) -> bool:
         return (
-            screen._message_actions_active()
-            or screen._prompt_question_panel is not None
+            screen._prompt_question_panel is not None
             or ReplKeyBindingsFactory._btw_panel_active(screen)
             or ReplKeyBindingsFactory._config_panel_active(screen)
             or ReplKeyBindingsFactory._mcp_panel_active(screen)
@@ -2906,9 +1977,9 @@ class ReplKeyBindingsFactory:
 
     @staticmethod
     def _handle_escape(screen: ReplScreen, event) -> None:
-        if screen._message_actions_active():
+        if ReplKeyBindingsFactory._permission_input_active(screen):
             screen._clear_pending_escape()
-            if screen._clear_message_actions(collapse_first=True):
+            if screen._permission_dialog_end_input_mode():
                 event.app.invalidate()
             return
         if screen._prompt_question_panel is not None:
@@ -2956,11 +2027,6 @@ class ReplKeyBindingsFactory:
             if screen._dismiss_teams_panel():
                 event.app.invalidate()
             return
-        if screen._state.overlay.visible and screen._state.overlay.kind == "history_search":
-            screen._clear_pending_escape()
-            screen._accept_history_search_selection()
-            event.app.invalidate()
-            return
         if screen._state.overlay.visible:
             screen._clear_pending_escape()
             if screen._schedule_reject_interrupt_overlay():
@@ -2989,21 +2055,6 @@ class ReplKeyBindingsFactory:
                 or screen._dismiss_config_panel()
             ):
                 event.app.invalidate()
-            return
-        if screen._state.screen_mode == "transcript":
-            should_prime_rewind = (
-                screen._has_rewindable_history()
-                and not screen._has_clearable_prompt_input(event.current_buffer)
-            )
-            if should_prime_rewind:
-                screen._arm_pending_escape()
-                screen._exit_transcript_mode()
-                screen._schedule_pending_escape_invalidate()
-                return
-            else:
-                screen._clear_pending_escape()
-            screen._exit_transcript_mode()
-            event.app.invalidate()
             return
         if (
             event.app.layout.current_control is screen._composer.control
@@ -3128,27 +2179,25 @@ class ReplKeyBindingsFactory:
         search = screen._state.search
         if not search.query.strip() or search.match_count <= 0:
             return False
-        if not search.open and screen._state.screen_mode != "transcript":
+        if not search.open:
             return False
         if screen._state.overlay.visible:
             return False
         application = screen._application
         if application is None:
-            return screen._state.screen_mode == "transcript"
+            return False
         return application.layout.current_control is not screen._search_field.control
 
     @staticmethod
     def _overlay_selection_active(screen: ReplScreen) -> bool:
         if not screen._state.overlay.visible or not screen._state.overlay.items:
             return False
-        return screen._state.overlay.kind != "history_search"
+        return True
 
     @staticmethod
     def _ctrl_p_active(screen: ReplScreen) -> bool:
         application = screen._application
         if ReplKeyBindingsFactory._overlay_selection_active(screen):
-            return True
-        if ReplKeyBindingsFactory._transcript_surface_active(screen):
             return True
         if ReplKeyBindingsFactory._sidebar_surface_active(screen):
             return True
@@ -3160,26 +2209,7 @@ class ReplKeyBindingsFactory:
 
     @staticmethod
     def _ctrl_f_active(screen: ReplScreen) -> bool:
-        return (
-            ReplKeyBindingsFactory._transcript_surface_active(screen)
-            or ReplKeyBindingsFactory._sidebar_surface_active(screen)
-        )
-
-    @staticmethod
-    def _transcript_exit_active(screen: ReplScreen) -> bool:
-        return (
-            screen._state.screen_mode == "transcript"
-            and
-            not screen._state.search.open
-            and ReplKeyBindingsFactory._transcript_surface_active(screen)
-        )
-
-    @staticmethod
-    def _transcript_surface_active(screen: ReplScreen) -> bool:
-        application = screen._application
-        if application is None or screen._state.overlay.visible or screen._state.search.open:
-            return False
-        return application.layout.current_control is screen._transcript_control
+        return ReplKeyBindingsFactory._sidebar_surface_active(screen)
 
     @staticmethod
     def _sidebar_surface_active(screen: ReplScreen) -> bool:

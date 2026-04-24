@@ -164,7 +164,6 @@ SPINNER_VERBS: tuple[str, ...] = (
     "Symbioting",
     "Synthesizing",
     "Tempering",
-    "Thinking",
     "Thundering",
     "Tinkering",
     "Tomfoolering",
