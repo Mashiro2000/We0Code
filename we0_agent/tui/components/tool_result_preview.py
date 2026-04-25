@@ -650,24 +650,14 @@ class ToolResultPreviewFormatter:
             return None
 
         summary = f"Matched {len(references)} deferred {ToolResultPreviewFormatter._pluralize(len(references), 'tool')}"
-        visible_names = references[: max(max_lines - 1, 0)]
         return ToolResultPreview(
-            lines=tuple(
-                [
-                    ToolResultPreviewLine(
-                        text=ToolResultPreviewFormatter._truncate_line(summary, max_width=max_width),
-                        style="grey50",
-                    ),
-                    *[
-                        ToolResultPreviewLine(
-                            text=ToolResultPreviewFormatter._truncate_line(name, max_width=max_width),
-                            style="",
-                        )
-                        for name in visible_names
-                    ],
-                ]
+            lines=(
+                ToolResultPreviewLine(
+                    text=ToolResultPreviewFormatter._truncate_line(summary, max_width=max_width),
+                    style="grey50",
+                ),
             ),
-            overflow_count=max(len(references) - len(visible_names), 0),
+            overflow_count=0,
         )
 
     @staticmethod
