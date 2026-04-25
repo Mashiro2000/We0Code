@@ -1211,6 +1211,11 @@ class ReplStyleFactory:
         transcript_bg = palette.transcript_bg
         user_message_background = palette.user_message_background
         user_message_text_color = palette.user_message_text_color
+        user_message_text_style = (
+            f"{user_message_text_color} dim"
+            if resolved_theme == "dark-ansi"
+            else user_message_text_color
+        )
         selection_bg = palette.selection_bg
         bash_message_background_color = palette.bash_message_background_color
         is_light_theme = resolved_theme in {"light", "light-daltonized", "light-ansi"}
@@ -1399,8 +1404,8 @@ class ReplStyleFactory:
             'queued.shell.text': f"bg:{bash_message_background_color} {text}",
             'queued.summary.prefix': f"bg:{surface_bg} {subtle} bold",
             'queued.summary.text': f"bg:{surface_bg} {inactive}",
-            'queued.user.prefix': f"bg:{user_message_background} {user_message_text_color}",
-            'queued.user.text': f"bg:{user_message_background} {user_message_text_color}",
+            'queued.user.prefix': f"bg:{user_message_background} {user_message_text_style}",
+            'queued.user.text': f"bg:{user_message_background} {user_message_text_style}",
             'rewind.body': f"{text}",
             'rewind.item.label': f"{text}",
             'rewind.item.diff.added': f"{palette.diff_added} bold",
@@ -1649,7 +1654,7 @@ class ReplStyleFactory:
             'transcript.tool.summary.text.running': "fg:default",
             'transcript.tool.prefix.running.dynamic': "fg:default bold",
             'transcript.user.meta': f"bg:{user_message_background} {subtle}",
-            'transcript.user.prefix': f"bg:{user_message_background} {user_message_text_color}",
-            'transcript.user.text': f"bg:{user_message_background} {user_message_text_color}",
+            'transcript.user.prefix': f"bg:{user_message_background} {user_message_text_style}",
+            'transcript.user.text': f"bg:{user_message_background} {user_message_text_style}",
         }
         return Style.from_dict(style_rules)
