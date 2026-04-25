@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_right
 import json
 import os
 import re
@@ -501,6 +502,199 @@ class ClickableFormattedTextControl(FormattedTextControl):
 class PassiveScrollWindow(Window):
     """A display-only window that preserves explicit scroll state across renders."""
 
+    class _WrappedLineLayout(NamedTuple):
+        line_heights: tuple[int, ...]
+        prefix_heights: tuple[int, ...]
+        total_visual_lines: int
+
+    class _WrappedScrollMetrics(NamedTuple):
+        line_heights: tuple[int, ...]
+        prefix_heights: tuple[int, ...]
+        visual_offset: int
+        max_visual_offset: int
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._wrapped_layout_cache_key: tuple[int, int, int] | None = None
+        self._wrapped_layout_cache_value: PassiveScrollWindow._WrappedLineLayout | None = None
+
+    @staticmethod
+    def _wrapped_line_layout_from_line_heights(
+            line_heights: tuple[int, ...],
+    ) -> _WrappedLineLayout:
+        prefix = [0]
+        running_total = 0
+        for line_height in line_heights:
+            running_total += line_height
+            prefix.append(running_total)
+        return PassiveScrollWindow._WrappedLineLayout(
+            line_heights=line_heights,
+            prefix_heights=tuple(prefix),
+            total_visual_lines=running_total,
+        )
+
+    @staticmethod
+    def _compute_wrapped_line_layout(
+            ui_content,
+            *,
+            width: int,
+            get_line_prefix,
+    ) -> _WrappedLineLayout:
+        if ui_content.line_count <= 0 or width <= 0:
+            return PassiveScrollWindow._WrappedLineLayout(
+                line_heights=(),
+                prefix_heights=(0,),
+                total_visual_lines=0,
+            )
+        line_heights = tuple(
+            max(ui_content.get_height_for_line(lineno, width, get_line_prefix), 1)
+            for lineno in range(ui_content.line_count)
+        )
+        return PassiveScrollWindow._wrapped_line_layout_from_line_heights(line_heights)
+
+    def _cached_wrapped_line_layout(
+            self,
+            ui_content,
+            *,
+            width: int,
+    ) -> _WrappedLineLayout:
+        cache_key = (id(ui_content), int(ui_content.line_count), int(width))
+        if self._wrapped_layout_cache_key == cache_key and self._wrapped_layout_cache_value is not None:
+            return self._wrapped_layout_cache_value
+        layout = PassiveScrollWindow._compute_wrapped_line_layout(
+            ui_content,
+            width=width,
+            get_line_prefix=self.get_line_prefix,
+        )
+        self._wrapped_layout_cache_key = cache_key
+        self._wrapped_layout_cache_value = layout
+        return layout
+
+    @staticmethod
+    def _wrapped_visual_offset(
+            line_heights: tuple[int, ...],
+            *,
+            vertical_scroll: int,
+            vertical_scroll_2: int,
+            prefix_heights: tuple[int, ...] | None = None,
+    ) -> int:
+        if not line_heights:
+            return 0
+        prefix = (
+            prefix_heights
+            if prefix_heights is not None and len(prefix_heights) == len(line_heights) + 1
+            else PassiveScrollWindow._wrapped_line_layout_from_line_heights(line_heights).prefix_heights
+        )
+        line_index = int(vertical_scroll)
+        if line_index <= 0:
+            line_index = 0
+        elif line_index >= len(line_heights):
+            return prefix[-1] + max(0, int(vertical_scroll_2))
+        intra_line_offset = max(0, int(vertical_scroll_2))
+        return prefix[line_index] + min(
+            intra_line_offset,
+            max(line_heights[line_index] - 1, 0),
+        )
+
+    @staticmethod
+    def _wrapped_position_for_visual_offset(
+            line_heights: tuple[int, ...],
+            *,
+            visual_offset: int,
+            prefix_heights: tuple[int, ...] | None = None,
+    ) -> tuple[int, int]:
+        if not line_heights:
+            return (0, 0)
+        prefix = (
+            prefix_heights
+            if prefix_heights is not None and len(prefix_heights) == len(line_heights) + 1
+            else PassiveScrollWindow._wrapped_line_layout_from_line_heights(line_heights).prefix_heights
+        )
+        offset = max(0, int(visual_offset))
+        line_index = bisect_right(prefix, offset) - 1
+        if line_index < 0:
+            line_index = 0
+        if line_index >= len(line_heights):
+            line_index = len(line_heights) - 1
+        line_start_offset = prefix[line_index]
+        intra_line_offset = offset - line_start_offset
+        if intra_line_offset >= line_heights[line_index]:
+            intra_line_offset = max(line_heights[line_index] - 1, 0)
+        return (line_index, intra_line_offset)
+
+    @staticmethod
+    def _wrapped_scroll_metrics_from_line_heights(
+            line_heights: tuple[int, ...],
+            *,
+            window_height: int,
+            vertical_scroll: int,
+            vertical_scroll_2: int,
+    ) -> _WrappedScrollMetrics:
+        line_layout = PassiveScrollWindow._wrapped_line_layout_from_line_heights(line_heights)
+        return PassiveScrollWindow._wrapped_scroll_metrics_from_line_layout(
+            line_layout,
+            window_height=window_height,
+            vertical_scroll=vertical_scroll,
+            vertical_scroll_2=vertical_scroll_2,
+        )
+
+    @staticmethod
+    def _wrapped_scroll_metrics_from_line_layout(
+            line_layout: _WrappedLineLayout,
+            *,
+            window_height: int,
+            vertical_scroll: int,
+            vertical_scroll_2: int,
+    ) -> _WrappedScrollMetrics:
+        line_heights = line_layout.line_heights
+        if not line_heights:
+            return PassiveScrollWindow._WrappedScrollMetrics(
+                line_heights=(),
+                prefix_heights=(0,),
+                visual_offset=0,
+                max_visual_offset=0,
+            )
+        total_visual_lines = line_layout.total_visual_lines
+        max_visual_offset = max(total_visual_lines - max(window_height, 1), 0)
+        visual_offset = PassiveScrollWindow._wrapped_visual_offset(
+            line_heights,
+            vertical_scroll=vertical_scroll,
+            vertical_scroll_2=vertical_scroll_2,
+            prefix_heights=line_layout.prefix_heights,
+        )
+        return PassiveScrollWindow._WrappedScrollMetrics(
+            line_heights=line_heights,
+            prefix_heights=line_layout.prefix_heights,
+            visual_offset=max(0, min(visual_offset, max_visual_offset)),
+            max_visual_offset=max_visual_offset,
+        )
+
+    @staticmethod
+    def wrapped_scroll_metrics(
+            window: Window,
+            *,
+            ui_content,
+            width: int,
+            height: int,
+    ) -> _WrappedScrollMetrics:
+        if isinstance(window, PassiveScrollWindow):
+            line_layout = window._cached_wrapped_line_layout(
+                ui_content,
+                width=width,
+            )
+        else:
+            line_layout = PassiveScrollWindow._compute_wrapped_line_layout(
+                ui_content,
+                width=width,
+                get_line_prefix=window.get_line_prefix,
+            )
+        return PassiveScrollWindow._wrapped_scroll_metrics_from_line_layout(
+            line_layout,
+            window_height=height,
+            vertical_scroll=window.vertical_scroll,
+            vertical_scroll_2=window.vertical_scroll_2,
+        )
+
     def _scroll(self, ui_content, width: int, height: int) -> None:
         if ui_content.line_count <= 0:
             self.vertical_scroll = 0
@@ -510,30 +704,29 @@ class PassiveScrollWindow(Window):
 
         if self.wrap_lines():
             self.horizontal_scroll = 0
-            self.vertical_scroll_2 = 0
 
             if width <= 0:
                 self.vertical_scroll = 0
+                self.vertical_scroll_2 = 0
                 return
-
-            def get_line_height(lineno: int) -> int:
-                return ui_content.get_height_for_line(lineno, width, self.get_line_prefix)
-
-            def get_topmost_visible() -> int:
-                prev_lineno = ui_content.line_count - 1
-                used_height = 0
-                for lineno in range(ui_content.line_count - 1, -1, -1):
-                    used_height += get_line_height(lineno)
-                    if used_height > height:
-                        return prev_lineno
-                    prev_lineno = lineno
-                return prev_lineno
 
             if self.get_vertical_scroll is not None:
                 self.vertical_scroll = self.get_vertical_scroll(self)
                 assert isinstance(self.vertical_scroll, int)
 
-            self.vertical_scroll = max(0, min(self.vertical_scroll, get_topmost_visible()))
+            metrics = PassiveScrollWindow.wrapped_scroll_metrics(
+                self,
+                ui_content=ui_content,
+                width=width,
+                height=height,
+            )
+            self.vertical_scroll, self.vertical_scroll_2 = (
+                PassiveScrollWindow._wrapped_position_for_visual_offset(
+                    metrics.line_heights,
+                    visual_offset=metrics.visual_offset,
+                    prefix_heights=metrics.prefix_heights,
+                )
+            )
             return
 
         self.vertical_scroll_2 = 0
@@ -9509,22 +9702,21 @@ class ReplScreen(TuiScreen):
         if render_info is None:
             return None
         try:
-            top = int(render_info.vertical_scroll)
             height = max(int(render_info.window_height), 1)
             total = max(int(render_info.content_height), 0)
+            start = int(render_info.first_visible_line()) + 1
+            end = int(render_info.last_visible_line()) + 1
+            at_bottom = bool(render_info.bottom_visible)
         except Exception:
             return None
         if total <= 0:
             return None
-        start = top + 1
-        end = min(top + height, total)
-        max_scroll = max(total - height, 0)
         return ReplScreen._ScrollInfo(
             start_line=start,
-            end_line=end,
+            end_line=min(end, total),
             total_lines=total,
             window_height=height,
-            at_bottom=top >= max_scroll,
+            at_bottom=at_bottom,
         )
 
     def _sync_message_surface_scroll_state(self) -> _ScrollInfo | None:
@@ -9561,12 +9753,41 @@ class ReplScreen(TuiScreen):
         scroll_info = self._window_scroll_info(window)
         if scroll_info is None:
             return False
-        max_scroll = max(scroll_info.total_lines - scroll_info.window_height, 0)
-        next_scroll = max(0, min(window.vertical_scroll + lines, max_scroll))
-        changed = next_scroll != window.vertical_scroll
-        window.vertical_scroll = next_scroll
+        changed = False
+        at_bottom = scroll_info.at_bottom
+        if window.wrap_lines():
+            render_info = window.render_info
+            if render_info is None:
+                return False
+            metrics = PassiveScrollWindow.wrapped_scroll_metrics(
+                window,
+                ui_content=render_info.ui_content,
+                width=max(int(render_info.window_width), 1),
+                height=max(int(render_info.window_height), 1),
+            )
+            next_offset = max(
+                0,
+                min(metrics.visual_offset + lines, metrics.max_visual_offset),
+            )
+            next_scroll, next_scroll_2 = PassiveScrollWindow._wrapped_position_for_visual_offset(
+                metrics.line_heights,
+                visual_offset=next_offset,
+                prefix_heights=metrics.prefix_heights,
+            )
+            changed = (
+                next_scroll != window.vertical_scroll
+                or next_scroll_2 != window.vertical_scroll_2
+            )
+            window.vertical_scroll = next_scroll
+            window.vertical_scroll_2 = next_scroll_2
+            at_bottom = next_offset >= metrics.max_visual_offset
+        else:
+            max_scroll = max(scroll_info.total_lines - scroll_info.window_height, 0)
+            next_scroll = max(0, min(window.vertical_scroll + lines, max_scroll))
+            changed = next_scroll != window.vertical_scroll
+            window.vertical_scroll = next_scroll
         if changed and track_anchor:
-            self._message_surface_follow_tail = next_scroll >= max_scroll
+            self._message_surface_follow_tail = at_bottom
             self._sync_message_surface_scroll_state()
         if changed:
             self._mark_scroll_redraw_suppressed()
@@ -9584,8 +9805,9 @@ class ReplScreen(TuiScreen):
         return self._scroll_window_lines(window, step * direction, track_anchor=track_anchor)
 
     def _scroll_window_to_top(self, window: Window, *, track_anchor: bool) -> bool:
-        changed = window.vertical_scroll != 0
+        changed = window.vertical_scroll != 0 or window.vertical_scroll_2 != 0
         window.vertical_scroll = 0
+        window.vertical_scroll_2 = 0
         if changed and track_anchor:
             self._message_surface_follow_tail = False
             self._sync_message_surface_scroll_state()
@@ -9598,9 +9820,31 @@ class ReplScreen(TuiScreen):
         scroll_info = self._window_scroll_info(window)
         if scroll_info is None:
             return False
-        max_scroll = max(scroll_info.total_lines - scroll_info.window_height, 0)
-        changed = window.vertical_scroll != max_scroll
-        window.vertical_scroll = max_scroll
+        if window.wrap_lines():
+            render_info = window.render_info
+            if render_info is None:
+                return False
+            metrics = PassiveScrollWindow.wrapped_scroll_metrics(
+                window,
+                ui_content=render_info.ui_content,
+                width=max(int(render_info.window_width), 1),
+                height=max(int(render_info.window_height), 1),
+            )
+            next_scroll, next_scroll_2 = PassiveScrollWindow._wrapped_position_for_visual_offset(
+                metrics.line_heights,
+                visual_offset=metrics.max_visual_offset,
+                prefix_heights=metrics.prefix_heights,
+            )
+            changed = (
+                window.vertical_scroll != next_scroll
+                or window.vertical_scroll_2 != next_scroll_2
+            )
+            window.vertical_scroll = next_scroll
+            window.vertical_scroll_2 = next_scroll_2
+        else:
+            max_scroll = max(scroll_info.total_lines - scroll_info.window_height, 0)
+            changed = window.vertical_scroll != max_scroll
+            window.vertical_scroll = max_scroll
         if changed and track_anchor:
             self._message_surface_follow_tail = True
             self._sync_message_surface_scroll_state()
@@ -9611,6 +9855,7 @@ class ReplScreen(TuiScreen):
 
     def _follow_message_surface_tail(self) -> None:
         self._message_surface_window.vertical_scroll = 10 ** 9
+        self._message_surface_window.vertical_scroll_2 = 0
         self._message_surface_follow_tail = True
         self._pending_transcript_scroll_delta = 0
         self._state.message_surface_scroll_anchor_total_lines = None
