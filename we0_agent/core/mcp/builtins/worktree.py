@@ -2,7 +2,7 @@
 EnterWorktree / ExitWorktree builtin MCP 工具
 
 EnterWorktree 行为：
-- 在 ~/.we0claw/projects/<project_id>/worktrees/<name>/ 创建 git worktree，基于 HEAD 新建分支 worktree-<name>
+- 在 ~/.we0/projects/<project_id>/worktrees/<name>/ 创建 git worktree，基于 HEAD 新建分支 worktree-<name>
 - 通过 Instance.set_directory() 切换当前会话的工作目录
 - 通过 Session.set_directory() 持久化新目录到 DB
 - session_id / 消息历史不变，只有工作目录切换
@@ -56,7 +56,7 @@ This tool creates an isolated git worktree and switches the current session into
 - Must not already be in a worktree
 
 ## Behavior
-- Creates a new git worktree inside `~/.we0claw/projects/<project_id>/worktrees/` with a new branch based on HEAD
+- Creates a new git worktree inside `~/.we0/projects/<project_id>/worktrees/` with a new branch based on HEAD
 - Switches the session's working directory to the new worktree
 - The session_id and message history are unchanged
 
@@ -99,7 +99,7 @@ async def enter_worktree(
     wt_name = (name or uuid.uuid4().hex[:8]).replace("/", "-").replace(" ", "-")
     branch = f"worktree-{wt_name}"
 
-    wt_base = ProjectPathResolver.current(Constants.PathConstants.We0clawDir).worktrees_dir
+    wt_base = ProjectPathResolver.current(Constants.PathConstants.we0_dir).worktrees_dir
     wt_path = wt_base / wt_name
 
     if wt_path.exists():
@@ -206,8 +206,8 @@ async def exit_worktree(
             ]
         )
 
-    # 只处理由 EnterWorktree 创建的 worktree（路径在 ~/.we0claw/projects/<project_id>/worktrees/ 下）
-    wt_base = ProjectPathResolver.current(Constants.PathConstants.We0clawDir).worktrees_dir.as_posix()
+    # 只处理由 EnterWorktree 创建的 worktree（路径在 ~/.we0/projects/<project_id>/worktrees/ 下）
+    wt_base = ProjectPathResolver.current(Constants.PathConstants.we0_dir).worktrees_dir.as_posix()
     if not directory.startswith(wt_base):
         return ToolResult(
             content=[

@@ -63,7 +63,7 @@ class LayeredConfigHelper:
     def project_settings_path(
             project_root: str | Path,
     ) -> Path:
-        return Path(project_root).expanduser().resolve() / ".we0claw" / Constants.PathConstants.SettingsFileName
+        return Path(project_root).expanduser().resolve() / ".we0" / Constants.PathConstants.settings_file_name
 
     @staticmethod
     def user_settings_path() -> Path:

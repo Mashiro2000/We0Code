@@ -444,7 +444,7 @@ class IMContextBuilder(BaseContextBuilder):
                     prompts.get_rendered(
                         Constants.PromptKeys.WE0_SOUL_WRAPPER,
                         soul_content=soul,
-                        soul_path=Constants.PathConstants.We0SoulPath,
+                        soul_path=Constants.PathConstants.we0_soul_path,
                     ),
                 ],
             )
@@ -500,7 +500,7 @@ class IMContextBuilder(BaseContextBuilder):
             return prompts.get_rendered(
                 Constants.PromptKeys.WE0_USER_PROFILE,
                 user_content=user_doc,
-                user_path=Constants.PathConstants.We0UserPath,
+                user_path=Constants.PathConstants.we0_user_path,
             )
         return None
 
@@ -523,7 +523,7 @@ class IMContextBuilder(BaseContextBuilder):
                 platform_label=platform_label,
                 owner_id=owner_id,
                 owner_name_suffix=owner_name_suffix,
-                user_path=Constants.PathConstants.We0UserPath,
+                user_path=Constants.PathConstants.we0_user_path,
             )
 
         if owner_name:
@@ -546,7 +546,7 @@ class IMContextBuilder(BaseContextBuilder):
             return None
         return prompts.get_rendered(
             Constants.PromptKeys.WE0_USER_ONBOARDING,
-            user_path=Constants.PathConstants.We0UserPath,
+            user_path=Constants.PathConstants.we0_user_path,
             missing_fields=", ".join(profile.missing_companion_fields),
             known_telegram_identity="already known from the current Telegram chat / USER.md"
             if profile.frontmatter.get("telegram_id", "").strip()
@@ -633,8 +633,8 @@ class IMContextBuilder(BaseContextBuilder):
 
     async def _render_selfie_album_reminder(self) -> str:
         album_count = await SelfieService.count_album()
-        selfie_dir = Constants.PathConstants.We0SelfiesPath
-        canonical_dir = Constants.PathConstants.We0SelfieCanonicalRefsPath
+        selfie_dir = Constants.PathConstants.we0_selfies_path
+        canonical_dir = Constants.PathConstants.we0_selfie_canonical_refs_path
         canonical_count = await SelfieService.count_canonical_refs()
         if album_count > 0:
             album_status = (
@@ -689,7 +689,7 @@ class IMContextBuilder(BaseContextBuilder):
                     "collarbone-forward styling is allowed here if SOUL.md defines it."
                 ),
                 "album_access_policy": (
-                    f"This is the one chat where you MAY send photos from {Constants.PathConstants.We0SelfiesPath} if the "
+                    f"This is the one chat where you MAY send photos from {Constants.PathConstants.we0_selfies_path} if the "
                     "owner explicitly asks to see your album or references. Outside this chat, do not send album files."
                 ),
             }
@@ -704,7 +704,7 @@ class IMContextBuilder(BaseContextBuilder):
                     "no revealing look, no intimate album-sharing behavior."
                 ),
                 "album_access_policy": (
-                    f"NEVER send files from {Constants.PathConstants.We0SelfiesPath} into a group. If someone asks to see your album, "
+                    f"NEVER send files from {Constants.PathConstants.we0_selfies_path} into a group. If someone asks to see your album, "
                     "refuse lightly and offer to take a fresh selfie instead."
                 ),
             }
@@ -719,7 +719,7 @@ class IMContextBuilder(BaseContextBuilder):
                 "Do not use owner-only flirty/revealing styling."
             ),
             "album_access_policy": (
-                f"Do NOT send files from {Constants.PathConstants.We0SelfiesPath} in this chat. If they want a selfie, take a fresh one. "
+                f"Do NOT send files from {Constants.PathConstants.we0_selfies_path} in this chat. If they want a selfie, take a fresh one. "
                 "If they ask to see the album, refuse and keep the album private."
             ),
         }
@@ -747,7 +747,7 @@ class IMContextBuilder(BaseContextBuilder):
         return "\n".join([
             "<system-reminder>",
             "Long-term companion memory from previous conversations.",
-            f"Source: {Constants.PathConstants.We0MemoryPath}",
+            f"Source: {Constants.PathConstants.we0_memory_path}",
             "</system-reminder>",
             "",
             *sections,
@@ -1067,8 +1067,8 @@ class IMContextBuilder(BaseContextBuilder):
             f"{len(profiles)} people. Use CLI to look up profiles on demand:\n"
             "- `we0 people list` — list all known people\n"
             "- `we0 people show <name>` — read someone's full profile\n"
-            f"- each person may also have avatar files like `{Constants.PathConstants.We0PeoplePath}/<name>.avatar.jpg`\n"
-            f"- `ls {Constants.PathConstants.We0PeoplePath}/` — browse profile files\n"
+            f"- each person may also have avatar files like `{Constants.PathConstants.we0_people_path}/<name>.avatar.jpg`\n"
+            f"- `ls {Constants.PathConstants.we0_people_path}/` — browse profile files\n"
             "When someone talks to you, check their profile if you need context about them."
             f"{sender_profile}"
         )

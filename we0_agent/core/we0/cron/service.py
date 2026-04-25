@@ -634,7 +634,7 @@ class We0CronService:
     def _instance_key(project_dir: str) -> tuple[str, str]:
         return (
             str(Path(project_dir).expanduser().resolve()),
-            Constants.PathConstants.We0ProfileName,
+            Constants.PathConstants.we0_profile_name,
         )
 
     @classmethod

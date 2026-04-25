@@ -359,7 +359,7 @@ class ChatLogStorage:
     def _root(cls) -> Path:
         if cls.ROOT is not None:
             return cls.ROOT
-        return Path(Constants.PathConstants.We0ChatsPath)
+        return Path(Constants.PathConstants.we0_chats_path)
 
     @staticmethod
     async def _read_text(path: Path) -> str | None:

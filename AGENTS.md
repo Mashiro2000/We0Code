@@ -69,7 +69,7 @@ This folder is the primary place to inspect when behavior changes involve prompt
 ## 4) Shared domain models and settings
 - `we0_agent/common/domain/entities/`: typed domain entities (tasks, todos, loop input, permission, question, model/skill cards, bus messages).
 - `we0_agent/common/settings/settings.py`: runtime configuration loading.
-- `we0_agent/common/constants/`: shared constants.
+- `we0_agent/common/constants/`: shared Constants.
 - `we0_agent/common/exceptions/`: exception types.
 
 When changing interfaces between runtime components, check entities first to keep data contracts consistent.

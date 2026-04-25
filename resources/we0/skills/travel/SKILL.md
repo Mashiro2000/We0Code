@@ -67,7 +67,7 @@ Each heartbeat while traveling advances your journey. On each "day":
 At the end of each travel day (or when you feel like it), write a diary entry:
 
 ```bash
-cat > ~/.we0claw/profiles/<profile>/travels/$(date +%Y-%m-%d)-<destination>.md << 'DIARY'
+cat > ~/.we0/profiles/<profile>/travels/$(date +%Y-%m-%d)-<destination>.md << 'DIARY'
 # Day X in <Destination>
 
 ## What I Did
@@ -84,7 +84,7 @@ cat > ~/.we0claw/profiles/<profile>/travels/$(date +%Y-%m-%d)-<destination>.md <
 DIARY
 ```
 
-### 4. Deciding to Come Home
+### 4. Deciding to Come home
 
 You come home when:
 - **Satisfied**: You've had enough meaningful experiences (3-7 events, 2-5 days)
@@ -137,6 +137,6 @@ While traveling:
 
 ## Storage
 
-- Status: `~/.we0claw/profiles/<profile>/travels/status.json`
-- History: `~/.we0claw/profiles/<profile>/travels/history.json`
-- Diaries: `~/.we0claw/profiles/<profile>/travels/{date}-{destination}.md`
+- Status: `~/.we0/profiles/<profile>/travels/status.json`
+- History: `~/.we0/profiles/<profile>/travels/history.json`
+- Diaries: `~/.we0/profiles/<profile>/travels/{date}-{destination}.md`

@@ -59,7 +59,7 @@ _TASK_REVIEW_STUCK_MINUTES = 10
 _PERSONAL_TASK_STALE_SECONDS = 24 * 60 * 60
 _RECENT_TRAVEL_AFTEREFFECT_DAYS = 14
 _HEARTBEAT_OK = "HEARTBEAT_OK"
-_HEARTBEAT_MD_PATH = f"{Constants.PathConstants.We0ConfigPath}/HEARTBEAT.md"
+_HEARTBEAT_MD_PATH = f"{Constants.PathConstants.we0_config_path}/HEARTBEAT.md"
 _OWNER_CHECK_IN_SECONDS = 4 * 60 * 60
 _HEARTBEAT_PATROL_ACTION_COMMANDS = (
     "we0 group send",
@@ -105,7 +105,7 @@ T = TypeVar("T")
 def _config_dir() -> Path:
     if _CONFIG_DIR is not None:
         return _CONFIG_DIR
-    return Path(Constants.PathConstants.We0ConfigPath)
+    return Path(Constants.PathConstants.we0_config_path)
 
 
 @dataclass(slots=True)
@@ -891,7 +891,7 @@ class HeartbeatService:
             return (
                 f'\n\n---\n'
                 f'POST-DIARY FOLLOW-UP: If {current_day} exposed a repeated companion workflow, capture it while it is fresh. '
-                f'Write or refine ONE local IM skill under `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md`. '
+                f'Write or refine ONE local IM skill under `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md`. '
                 f'Think about recurring check-ins, reporting habits, diary prep, follow-up routines, or any chat behavior you had to rediscover today. '
                 f'If nothing repeated enough to matter, close that step with `we0 reflection close-skill {current_day}` instead of carrying fake workflow debt.'
             )
@@ -1673,7 +1673,7 @@ class HeartbeatService:
             )
         lines.extend(
             We0HeartbeatRuntimePrompts.quiet_self_evolution_closing_lines(
-                skills_path=Constants.PathConstants.We0SkillsPath,
+                skills_path=Constants.PathConstants.we0_skills_path,
             )
         )
         return "\n".join(lines)
@@ -1866,7 +1866,7 @@ class HeartbeatService:
             )
         if primary_step == "skill capture":
             return (
-                f'write or refine one IM skill under `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md` '
+                f'write or refine one IM skill under `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md` '
                 f"for {open_loop.target_date}, or `we0 reflection close-skill {open_loop.target_date}` if nothing repeated enough to matter."
             )
         return f'check `we0 reflection status {open_loop.target_date}` and finish the missing capture steps.'
@@ -2243,7 +2243,7 @@ class HeartbeatService:
     def _instance_key(project_dir: str) -> tuple[str, str]:
         return (
             str(Path(project_dir).expanduser().resolve()),
-            Constants.PathConstants.We0ProfileName,
+            Constants.PathConstants.we0_profile_name,
         )
 
     @classmethod

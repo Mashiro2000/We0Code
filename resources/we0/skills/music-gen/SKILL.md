@@ -108,7 +108,7 @@ Ending lyrics
 - Models: `lyria-3-clip-preview`, `lyria-3-pro-preview`
 - Output can include audio plus model-produced lyric/structure text; audio bytes are saved as MP3
 - Audio format: MP3
-- Output saved to `~/.we0claw/profiles/<profile>/music/`
+- Output saved to `~/.we0/profiles/<profile>/music/`
 
 ## Troubleshooting
 
@@ -128,5 +128,5 @@ Typical IM flow:
 Example:
 ```text
 写了一小段，发你听。
-/Users/you/.we0claw/profiles/main/music/song-20260407-060520-a2da3f9c.mp3
+/Users/you/.we0/profiles/main/music/song-20260407-060520-a2da3f9c.mp3
 ```

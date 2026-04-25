@@ -109,7 +109,7 @@ class GroupRulesStorage:
     def _root(cls) -> Path:
         if cls.ROOT is not None:
             return cls.ROOT
-        return Path(Constants.PathConstants.We0GroupsPath)
+        return Path(Constants.PathConstants.we0_groups_path)
 
     @classmethod
     def _parse_rules(cls, raw: str | None) -> list[str]:

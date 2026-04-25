@@ -207,7 +207,7 @@ def _is_we0_voice_attachment(path: Path) -> bool:
     if suffix not in _VOICE_EXTENSIONS:
         return False
     try:
-        speech_dir = (Path(Constants.PathConstants.OptPutPath) / "speech").expanduser().resolve()
+        speech_dir = (Path(Constants.PathConstants.opt_put_path) / "speech").expanduser().resolve()
         resolved = path.expanduser().resolve()
     except OSError:
         return False

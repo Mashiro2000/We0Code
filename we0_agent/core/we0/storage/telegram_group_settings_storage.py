@@ -26,7 +26,7 @@ class TelegramGroupSettingsDocument(BaseModel):
 class TelegramGroupSettingsStorage:
     @classmethod
     def path(cls) -> Path:
-        return Path(Constants.PathConstants.We0TelegramPath) / "group-settings.json"
+        return Path(Constants.PathConstants.we0_telegram_path) / "group-settings.json"
 
     @classmethod
     async def read(cls) -> TelegramGroupSettingsDocument:

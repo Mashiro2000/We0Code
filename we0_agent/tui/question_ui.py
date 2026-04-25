@@ -547,14 +547,12 @@ class SelectionUI(ABC):
         lines.append(Text(""))
 
         # 帮助提示
-        if not is_review and self.is_editing_type_option():
-            hint = "Type answer · Enter to finish · Esc to cancel"
-        elif state.multi_select:
-            hint = "Enter to toggle · Tab edit Other · Next goes to next page · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
-        elif is_review:
-            hint = "Enter to select · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
-        else:
-            hint = "Enter to select · Tab edit Other · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
+        hint = self.hint_text(
+            multi_select=state.multi_select,
+            supports_custom_input=any(isinstance(option, TypeSomethingOption) for option in state.options),
+            editing=not is_review and self.is_editing_type_option(),
+            is_review=is_review,
+        )
         lines.append(Text(hint, style=rich_style("inactive")))
 
         return Panel(
@@ -693,6 +691,27 @@ class SelectionUI(ABC):
                 labels.append(opt.label)
         return ", ".join(labels)
 
+    @staticmethod
+    def hint_text(
+            *,
+            multi_select: bool,
+            supports_custom_input: bool,
+            editing: bool,
+            is_review: bool,
+    ) -> str:
+        if editing:
+            return "Type answer · Enter to finish · Esc to cancel"
+        if is_review:
+            return "Enter to select · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
+        if multi_select:
+            base = "Enter to toggle"
+            if supports_custom_input:
+                base = f"{base} · Tab edit Other"
+            return f"{base} · Next goes to next page · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
+        if supports_custom_input:
+            return "Enter to select · Tab edit Other · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
+        return "Enter to select · ←/→ switch tab · ↑/↓ navigate · Esc to cancel"
+
 
 # ---------------------------------------------------------------------------
 # QuestionSelectionUI — 对接 AskUserQuestion
@@ -761,7 +780,4 @@ class QuestionSelectionUI(SelectionUI):
         await Question.reject(request_id=self._payload.id)
 
     def _panel_title(self) -> str:
-        requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
-        if isinstance(requesting_agent_name, str) and requesting_agent_name.strip():
-            return f"[{current_palette().suggestion} bold]@{requesting_agent_name.strip()}[/]"
         return f"[{current_palette().suggestion} bold]AskUserQuestion[/]"

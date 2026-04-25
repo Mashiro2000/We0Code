@@ -268,7 +268,7 @@ class ProviderConfigService:
         if not providers:
             LayeredConfigHelper.write_named_section_to_payload(
                 payload,
-                Constants.PathConstants.ProvidersSectionName,
+                Constants.PathConstants.providers_section_name,
                 None,
             )
         path = ProviderConfigService._save_scope_payload(target_scope, payload, project_root)
@@ -843,7 +843,7 @@ class ProviderConfigService:
     ) -> dict[str, object]:
         mapping = LayeredConfigHelper.ensure_named_mapping_in_payload(
             payload,
-            Constants.PathConstants.ProvidersSectionName,
+            Constants.PathConstants.providers_section_name,
             create=create,
         )
         return mapping

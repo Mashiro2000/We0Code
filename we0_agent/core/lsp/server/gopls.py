@@ -59,7 +59,7 @@ class GoplsServer:
     async def spawn(self, root: str) -> Optional[Handle]:
         binary = await self._which_in_paths("gopls", [
             os.environ.get("PATH", ""),
-            Constants.PathConstants.BinPath
+            Constants.PathConstants.bin_path
         ])
 
         # 2. 如果没找到，尝试安装
@@ -78,8 +78,8 @@ class GoplsServer:
             # 安装 gopls
             logger.info("installing gopls via go install")
 
-            # 确保 BinPath 目录存在
-            await asyncio.to_thread(os.makedirs, Constants.PathConstants.BinPath, exist_ok=True)
+            # 确保 bin_path 目录存在
+            await asyncio.to_thread(os.makedirs, Constants.PathConstants.bin_path, exist_ok=True)
 
             proc = await asyncio.create_subprocess_exec(
                 go_binary, "install", "golang.org/x/tools/gopls@latest",
@@ -87,7 +87,7 @@ class GoplsServer:
                 stderr=asyncio.subprocess.PIPE,
                 env={
                     **os.environ,
-                    "GOBIN": Constants.PathConstants.BinPath
+                    "GOBIN": Constants.PathConstants.bin_path
                 }
             )
             exit_code = await proc.wait()
@@ -98,7 +98,7 @@ class GoplsServer:
 
             # 构建二进制路径
             ext = ".exe" if platform.system() == "Windows" else ""
-            binary = os.path.join(Constants.PathConstants.BinPath, f"gopls{ext}")
+            binary = os.path.join(Constants.PathConstants.bin_path, f"gopls{ext}")
 
             logger.info(f"installed gopls: {binary}")
 

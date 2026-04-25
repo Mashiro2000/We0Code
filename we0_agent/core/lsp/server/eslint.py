@@ -73,7 +73,7 @@ class ESLintServer:
 
         # 2. 检查服务器文件是否存在
         server_path = os.path.join(
-            Constants.PathConstants.BinPath,
+            Constants.PathConstants.bin_path,
             "vscode-eslint",
             "server",
             "out",
@@ -100,7 +100,7 @@ class ESLintServer:
                         return None
 
                     # 写入 zip 文件
-                    zip_path = os.path.join(Constants.PathConstants.BinPath, "vscode-eslint.zip")
+                    zip_path = os.path.join(Constants.PathConstants.bin_path, "vscode-eslint.zip")
                     async with aiofiles.open(zip_path, 'wb') as f:
                         await f.write(response.content)
             except Exception as e:
@@ -109,7 +109,7 @@ class ESLintServer:
 
             # 解压
             try:
-                await Archive.extract_zip(zip_path, Constants.PathConstants.BinPath)
+                await Archive.extract_zip(zip_path, Constants.PathConstants.bin_path)
                 logger.info("extracted vscode-eslint archive")
             except Exception as e:
                 logger.error(f"failed to extract vscode-eslint archive: {e}")
@@ -122,8 +122,8 @@ class ESLintServer:
                 logger.warning(f"failed to remove zip file: {e}")
 
             # 重命名解压后的目录
-            extracted_path = os.path.join(Constants.PathConstants.BinPath, "vscode-eslint-main")
-            final_path = os.path.join(Constants.PathConstants.BinPath, "vscode-eslint")
+            extracted_path = os.path.join(Constants.PathConstants.bin_path, "vscode-eslint-main")
+            final_path = os.path.join(Constants.PathConstants.bin_path, "vscode-eslint")
 
             # 如果目标目录已存在，先删除
             if await asyncio.to_thread(os.path.exists, final_path):

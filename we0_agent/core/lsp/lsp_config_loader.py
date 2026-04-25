@@ -200,7 +200,7 @@ class LSPRuntimeConfigLoader:
 
     @staticmethod
     def _load_payload(path: Path) -> Any:
-        return LayeredConfigHelper.load_named_section(path, Constants.PathConstants.LSPServersSectionName)
+        return LayeredConfigHelper.load_named_section(path, Constants.PathConstants.lsp_servers_section_name)
 
 
 async def get_lsp_config_loader() -> LSPConfig:

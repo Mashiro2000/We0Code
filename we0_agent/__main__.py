@@ -119,7 +119,7 @@ def _configure_profile(
 
 @click.group(cls=LazyGroup, invoke_without_command=True, lazy_subcommands=_LAZY_SUBCOMMANDS)
 @click.pass_context
-@click.option("--resume", default=None, help="恢复已有会话的 session ID")
+@click.option("--resume", default=None, help="恢复已有会话的名称、slug 或 session ID")
 @click.option(
     "--profile",
     default=None,
@@ -136,11 +136,14 @@ def cli(ctx: click.Context, resume: str | None) -> None:
         from we0_agent.core.we0.config.we0_init import ensure_we0_config
         from we0_agent.core.log.log import LOG_FILE  # noqa: F401 — 触发 loguru 初始化
         from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
-        from we0_agent.tui.app import main
+        from we0_agent.tui.app import ResumeTargetError, main
 
         ensure_we0_config()
         redirect_stderr_to_logger()
-        asyncio.run(main(resume))
+        try:
+            asyncio.run(main(resume))
+        except ResumeTargetError as exc:
+            raise click.ClickException(str(exc)) from exc
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ class ToolOutputStorageState:
 
     @staticmethod
     def _configured_base_dir() -> Path:
-        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
+        return ProjectPathResolver.current(Constants.PathConstants.we0_dir).sessions_dir
 
     @classmethod
     async def get_base_dir(cls) -> Path:

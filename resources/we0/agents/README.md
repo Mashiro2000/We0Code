@@ -1,7 +1,7 @@
 # Agents
 
-Global agents live in `~/.we0claw/agents/**/*.md`.
-Project agents live in `<project>/.we0claw/agents/**/*.md`.
+Global agents live in `~/.we0/agents/**/*.md`.
+Project agents live in `<project>/.we0/agents/**/*.md`.
 Project-level entries override global ones with the same name.
 
 Supported frontmatter:

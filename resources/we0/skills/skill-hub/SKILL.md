@@ -69,8 +69,8 @@ we0 skill update
 ## Create a Custom Skill
 
 ```bash
-mkdir -p ~/.we0claw/skills/my-skill
-cat > ~/.we0claw/skills/my-skill/SKILL.md << 'EOF'
+mkdir -p ~/.we0/skills/my-skill
+cat > ~/.we0/skills/my-skill/SKILL.md << 'EOF'
 ---
 name: my-skill
 description: What this skill does
@@ -87,7 +87,7 @@ EOF
 
 ## Tips
 
-- Skills from skills.sh are installed to `~/.we0claw/skills/` and become available from there directly
+- Skills from skills.sh are installed to `~/.we0/skills/` and become available from there directly
 - Project-local skills can live in `.we0/skills/` within any project directory
 - After installing a skill, it's available in the next conversation turn
 - **Don't give up on the first failure** — search for skills, install them, and try again

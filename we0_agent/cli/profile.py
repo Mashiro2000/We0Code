@@ -48,7 +48,7 @@ class ProfileCliService:
 
     @staticmethod
     def profiles_root() -> Path:
-        return Path(Constants.PathConstants.ProfilesPath).expanduser().resolve()
+        return Path(Constants.PathConstants.profiles_path).expanduser().resolve()
 
     @staticmethod
     def profile_path(profile_name: str) -> Path:
@@ -70,7 +70,7 @@ class ProfileCliService:
         return ProfileStatusSnapshot(
             name=resolved_name,
             path=path.as_posix(),
-            settings_path=(path / Constants.PathConstants.SettingsFileName).as_posix(),
+            settings_path=(path / Constants.PathConstants.settings_file_name).as_posix(),
             runtime_project_path=runtime_project_path.as_posix(),
             exists=path.exists(),
             runtime_exists=runtime_project_path.exists(),
@@ -167,7 +167,7 @@ def profile_delete(target_profile: str | None, yes: bool) -> None:
         click.confirm(
             (
                 f"Delete profile '{snapshot.name}' at '{snapshot.path}'? "
-                "This permanently removes all profile-local data under ~/.we0claw/profiles/<profile>."
+                "This permanently removes all profile-local data under ~/.we0/profiles/<profile>."
             ),
             abort=True,
         )

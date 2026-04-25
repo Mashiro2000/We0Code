@@ -26,14 +26,14 @@ class MCPProjectConfigStore:
     def load_project_payload() -> dict[str, object]:
         return LayeredConfigHelper.load_named_mapping(
             MCPProjectConfigStore.project_config_path(),
-            Constants.PathConstants.MCPServersSectionName,
+            Constants.PathConstants.mcp_servers_section_name,
         )
 
     @staticmethod
     def save_project_payload(payload: Mapping[str, object]) -> Path:
         return LayeredConfigHelper.save_named_section(
             MCPProjectConfigStore.project_config_path(),
-            Constants.PathConstants.MCPServersSectionName,
+            Constants.PathConstants.mcp_servers_section_name,
             dict(payload),
         )
 

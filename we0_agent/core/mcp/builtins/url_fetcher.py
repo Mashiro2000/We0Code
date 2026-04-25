@@ -106,7 +106,7 @@ async def web_fetch(url: str, prompt: str, ctx: ToolContext) -> ToolResult:
 
     api_key = SettingsStore.current().common.services.jina.api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json common.services.jina.api_key")
+        raise ToolError("Jina API key not configured in ~/.we0/settings.json common.services.jina.api_key")
 
     try:
         # 1. Jina Reader 抓取网页 → markdown

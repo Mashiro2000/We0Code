@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import Constants
 
-
 class SkillsCommandResult(BaseModel):
     model_config = ConfigDict()
 
@@ -63,7 +62,7 @@ class We0SkillsHubService:
 
     @staticmethod
     def profile_skills_path() -> Path:
-        return Path(Constants.PathConstants.We0SkillsPath)
+        return Path(Constants.PathConstants.we0_skills_path)
 
     @classmethod
     def list_installed(cls) -> list[InstalledSkillEntry]:

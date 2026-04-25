@@ -22,10 +22,9 @@ def _resolve_memory_dir() -> str:
     """Return the project-level memory directory path.
 
     CC uses ``~/.claude/projects/<hash>/memory/``.
-    We use ``~/.we0claw/projects/<project_id>/memory/``.
+    We use ``~/.we0/projects/<project_id>/memory/``.
     """
     from we0_agent.common.constants.constants import Constants
-
     return Constants.PathConstants.project_namespace_dir("memory").as_posix()
 
 

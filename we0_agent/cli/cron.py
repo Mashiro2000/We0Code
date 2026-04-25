@@ -16,11 +16,11 @@ class We0CronCliFormatter:
     @staticmethod
     def status_text(job_count: int, run_count: int, active_run_count: int) -> str:
         return We0CliRuntime.format_lines([
-            ("profile", Constants.PathConstants.We0ProfileName),
-            ("cron_dir", Constants.PathConstants.We0CronPath),
-            ("jobs_path", Constants.PathConstants.We0CronJobsPath),
-            ("runs_path", Constants.PathConstants.We0CronRunsPath),
-            ("runtime_path", Constants.PathConstants.We0CronRuntimePath),
+            ("profile", Constants.PathConstants.we0_profile_name),
+            ("cron_dir", Constants.PathConstants.we0_cron_path),
+            ("jobs_path", Constants.PathConstants.we0_cron_jobs_path),
+            ("runs_path", Constants.PathConstants.we0_cron_runs_path),
+            ("runtime_path", Constants.PathConstants.we0_cron_runtime_path),
             ("job_count", job_count),
             ("run_count", run_count),
             ("active_run_count", active_run_count),

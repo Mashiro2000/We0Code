@@ -1,8 +1,7 @@
 """we0.telegram_channel — Telegram channel-specific behavior rules."""
 
 from we0_agent.common.constants.constants import Constants
-
-_GROUPS_README = f"{Constants.PathConstants.We0GroupsPath}/README.md"
+_GROUPS_README = f"{Constants.PathConstants.we0_groups_path}/README.md"
 
 PROMPT = f"""\
 TELEGRAM CHANNEL — The user is chatting via Telegram. You have FULL media/file sending capability: any absolute file path to an image in your text reply will be AUTOMATICALLY extracted and sent as a Telegram photo. Absolute paths to audio/video/files are also sent automatically using the matching Telegram upload method. Do NOT say you cannot send or display images or files — you absolutely CAN. Just include the real absolute path in your reply text.

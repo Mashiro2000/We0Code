@@ -267,7 +267,7 @@ class ImagePayloadDecoder:
 class ImageService:
     @classmethod
     def output_dir(cls) -> Path:
-        return Path(Constants.PathConstants.OptPutPath) / "images"
+        return Path(Constants.PathConstants.opt_put_path) / "images"
 
     @classmethod
     def format_model_list(cls) -> str:

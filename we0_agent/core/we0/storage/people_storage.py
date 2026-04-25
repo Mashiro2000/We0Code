@@ -321,4 +321,4 @@ class PeopleStorage:
     def _root(cls) -> Path:
         if cls.ROOT is not None:
             return cls.ROOT
-        return Path(Constants.PathConstants.We0PeoplePath)
+        return Path(Constants.PathConstants.we0_people_path)

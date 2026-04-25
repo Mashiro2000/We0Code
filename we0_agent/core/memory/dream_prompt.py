@@ -14,7 +14,7 @@ def build_dream_prompt(memory_dir: str, sessions_dir: str) -> str:
     Parameters
     ----------
     memory_dir:
-        Absolute path to the memory directory (``~/.we0claw/projects/<id>/memory/``).
+        Absolute path to the memory directory (``~/.we0/projects/<id>/memory/``).
     sessions_dir:
         Absolute path to the sessions/transcripts directory.
     """

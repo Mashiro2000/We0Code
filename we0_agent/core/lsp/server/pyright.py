@@ -74,9 +74,9 @@ class PyrightServer:
                     args.extend(["run", resolved_js])
 
         if not binary:
-            # 3. 如果没有找到二进制，尝试使用安装在 BinPath 中的 pyright
+            # 3. 如果没有找到二进制，尝试使用安装在 bin_path 中的 pyright
             js_path = os.path.join(
-                Constants.PathConstants.BinPath,
+                Constants.PathConstants.bin_path,
                 "node_modules",
                 "pyright",
                 "dist",
@@ -98,13 +98,13 @@ class PyrightServer:
                     logger.error("bun not found, cannot install pyright")
                     return None
 
-                # 确保 BinPath 目录存在
-                await asyncio.to_thread(os.makedirs, Constants.PathConstants.BinPath, exist_ok=True)
+                # 确保 bin_path 目录存在
+                await asyncio.to_thread(os.makedirs, Constants.PathConstants.bin_path, exist_ok=True)
 
                 # 使用 bun 安装 pyright
                 proc = await asyncio.create_subprocess_exec(
                     bun_binary, "install", "pyright",
-                    cwd=Constants.PathConstants.BinPath,
+                    cwd=Constants.PathConstants.bin_path,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env={**os.environ, "BUN_BE_BUN": "1"}

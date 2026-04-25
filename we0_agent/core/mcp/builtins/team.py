@@ -20,9 +20,9 @@ from we0_agent.core.team.teammate_manager import TeammateInfo, teammate_manager
 
 mcp = FastMCP()
 
-_TEAM_DIR_TEMPLATE = "~/.we0claw/projects/{project_id}/teams/{team-name}/"
-_TEAM_CONFIG_TEMPLATE = "~/.we0claw/projects/{project_id}/teams/{team-name}/config.json"
-_TEAM_TASKS_TEMPLATE = "~/.we0claw/projects/{project_id}/tasks/{team-name}/"
+_TEAM_DIR_TEMPLATE = "~/.we0/projects/{project_id}/teams/{team-name}/"
+_TEAM_CONFIG_TEMPLATE = "~/.we0/projects/{project_id}/teams/{team-name}/config.json"
+_TEAM_TASKS_TEMPLATE = "~/.we0/projects/{project_id}/tasks/{team-name}/"
 
 _TEAM_CREATE_DESCRIPTION = dedent(f"""\
 # TeamCreate
@@ -156,7 +156,7 @@ def _validate_team_name(team_name: str) -> str:
 
 
 def _persisted_team_names() -> list[str]:
-    base = Path(Constants.PathConstants.TeamsPath)
+    base = Path(Constants.PathConstants.teams_path)
     if not base.exists():
         return []
     return sorted({

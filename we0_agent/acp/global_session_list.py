@@ -12,7 +12,7 @@ from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 
 
 def _runtime_db_paths() -> list[Path]:
-    return list(ProjectPathResolver.runtime_db_paths(Constants.PathConstants.We0clawDir))
+    return list(ProjectPathResolver.runtime_db_paths(Constants.PathConstants.we0_dir))
 
 
 async def list_all_sessions_global() -> list[SessionInfo]:

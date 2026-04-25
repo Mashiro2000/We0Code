@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field, SecretStr
 
 from we0_agent.common.constants.constants import Constants
 
-
 class TelegramTtsConfig(BaseModel):
     """Telegram auto voice-reply settings."""
 
@@ -44,7 +43,7 @@ class TelegramIMConfig(IMChannelConfig):
     drop_pending_updates: bool = False
     download_attachments: bool = True
     media_dir: str = Field(
-        default_factory=lambda: Constants.PathConstants.We0TelegramMediaPath
+        default_factory=lambda: Constants.PathConstants.we0_telegram_media_path
     )
     polling: TelegramPollingConfig = Field(default_factory=TelegramPollingConfig)
     tts: TelegramTtsConfig = Field(default_factory=TelegramTtsConfig)

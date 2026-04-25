@@ -219,7 +219,7 @@ class CompanionSkillCaptureSnapshot(BaseModel):
             f"- Reflection for {self.target_date} is almost closed, but the repeated workflow is still uncaptured."
             f" That was {self.days_ago} day(s) ago."
             f" If today exposed a reusable routine, write or refine one IM skill under"
-            f" `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md` instead of relearning it tomorrow."
+            f" `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md` instead of relearning it tomorrow."
         )
         if self.excerpt:
             line += f" The day still echoes like this: {self.excerpt}"
@@ -297,7 +297,7 @@ class CompanionRecentSkillSnapshot(BaseModel):
             f" Keep operating like that instead of rediscovering the same routine tomorrow."
             f" If a similar situation shows up again, reach for this workflow first rather than acting"
             f" like the pattern is brand new."
-            f" Refine it further under `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md`"
+            f" Refine it further under `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md`"
             f" if the workflow keeps paying off across later conversations."
         )
         if self.excerpt:

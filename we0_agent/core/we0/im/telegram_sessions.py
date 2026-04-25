@@ -49,7 +49,7 @@ class TelegramSessionDirectoryView(BaseModel):
 class TelegramSessionDirectoryStorage:
     @classmethod
     def path(cls) -> Path:
-        return Path(Constants.PathConstants.We0TelegramSessionsPath)
+        return Path(Constants.PathConstants.we0_telegram_sessions_path)
 
     @classmethod
     async def read(cls) -> TelegramSessionDirectoryDocument:

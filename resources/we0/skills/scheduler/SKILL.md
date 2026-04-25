@@ -73,9 +73,9 @@ we0 heartbeat patrol config    # Show patrol config
 ```
 
 ### Managing HEARTBEAT.md
-The heartbeat reads your global checklist from `~/.we0claw/profiles/<profile>/HEARTBEAT.md`. Edit that file to change what you check on each heartbeat.
+The heartbeat reads your global checklist from `~/.we0/profiles/<profile>/HEARTBEAT.md`. Edit that file to change what you check on each heartbeat.
 
-**File location:** `~/.we0claw/profiles/<profile>/HEARTBEAT.md`.
+**File location:** `~/.we0/profiles/<profile>/HEARTBEAT.md`.
 
 Example:
 ```markdown

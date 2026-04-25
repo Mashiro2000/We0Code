@@ -23,7 +23,7 @@ from we0_agent.core.project.instance import Instance
 # ---------------------------------------------------------------------------
 
 def _db_path() -> str:
-    data_path = ProjectPathResolver.current(Constants.PathConstants.We0clawDir).runtime_db_path
+    data_path = ProjectPathResolver.current(Constants.PathConstants.we0_dir).runtime_db_path
     data_path.parent.mkdir(parents=True, exist_ok=True)
     return data_path.as_posix()
 

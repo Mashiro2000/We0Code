@@ -21,7 +21,6 @@ from we0_agent.tui.rich_console import console, render_markdown
 from we0_agent.tui.theme_tokens import (
     current_palette,
     remap_rich_color_name,
-    resolve_teammate_color,
     style as themed_style,
 )
 
@@ -158,11 +157,8 @@ class PromptQuestionPanel:
         self._ui.update_focused_type_text(current[:-1])
 
     def render(self, *, width: int, input_frame: InputFrameRenderer) -> FormattedText:
+        del input_frame
         parts: list[_Fragment] = []
-        top_border = self._top_border_fragments(width=width, input_frame=input_frame)
-        if top_border:
-            parts.extend(top_border)
-            parts.append(("", "\n"))
         title_parts = self._title_fragments()
         if title_parts:
             parts.extend(title_parts)
@@ -179,15 +175,10 @@ class PromptQuestionPanel:
         return FormattedText(parts)
 
     def line_count(self, *, width: int) -> int:
-        border_height = 1 if self._requesting_agent_name() else 0
         title_height = 1 if self._title_fragments() else 0
-        return border_height + title_height + len(self._render_lines(width=width))
-
-    def _requesting_agent_name(self) -> str:
-        requesting_agent_name = self._payload.metadata.get("requesting_agent_name")
-        if not isinstance(requesting_agent_name, str) or not requesting_agent_name.strip():
-            return ""
-        return requesting_agent_name.strip()
+        content_height = len(self._render_lines(width=width))
+        spacer_height = 1 if title_height and content_height else 0
+        return title_height + spacer_height + content_height
 
     def _plan_request_kind(self) -> str:
         value = self._payload.metadata.get("plan_request_kind")
@@ -221,48 +212,6 @@ class PromptQuestionPanel:
         if not title:
             return []
         return [(themed_style("text", bold=True), title)]
-
-    def _requesting_agent_color(self) -> str:
-        requesting_agent_color = self._payload.metadata.get("requesting_agent_color")
-        if not isinstance(requesting_agent_color, str) or not requesting_agent_color.strip():
-            return ""
-        return requesting_agent_color.strip()
-
-    @staticmethod
-    def _badge_text_color(background: str) -> str:
-        palette = current_palette()
-        normalized = background.strip()
-        if not normalized.startswith("#") or len(normalized) != 7:
-            return palette.inverse_text
-        try:
-            red = int(normalized[1:3], 16)
-            green = int(normalized[3:5], 16)
-            blue = int(normalized[5:7], 16)
-        except ValueError:
-            return palette.inverse_text
-        brightness = (red * 299 + green * 587 + blue * 114) / 1000
-        return palette.inverse_text if brightness >= 128 else palette.text
-
-    def _requester_badge_style(self) -> str:
-        background = resolve_teammate_color(self._requesting_agent_color()) or resolve_teammate_color("cyan")
-        text_color = PromptQuestionPanel._badge_text_color(background)
-        return f"bg:{background} fg:{text_color} bold"
-
-    def _top_border_fragments(
-        self,
-        *,
-        width: int,
-        input_frame: InputFrameRenderer,
-    ) -> list[_Fragment]:
-        requester = self._requesting_agent_name()
-        if not requester:
-            return []
-        rendered = input_frame.render_header_line(
-            width=max(width, 1),
-            right_text=f" @{requester} ",
-            right_style=self._requester_badge_style(),
-        )
-        return [(style, text) for style, text, *_rest in rendered]
 
     def _page_question_text(self) -> str:
         if self._ui._page >= len(self._ui._states):
@@ -576,17 +525,12 @@ class PromptQuestionPanel:
         editing: bool,
         is_review: bool,
     ) -> str:
-        if editing:
-            return "Type answer · Enter to finish · Esc to cancel"
-        if is_review:
-            return "Enter to select · ←/→ switch tab · ↑/↓ move · Esc to cancel"
-        if multi_select:
-            if supports_custom_input:
-                return "Enter to toggle · Tab edit Other · ←/→ switch tab · ↑/↓ move · Esc to cancel"
-            return "Enter to toggle · ←/→ switch tab · ↑/↓ move · Esc to cancel"
-        if supports_custom_input:
-            return "Enter to select · Tab edit Other · ←/→ switch tab · ↑/↓ move · Esc to cancel"
-        return "Enter to select · ←/→ switch tab · ↑/↓ move · Esc to cancel"
+        return QuestionSelectionUI.hint_text(
+            multi_select=multi_select,
+            supports_custom_input=supports_custom_input,
+            editing=editing,
+            is_review=is_review,
+        )
 
     @staticmethod
     def _truncate_plain_text(text: str, width: int) -> str:

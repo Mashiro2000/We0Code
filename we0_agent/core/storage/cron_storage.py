@@ -34,7 +34,7 @@ from we0_agent.core.path_resolver.project_paths import ProjectPathResolver
 from we0_agent.core.session.cron import CronSession
 from we0_agent.core.utils.lock import Lock
 
-# ── Constants ──────────────────────────────────────────────────────────
+# ── constants ──────────────────────────────────────────────────────────
 
 MAX_JOBS = 50  # IU7
 
@@ -52,7 +52,7 @@ class CronStorageState:
 
     @staticmethod
     def _configured_base_dir() -> Path:
-        return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).sessions_dir
+        return ProjectPathResolver.current(Constants.PathConstants.we0_dir).sessions_dir
 
     @classmethod
     async def _cron_path(cls, session_id: str) -> Path:

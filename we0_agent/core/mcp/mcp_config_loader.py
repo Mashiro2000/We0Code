@@ -162,7 +162,7 @@ class MCPRuntimeConfigLoader:
         for path in paths:
             merged_servers = LayeredConfigHelper.deep_merge_mapping(
                 merged_servers,
-                LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.MCPServersSectionName),
+                LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.mcp_servers_section_name),
             )
 
         config = EnhancedMCPConfig.from_dict({"mcpServers": merged_servers})

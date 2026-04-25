@@ -364,6 +364,19 @@ class Shell:
     async def ensure_session(self) -> tuple[str, bool]:
         return await self._ensure_session()
 
+    async def _rename_current_session(self, title: str) -> str:
+        normalized_title = Session.normalize_title_text(title)
+        if not normalized_title:
+            raise ValueError("Session name cannot be empty.")
+        session_id = (self._session_id or "").strip()
+        if not session_id:
+            raise RuntimeError("No active session to rename.")
+        await Session.set_title(session_id, normalized_title)
+        return normalized_title
+
+    async def rename_current_session(self, title: str) -> str:
+        return await self._rename_current_session(title)
+
     async def _sync_session_runtime_preferences(self, session_id: str | None = None) -> None:
         sid = session_id or self._session_id
         if sid:
@@ -612,13 +625,22 @@ class Shell:
         if name == "resume":
             if not raw:
                 return "Use /resume from the main agent prompt to open the session picker."
-            row = await Session.get(raw)
-            if row is None:
-                return f"Session not found: {raw}"
-            if row.project_id != Instance.project().id:
-                return "Session belongs to a different project and cannot be resumed here."
-            await self._switch_foreground_session(row.id, repaint=False)
+            resolution = await Session.resolve_reference(
+                raw,
+                project_id=Instance.project().id,
+            )
+            if resolution.info is None:
+                return resolution.error or f"Session not found: {raw}"
+            await self._switch_foreground_session(resolution.info.id, repaint=False)
             return None
+        if name == "rename":
+            if not raw:
+                return "Usage: /rename <name>"
+            try:
+                normalized_title = await self._rename_current_session(raw)
+            except (RuntimeError, ValueError) as exc:
+                return str(exc)
+            return f'Renamed session to "{normalized_title}"'
         if name == "compact":
             if self._manual_compaction_handler is None:
                 return '"/compact" is unavailable until the runtime compaction handler is attached.'

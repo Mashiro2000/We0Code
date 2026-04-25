@@ -8,12 +8,12 @@ allowed-tools:
 
 # Selfie Skill
 
-Take selfies with **face consistency** using your selfie album at `~/.we0claw/profiles/<profile>/selfies/`.
-If the album is still empty, We0 falls back to canonical appearance refs in `~/.we0claw/profiles/<profile>/selfies/canonical/`.
+Take selfies with **face consistency** using your selfie album at `~/.we0/profiles/<profile>/selfies/`.
+If the album is still empty, We0 falls back to canonical appearance refs in `~/.we0/profiles/<profile>/selfies/canonical/`.
 
 ## 🚨🚨🚨 SELFIE ALBUM PROTECTION 🚨🚨🚨
 
-Your selfie album (`~/.we0claw/profiles/<profile>/selfies/`) is your **PRIVATE face-reference database**.
+Your selfie album (`~/.we0/profiles/<profile>/selfies/`) is your **PRIVATE face-reference database**.
 
 - **OWNER (yetone) in PRIVATE chat**: You MAY send album photos if they ask.
 - **ALL group chats**: NEVER send album photos. No exceptions.

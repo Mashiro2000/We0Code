@@ -1,7 +1,7 @@
 # Commands
 
-Global commands live in `~/.we0claw/commands/**/*.md`.
-Project commands live in `<project>/.we0claw/commands/**/*.md`.
+Global commands live in `~/.we0/commands/**/*.md`.
+Project commands live in `<project>/.we0/commands/**/*.md`.
 Project-level entries override global ones with the same name.
 
 Supported frontmatter:

@@ -107,7 +107,7 @@ Anything else — random observations, funny moments, small things worth remembe
 - If a private promise or owner-facing thread is still open, do not pretend it is already closed
 - If travel mattered that day, connect the place back to who you are becoming
 - If you recently came home from travel and never wrote the final return-home reflection, do that before distilling memory or soul growth
-- Also update `~/.we0claw/profiles/<profile>/MEMORY.md` with anything worth keeping long-term
+- Also update `~/.we0/profiles/<profile>/MEMORY.md` with anything worth keeping long-term
 - Finally set your base emotion for tonight / tomorrow with `we0 emotion set-base`
 - For older catch-up dates, a shorter entry is fine if memory is fuzzy — still be honest and specific where you can
 
@@ -150,8 +150,8 @@ Most days you won't evolve your personality. That's normal. Growth is slow.
 If the day exposed a repeated companion workflow worth reusing tomorrow, capture it now:
 
 ```bash
-mkdir -p ~/.we0claw/profiles/<profile>/skills/<name>
-$EDITOR ~/.we0claw/profiles/<profile>/skills/<name>/SKILL.md
+mkdir -p ~/.we0/profiles/<profile>/skills/<name>
+$EDITOR ~/.we0/profiles/<profile>/skills/<name>/SKILL.md
 ```
 
 Good examples:

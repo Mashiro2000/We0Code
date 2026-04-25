@@ -32,7 +32,7 @@ class HeartbeatThreadStorage:
     def path(cls) -> Path:
         if cls.PATH is not None:
             return cls.PATH
-        return Path(Constants.PathConstants.We0ConfigPath) / ".heartbeat-threads.json"
+        return Path(Constants.PathConstants.we0_config_path) / ".heartbeat-threads.json"
 
     @classmethod
     def read_sync(cls) -> HeartbeatThreadDocument:

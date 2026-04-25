@@ -158,7 +158,7 @@ class TravelStorage:
     def _travels_dir() -> Path:
         if _TRAVELS_DIR is not None:
             return _TRAVELS_DIR
-        return Path(Constants.PathConstants.We0TravelsPath)
+        return Path(Constants.PathConstants.we0_travels_path)
 
     @classmethod
     async def go(cls, destination: str, budget: int = 5000) -> TravelStatus:

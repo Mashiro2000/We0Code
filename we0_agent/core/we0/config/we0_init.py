@@ -7,7 +7,6 @@ from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
 
-
 class We0ConfigInitializer:
     """Create and migrate the we0 data tree plus global extension scaffolds."""
 
@@ -82,7 +81,7 @@ class We0ConfigInitializer:
     def required_dirs(cls) -> tuple[Path, ...]:
         return (
             *(cls._config_path(rel_path) for rel_path in cls.WE0_REQUIRED_DIRS),
-            *(cls._we0claw_path(rel_path) for rel_path in cls.GLOBAL_REQUIRED_DIRS),
+            *(cls._we0_path(rel_path) for rel_path in cls.GLOBAL_REQUIRED_DIRS),
         )
 
     @classmethod
@@ -98,7 +97,7 @@ class We0ConfigInitializer:
                 cls._copy_missing(source, target)
             for rel_path in cls.GLOBAL_MIGRATION_PATHS:
                 source = legacy_dir / rel_path
-                target = cls._we0claw_path(rel_path)
+                target = cls._we0_path(rel_path)
                 cls._copy_missing(source, target)
 
     @classmethod
@@ -146,7 +145,7 @@ class We0ConfigInitializer:
     @classmethod
     def _template_target_for(cls, source: Path) -> Path:
         if source.name in cls.GLOBAL_TEMPLATE_ROOTS:
-            return cls._we0claw_path(source.name)
+            return cls._we0_path(source.name)
         return cls._config_path(source.name)
 
     @classmethod
@@ -161,28 +160,28 @@ class We0ConfigInitializer:
         return cls._config_dir() / rel_path
 
     @classmethod
-    def _we0claw_path(cls, rel_path: str) -> Path:
-        return Path(Constants.PathConstants.We0clawDir) / rel_path
+    def _we0_path(cls, rel_path: str) -> Path:
+        return Path(Constants.PathConstants.we0_dir) / rel_path
 
     @classmethod
     def _config_dir(cls) -> Path:
         if cls.CONFIG_DIR is not None:
             return cls.CONFIG_DIR
-        return Path(Constants.PathConstants.We0ConfigPath)
+        return Path(Constants.PathConstants.we0_config_path)
 
     @classmethod
     def _legacy_config_dirs(cls) -> tuple[Path, ...]:
         if cls.LEGACY_CONFIG_DIRS is not None:
             return cls.LEGACY_CONFIG_DIRS
         return (
-            Path(Constants.PathConstants.Home) / ".config" / "we0",
+            Path(Constants.PathConstants.home) / ".config" / "we0",
         )
 
     @classmethod
     def _templates_dir(cls) -> Path:
         if cls.TEMPLATES_DIR is not None:
             return cls.TEMPLATES_DIR
-        return Path(Constants.PathConstants.ResourcesPath) / Constants.PathConstants.We0ResourcesDirName
+        return Path(Constants.PathConstants.resources_path) / Constants.PathConstants.we0_resources_dir_name
 
 
 def ensure_we0_config() -> None:

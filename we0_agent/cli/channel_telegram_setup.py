@@ -141,8 +141,8 @@ class TelegramChannelSetupWizard:
         profile_payload = settings.project_payload
         owner_telegram_id = owner_profile.frontmatter.get("telegram_id", "").strip()
         return TelegramSetupInspection(
-            profile_name=Constants.PathConstants.We0ProfileName,
-            profile_dir=Constants.PathConstants.We0ConfigPath,
+            profile_name=Constants.PathConstants.we0_profile_name,
+            profile_dir=Constants.PathConstants.we0_config_path,
             profile_settings_path=SettingsStore.resolve_profile_settings_path().as_posix(),
             channel_dir=TelegramChannelProfileConfigLoader.channel_dir().as_posix(),
             env_path=TelegramChannelProfileConfigLoader.env_path().as_posix(),

@@ -14,7 +14,6 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import AgentMode, ChannelSource, Constants
-
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.llm import CompletionInput, completion
@@ -238,7 +237,7 @@ class BaseContextBuilder(BaseModel, ABC):
     def _config_dir(cls) -> Path:
         if cls.CONFIG_DIR is not None:
             return cls.CONFIG_DIR
-        return Path(Constants.PathConstants.We0ConfigPath)
+        return Path(Constants.PathConstants.we0_config_path)
 
     async def _render_file_memory(
             self,

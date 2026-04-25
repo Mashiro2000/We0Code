@@ -22,15 +22,15 @@ class FileMemoryStorage:
 
     @classmethod
     def long_term_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0MemoryPath)
+        return Path(Constants.PathConstants.we0_memory_path)
 
     @classmethod
     def notes_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0DailyMemoryPath)
+        return Path(Constants.PathConstants.we0_daily_memory_path)
 
     @classmethod
     def legacy_notes_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0ConfigPath) / "diary"
+        return Path(Constants.PathConstants.we0_config_path) / "diary"
 
     @classmethod
     def note_path(cls, note_date: date) -> Path:

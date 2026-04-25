@@ -55,17 +55,17 @@ def _render_we0_skill_paths(body: str) -> str:
     """Expand we0 path placeholders inside skill markdown bodies."""
 
     replacements = {
-        "{{WE0_CONFIG_DIR}}": Constants.PathConstants.We0ConfigPath,
-        "{{WE0_SOUL_PATH}}": Constants.PathConstants.We0SoulPath,
-        "{{WE0_USER_PATH}}": Constants.PathConstants.We0UserPath,
-        "{{WE0_MEMORY_PATH}}": Constants.PathConstants.We0MemoryPath,
-        "{{WE0_MEMORY_DIR}}": Constants.PathConstants.We0DailyMemoryPath,
-        "{{WE0_EMOTIONS_DIR}}": Constants.PathConstants.We0EmotionsPath,
-        "{{WE0_GROUPS_DIR}}": Constants.PathConstants.We0GroupsPath,
-        "{{WE0_CHATS_DIR}}": Constants.PathConstants.We0ChatsPath,
-        "{{WE0_SELFIES_DIR}}": Constants.PathConstants.We0SelfiesPath,
-        "{{WE0_REPORTS_DIR}}": Constants.PathConstants.We0ReportsPath,
-        "{{WE0_TASKS_PATH}}": Constants.PathConstants.We0TasksPath,
+        "{{WE0_CONFIG_DIR}}": Constants.PathConstants.we0_config_path,
+        "{{WE0_SOUL_PATH}}": Constants.PathConstants.we0_soul_path,
+        "{{WE0_USER_PATH}}": Constants.PathConstants.we0_user_path,
+        "{{WE0_MEMORY_PATH}}": Constants.PathConstants.we0_memory_path,
+        "{{WE0_MEMORY_DIR}}": Constants.PathConstants.we0_daily_memory_path,
+        "{{WE0_EMOTIONS_DIR}}": Constants.PathConstants.we0_emotions_path,
+        "{{WE0_GROUPS_DIR}}": Constants.PathConstants.we0_groups_path,
+        "{{WE0_CHATS_DIR}}": Constants.PathConstants.we0_chats_path,
+        "{{WE0_SELFIES_DIR}}": Constants.PathConstants.we0_selfies_path,
+        "{{WE0_REPORTS_DIR}}": Constants.PathConstants.we0_reports_path,
+        "{{WE0_TASKS_PATH}}": Constants.PathConstants.we0_tasks_path,
     }
     rendered = body
     for token, value in replacements.items():

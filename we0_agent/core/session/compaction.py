@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     from we0_agent.core.storage.schema import SessionRow
 
 # ---------------------------------------------------------------------------
-# Constants
+# constants
 # ---------------------------------------------------------------------------
 
 COMPACTION_BUFFER = 20_000
@@ -2551,8 +2551,8 @@ class PostCompactionRestoreBuilder:
 
         for candidate_factory in [
             lambda: Constants.PathConstants.project_namespace_dir("memory").as_posix(),
-            lambda: Constants.PathConstants.We0MemoryPath,
-            lambda: Constants.PathConstants.We0DailyMemoryPath,
+            lambda: Constants.PathConstants.we0_memory_path,
+            lambda: Constants.PathConstants.we0_daily_memory_path,
         ]:
             try:
                 candidate = candidate_factory()

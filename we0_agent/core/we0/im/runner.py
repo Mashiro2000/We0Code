@@ -22,7 +22,7 @@ def create_telegram_service() -> IMService:
     settings = SettingsStore.current_profile()
     config = TelegramChannelProfileConfigLoader.load_runtime_config()
     bot_token = config.bot_token.get_secret_value().strip()
-    project_dir = Constants.PathConstants.We0ConfigPath
+    project_dir = Constants.PathConstants.we0_config_path
 
     if not bot_token:
         raise RuntimeError(

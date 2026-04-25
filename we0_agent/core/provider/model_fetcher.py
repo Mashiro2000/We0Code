@@ -1,4 +1,4 @@
-# """Fetch model capabilities from models.dev and cache to ~/.we0claw/model-capabilities-cache.json.
+# """Fetch model capabilities from models.dev and cache to ~/.we0/model-capabilities-cache.json.
 #
 # The frontend also writes this cache. Both sides share the same file and format.
 # Priority: this cache (models.dev) > litellm.get_model_info > hardcoded defaults.
@@ -15,7 +15,7 @@
 # import httpx
 #
 #
-# WE0CLAW_DIR = Path.home() / ".we0claw"
+# WE0CLAW_DIR = Path.home() / ".we0"
 # CAPABILITIES_CACHE_PATH = WE0CLAW_DIR / "model-capabilities-cache.json"
 # MODELS_DEV_URL = "https://models.dev/api.json"
 # CACHE_TTL_MS = 6 * 60 * 60 * 1000

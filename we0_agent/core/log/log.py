@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from we0_agent.common.constants.constants import Constants
-
 if TYPE_CHECKING:
     from loguru import Record
 
@@ -24,8 +23,8 @@ _session_id_ctx: ContextVar[str | None] = ContextVar("log_session_id", default=N
 _ACTIVE_LOG_FILE: Path | None = None
 _LOG_SINK_ID: int | None = None
 _LOGGER_INITIALIZED = False
-_PROJECT_ROOT = Path(Constants.PathConstants.RootPath).expanduser().resolve().as_posix()
-_HOME_PATH = Path(Constants.PathConstants.Home).expanduser().resolve().as_posix()
+_PROJECT_ROOT = Path(Constants.PathConstants.root_path).expanduser().resolve().as_posix()
+_HOME_PATH = Path(Constants.PathConstants.home).expanduser().resolve().as_posix()
 _ABSOLUTE_PATH_RE = re.compile(r"(?<![A-Za-z0-9])(?<![:/])(?P<path>/[^\s<>()\[\]{}\"',;]+)")
 _VERBOSE_LOG_ENV = "WE0_VERBOSE_LOGS"
 _NOISY_MESSAGE_PREFIXES = (
@@ -50,7 +49,7 @@ _NOISY_MESSAGE_EXACT = {
 
 def _resolve_log_file() -> Path:
     candidates = (
-        Path(Constants.PathConstants.LogsPath),
+        Path(Constants.PathConstants.logs_path),
         Path(tempfile.gettempdir()) / "we0-agent-logs",
     )
     for directory in candidates:

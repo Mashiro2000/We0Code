@@ -82,7 +82,7 @@ we0 group history <chatId> [limit]
 we0 group search <keyword>
 ```
 
-Log files are stored at `~/.we0claw/profiles/<profile>/groups/<chatId>_<date>.log`. Use this when you need to recall what was discussed in a group chat.
+Log files are stored at `~/.we0/profiles/<profile>/groups/<chatId>_<date>.log`. Use this when you need to recall what was discussed in a group chat.
 
 ## People Profiles (Per-Person Memory)
 
@@ -111,7 +111,7 @@ we0 people delete <name>
 - They mention relationships with other people
 - Any fact you'd want to remember next time you talk to them
 
-Profiles are stored at `~/.we0claw/profiles/<profile>/people/<name>.md` and automatically loaded into group chat context.
+Profiles are stored at `~/.we0/profiles/<profile>/people/<name>.md` and automatically loaded into group chat context.
 
 ## Tips
 

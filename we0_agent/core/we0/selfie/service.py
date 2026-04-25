@@ -88,11 +88,11 @@ class SelfieReferenceLibrary:
 
     @classmethod
     def album_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0SelfiesPath)
+        return Path(Constants.PathConstants.we0_selfies_path)
 
     @classmethod
     def canonical_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0SelfieCanonicalRefsPath)
+        return Path(Constants.PathConstants.we0_selfie_canonical_refs_path)
 
     @classmethod
     async def resolve_selection(cls) -> SelfieReferenceSelection:
@@ -240,7 +240,7 @@ class SelfiePromptComposer:
             "Framing rule: prefer a natural handheld selfie feel with a slight casual diagonal or off-axis angle instead of a perfectly centered passport-photo composition. Keep that feeling subtle; do not emphasize the device itself.",
             "Prefer a slightly wider selfie crop with upper torso / half-body context instead of extreme close-up face-only framing, unless the user explicitly asks for a tight close-up.",
             "Background rule: keep the setting softly natural but still readable. Avoid heavy portrait-mode blur, strong bokeh, or overly smeared backgrounds; room or street details should remain gently legible.",
-            "Let the setting, outfit, and background follow the requested scene or current context naturally. Home, cafe, school, street, hotel, train, travel spot, or other everyday locations are all fine when appropriate; do not force Kyoto riverside, bridge, or fixed after-school imagery.",
+            "Let the setting, outfit, and background follow the requested scene or current context naturally. home, cafe, school, street, hotel, train, travel spot, or other everyday locations are all fine when appropriate; do not force Kyoto riverside, bridge, or fixed after-school imagery.",
             "Do NOT add any text overlay, kana labels, subtitles, speech bubbles, watermark, logo, app UI, chat UI, or visible phone interface.",
         ]
         if has_reference:
@@ -452,7 +452,7 @@ class SelfieService:
 
     @classmethod
     def output_dir(cls) -> Path:
-        return Path(Constants.PathConstants.OptPutPath) / "selfies"
+        return Path(Constants.PathConstants.opt_put_path) / "selfies"
 
     @classmethod
     async def take(

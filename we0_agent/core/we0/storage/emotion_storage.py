@@ -474,10 +474,10 @@ class EmotionStorage:
 def _emotions_dir() -> Path:
     if _EMOTIONS_DIR is not None:
         return _EMOTIONS_DIR
-    return Path(Constants.PathConstants.We0EmotionsPath)
+    return Path(Constants.PathConstants.we0_emotions_path)
 
 
 def _config_dir() -> Path:
     if _CONFIG_DIR is not None:
         return _CONFIG_DIR
-    return Path(Constants.PathConstants.We0ConfigPath)
+    return Path(Constants.PathConstants.we0_config_path)

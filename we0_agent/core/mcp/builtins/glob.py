@@ -108,7 +108,7 @@ async def glob(
     await ctx.tool_metadata(title=format_glob_label(pattern, path=display_path))
 
     # Use ripgrep --files with glob pattern
-    ripgrep_path = Constants.PathConstants.RipgrepPath
+    ripgrep_path = Constants.PathConstants.ripgrep_path
     if not ripgrep_path:
         raise ToolError("ripgrep (rg) is not installed or not found in PATH")
 

@@ -159,7 +159,7 @@ class TeamRuntimeStore:
 
     @staticmethod
     async def find_by_lead_session(lead_session_id: str) -> Optional[TeamRuntimeState]:
-        base = Path(Constants.PathConstants.TeamsPath)
+        base = Path(Constants.PathConstants.teams_path)
         if not base.exists():
             return None
 

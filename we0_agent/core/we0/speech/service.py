@@ -29,7 +29,7 @@ class We0SpeechService:
 
     @classmethod
     def output_dir(cls) -> Path:
-        return Path(Constants.PathConstants.OptPutPath) / "speech"
+        return Path(Constants.PathConstants.opt_put_path) / "speech"
 
     @classmethod
     async def synthesize(

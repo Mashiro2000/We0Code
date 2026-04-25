@@ -61,7 +61,7 @@ async def web_search(query: str, ctx: ToolContext) -> ToolResult:
 
     api_key = SettingsStore.current().common.services.jina.api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json common.services.jina.api_key")
+        raise ToolError("Jina API key not configured in ~/.we0/settings.json common.services.jina.api_key")
 
     try:
         async with JinaAsyncClient(api_key=api_key) as client:

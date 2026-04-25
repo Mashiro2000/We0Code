@@ -343,7 +343,7 @@ def channel_telegram(ctx: click.Context) -> None:
     from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
     from we0_agent.core.we0.im.runner import run_telegram_service
 
-    profile_is_new = not Path(Constants.PathConstants.We0ConfigPath).exists()
+    profile_is_new = not Path(Constants.PathConstants.we0_config_path).exists()
     ensure_we0_config()
     TelegramChannelSetupWizard.ensure_ready(profile_is_new=profile_is_new)
     click.echo(f"Main log: {LOG_FILE}")

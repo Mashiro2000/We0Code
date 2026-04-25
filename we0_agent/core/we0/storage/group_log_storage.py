@@ -11,7 +11,6 @@ import aiofiles
 from pydantic import BaseModel, Field
 
 from we0_agent.common.constants.constants import Constants
-
 from we0_agent.core.utils.lock import Lock
 from we0_agent.core.we0.im.models import IMInboundMessage, IMConversationRef
 
@@ -635,7 +634,7 @@ class GroupLogStorage:
     def _root(cls) -> Path:
         if cls.ROOT is not None:
             return cls.ROOT
-        return Path(Constants.PathConstants.We0GroupsPath)
+        return Path(Constants.PathConstants.we0_groups_path)
 
     @classmethod
     def _build_directory_entry(

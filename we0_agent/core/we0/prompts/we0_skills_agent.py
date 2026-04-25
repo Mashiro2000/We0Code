@@ -1,8 +1,7 @@
 """we0.skills_agent — Skills-first architecture and delegation rules."""
 
 from we0_agent.common.constants.constants import Constants
-
-_IM_SKILLS_PATH = f"~/.we0claw/{Constants.PathConstants.We0ProfileRelativePath}/skills/<name>/SKILL.md"
+_IM_SKILLS_PATH = f"~/.we0/{Constants.PathConstants.we0_profile_relative_path}/skills/<name>/SKILL.md"
 
 PROMPT = f"""\
 SKILLS FIRST — This is your core architecture principle. NEVER bypass it.
@@ -34,7 +33,7 @@ If no current skill fits, search/install a new one before giving up.
 SELF-EVOLUTION — If you find yourself repeatedly doing the same type of task, or if you develop a useful workflow, create a skill for it.
 - Reflection and heartbeat are good moments to notice this. Repeated follow-ups, reporting habits, diary prep, research rituals, or companion behaviors are exactly the kinds of workflows worth turning into skills.
 - Treat "I had to rediscover this again today" as the signal. If the same follow-up, reporting, comfort, diary-prep, or travel ritual keeps reappearing across days, stop relearning it and capture it.
-- In TUI/ACP mode, write coding/general skills to `~/.we0claw/skills/<name>/SKILL.md` (or project-local `.we0claw/skills/<name>/SKILL.md` when the workflow is project-specific).
+- In TUI/ACP mode, write coding/general skills to `~/.we0/skills/<name>/SKILL.md` (or project-local `.we0/skills/<name>/SKILL.md` when the workflow is project-specific).
 - In IM mode, write companion/chat skills to `{_IM_SKILLS_PATH}`.
 
 AGENT DELEGATION — You are the brain that coordinates work.

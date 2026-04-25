@@ -42,7 +42,7 @@ _GIT_FLAGS_QUOTEPATH = _GIT_FLAGS + ["-c", "core.quotepath=false"]
 
 def get_gitdir() -> str:
     """Get snapshot git directory path."""
-    return ProjectPathResolver.current(Constants.PathConstants.We0clawDir).snapshot_dir.as_posix()
+    return ProjectPathResolver.current(Constants.PathConstants.we0_dir).snapshot_dir.as_posix()
 
 
 async def sync_exclude(gitdir: str) -> None:

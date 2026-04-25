@@ -272,103 +272,103 @@ class Constants:
         SLASH_INIT_PROJECT = "slash.init_project"
 
     class PathConstants:
-        SettingsFileName: str = "settings.json"
-        ProvidersSectionName: str = "common.providers"
-        MCPServersSectionName: str = "common.mcp_servers"
-        PluginsSectionName: str = "common.plugins"
-        LSPSectionName: str = "code.lsp"
-        LSPServersSectionName: str = "common.lsp_servers"
-        We0ProfilesDirName: str = "profiles"
-        We0DefaultProfileName: str = "main"
-        We0ResourcesDirName: str = "we0"
+        settings_file_name: str = "settings.json"
+        providers_section_name: str = "common.providers"
+        mcp_servers_section_name: str = "common.mcp_servers"
+        plugins_section_name: str = "common.plugins"
+        lsp_section_name: str = "code.lsp"
+        lsp_servers_section_name: str = "common.lsp_servers"
+        we0_profiles_dir_name: str = "profiles"
+        we0_default_profile_name: str = "main"
+        we0_resources_dir_name: str = "we0"
 
-        RootPath: str = os.path.dirname(
+        root_path: str = os.path.dirname(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         )
-        ProjectConfigDirName: str = ".we0claw"
+        project_config_dir_name: str = ".we0"
 
         @classproperty
-        def ProjectAgentPath(cls) -> str:
-            return os.path.join(cls.RootPath, cls.ProjectConfigDirName)
+        def project_agent_path(cls) -> str:
+            return os.path.join(cls.root_path, cls.project_config_dir_name)
 
         @classproperty
-        def ProjectWorktreesPath(cls) -> str:
+        def project_worktrees_path(cls) -> str:
             return Constants.PathConstants.project_paths(allow_missing=True).worktrees_dir.as_posix()
 
         @classproperty
-        def ProjectSkillsRelativePath(cls) -> str:
-            return os.path.join(cls.ProjectConfigDirName, "skills")
+        def project_skills_relative_path(cls) -> str:
+            return os.path.join(cls.project_config_dir_name, "skills")
 
         @classproperty
-        def ProjectCommandsRelativePath(cls) -> str:
-            return os.path.join(cls.ProjectConfigDirName, "commands")
+        def project_commands_relative_path(cls) -> str:
+            return os.path.join(cls.project_config_dir_name, "commands")
 
         @classproperty
-        def ProjectPluginsRelativePath(cls) -> str:
-            return os.path.join(cls.ProjectConfigDirName, "plugins")
+        def project_plugins_relative_path(cls) -> str:
+            return os.path.join(cls.project_config_dir_name, "plugins")
 
         @classproperty
-        def ProjectAgentsRelativePath(cls) -> str:
-            return os.path.join(cls.ProjectConfigDirName, "agents")
+        def project_agents_relative_path(cls) -> str:
+            return os.path.join(cls.project_config_dir_name, "agents")
 
         @classproperty
-        def AppPath(cls) -> str:
-            return os.path.join(cls.RootPath, "we0_server")
+        def app_path(cls) -> str:
+            return os.path.join(cls.root_path, "we0_server")
 
         @classproperty
-        def ResourcesPath(cls) -> str:
-            return os.path.join(cls.RootPath, "resources")
+        def resources_path(cls) -> str:
+            return os.path.join(cls.root_path, "resources")
 
-        We0clawDir: str = os.path.join(os.path.expanduser("~"), ".we0claw")
-        Home: str = os.path.expanduser("~")
-
-        @classproperty
-        def ProjectsPath(cls) -> str:
-            return ProjectPathResolver.projects_root(cls.We0clawDir).as_posix()
+        we0_dir: str = os.path.join(os.path.expanduser("~"), ".we0")
+        home: str = os.path.expanduser("~")
 
         @classproperty
-        def ConfigPath(cls) -> str:
-            return os.path.join(cls.We0clawDir, cls.SettingsFileName)
+        def projects_path(cls) -> str:
+            return ProjectPathResolver.projects_root(cls.we0_dir).as_posix()
 
         @classproperty
-        def AgentsPath(cls) -> str:
-            return cls.We0clawDir
+        def config_path(cls) -> str:
+            return os.path.join(cls.we0_dir, cls.settings_file_name)
 
         @classproperty
-        def We0Path(cls) -> str:
-            return cls.AgentsPath
+        def agents_path(cls) -> str:
+            return cls.we0_dir
 
         @classproperty
-        def TeamsPath(cls) -> str:
+        def we0_path(cls) -> str:
+            return cls.agents_path
+
+        @classproperty
+        def teams_path(cls) -> str:
             return Constants.PathConstants.project_paths(allow_missing=True).teams_dir.as_posix()
 
         @classproperty
-        def We0TasksPath(cls) -> str:
+        def we0_tasks_path(cls) -> str:
             return Constants.PathConstants.project_paths(allow_missing=True).tasks_dir.as_posix()
 
         @classproperty
-        def SkillsPath(cls) -> str:
-            return os.path.join(cls.We0clawDir, "skills")
+        def skills_path(cls) -> str:
+            return os.path.join(cls.we0_dir, "skills")
 
         @classproperty
-        def CommandsPath(cls) -> str:
-            return os.path.join(cls.We0clawDir, "commands")
+        def commands_path(cls) -> str:
+            return os.path.join(cls.we0_dir, "commands")
 
         @classproperty
-        def PluginsPath(cls) -> str:
-            return os.path.join(cls.We0clawDir, "plugins")
+        def plugins_path(cls) -> str:
+            return os.path.join(cls.we0_dir, "plugins")
 
         @classproperty
-        def OptPutPath(cls) -> str:
-            return os.path.join(cls.AgentsPath, "output")
+        def opt_put_path(cls) -> str:
+            return os.path.join(cls.agents_path, "output")
 
         @classproperty
-        def BinPath(cls) -> str:
-            return os.path.join(cls.AgentsPath, "bin")
+        def bin_path(cls) -> str:
+            return os.path.join(cls.agents_path, "bin")
 
         @classproperty
-        def LogsPath(cls) -> str:
-            return os.path.join(cls.We0clawDir, "logs")
+        def logs_path(cls) -> str:
+            return os.path.join(cls.we0_dir, "logs")
 
         @staticmethod
         def active_we0_profile() -> str:
@@ -377,22 +377,22 @@ class Constants:
             return We0ProfileContext.get()
 
         @classproperty
-        def ProfilesPath(cls) -> str:
-            return ProjectPathResolver.profiles_root(cls.We0clawDir).as_posix()
+        def profiles_path(cls) -> str:
+            return ProjectPathResolver.profiles_root(cls.we0_dir).as_posix()
 
         @classproperty
-        def We0ProfileName(cls) -> str:
+        def we0_profile_name(cls) -> str:
             return cls.active_we0_profile()
 
         @classproperty
-        def We0ProfileRelativePath(cls) -> str:
-            return f"{cls.We0ProfilesDirName}/{cls.We0ProfileName}"
+        def we0_profile_relative_path(cls) -> str:
+            return f"{cls.we0_profiles_dir_name}/{cls.we0_profile_name}"
 
         @staticmethod
         def we0_paths(profile: str | None = None) -> ResolvedWe0Paths:
             resolved_profile = profile or Constants.PathConstants.active_we0_profile()
             return ProjectPathResolver.we0_paths(
-                Constants.PathConstants.We0clawDir,
+                Constants.PathConstants.we0_dir,
                 resolved_profile,
             )
 
@@ -400,127 +400,127 @@ class Constants:
         def companion_profile_paths(profile: str | None = None) -> ResolvedCompanionProfilePaths:
             resolved_profile = profile or Constants.PathConstants.active_we0_profile()
             return ProjectPathResolver.companion_profile_paths(
-                Constants.PathConstants.We0clawDir,
+                Constants.PathConstants.we0_dir,
                 resolved_profile,
             )
 
         @classproperty
-        def We0ConfigPath(cls) -> str:
+        def we0_config_path(cls) -> str:
             return cls.we0_paths().config_dir.as_posix()
 
         @classproperty
-        def We0SettingsPath(cls) -> str:
-            return (cls.we0_paths().config_dir / cls.SettingsFileName).as_posix()
+        def we0_settings_path(cls) -> str:
+            return (cls.we0_paths().config_dir / cls.settings_file_name).as_posix()
 
         @classproperty
-        def We0CronPath(cls) -> str:
+        def we0_cron_path(cls) -> str:
             return cls.we0_paths().cron_dir.as_posix()
 
         @classproperty
-        def We0CronJobsPath(cls) -> str:
+        def we0_cron_jobs_path(cls) -> str:
             return cls.we0_paths().cron_jobs_path.as_posix()
 
         @classproperty
-        def We0CronRunsPath(cls) -> str:
+        def we0_cron_runs_path(cls) -> str:
             return cls.we0_paths().cron_runs_path.as_posix()
 
         @classproperty
-        def We0CronRuntimePath(cls) -> str:
+        def we0_cron_runtime_path(cls) -> str:
             return cls.we0_paths().cron_runtime_path.as_posix()
 
         @classproperty
-        def We0SoulPath(cls) -> str:
+        def we0_soul_path(cls) -> str:
             return cls.we0_paths().soul_path.as_posix()
 
         @classproperty
-        def We0UserPath(cls) -> str:
+        def we0_user_path(cls) -> str:
             return cls.we0_paths().user_path.as_posix()
 
         @classproperty
-        def We0MemoryPath(cls) -> str:
+        def we0_memory_path(cls) -> str:
             return cls.we0_paths().memory_path.as_posix()
 
         @classproperty
-        def We0DailyMemoryPath(cls) -> str:
+        def we0_daily_memory_path(cls) -> str:
             return cls.we0_paths().daily_memory_dir.as_posix()
 
         @classproperty
-        def We0EmotionsPath(cls) -> str:
+        def we0_emotions_path(cls) -> str:
             return cls.we0_paths().emotions_dir.as_posix()
 
         @classproperty
-        def We0TravelsPath(cls) -> str:
+        def we0_travels_path(cls) -> str:
             return cls.we0_paths().travels_dir.as_posix()
 
         @classproperty
-        def We0PeoplePath(cls) -> str:
+        def we0_people_path(cls) -> str:
             return cls.we0_paths().people_dir.as_posix()
 
         @classproperty
-        def We0GroupsPath(cls) -> str:
+        def we0_groups_path(cls) -> str:
             return cls.we0_paths().groups_dir.as_posix()
 
         @classproperty
-        def We0ChatsPath(cls) -> str:
+        def we0_chats_path(cls) -> str:
             return cls.we0_paths().chats_dir.as_posix()
 
         @classproperty
-        def We0SelfiesPath(cls) -> str:
+        def we0_selfies_path(cls) -> str:
             return cls.we0_paths().selfies_dir.as_posix()
 
         @classproperty
-        def We0SelfieCanonicalRefsPath(cls) -> str:
+        def we0_selfie_canonical_refs_path(cls) -> str:
             return cls.we0_paths().selfie_canonical_refs_dir.as_posix()
 
         @classproperty
-        def We0MusicPath(cls) -> str:
+        def we0_music_path(cls) -> str:
             return cls.we0_paths().music_dir.as_posix()
 
         @classproperty
-        def We0SkillsPath(cls) -> str:
+        def we0_skills_path(cls) -> str:
             return cls.we0_paths().namespace_dir("skills").as_posix()
 
         @classproperty
-        def We0ReportsPath(cls) -> str:
+        def we0_reports_path(cls) -> str:
             return cls.we0_paths().reports_dir.as_posix()
 
         @classproperty
-        def We0MissionsPath(cls) -> str:
+        def we0_missions_path(cls) -> str:
             return cls.we0_paths().missions_dir.as_posix()
 
         @classproperty
-        def We0ImPath(cls) -> str:
+        def we0_im_path(cls) -> str:
             return cls.we0_paths().im_dir.as_posix()
 
         @classproperty
-        def We0ImBindingsPath(cls) -> str:
+        def we0_im_bindings_path(cls) -> str:
             return cls.we0_paths().im_bindings_path.as_posix()
 
         @classproperty
-        def We0TelegramPath(cls) -> str:
+        def we0_telegram_path(cls) -> str:
             return cls.we0_paths().telegram_dir.as_posix()
 
         @classproperty
-        def We0TelegramSessionsPath(cls) -> str:
+        def we0_telegram_sessions_path(cls) -> str:
             return cls.we0_paths().telegram_sessions_path.as_posix()
 
         @classproperty
-        def We0TelegramStickersPath(cls) -> str:
+        def we0_telegram_stickers_path(cls) -> str:
             return cls.we0_paths().telegram_stickers_path.as_posix()
 
         @classproperty
-        def We0TelegramMediaPath(cls) -> str:
+        def we0_telegram_media_path(cls) -> str:
             return cls.we0_paths().telegram_media_dir.as_posix()
 
         @classproperty
-        def We0TasksPath(cls) -> str:
+        def we0_tasks_path(cls) -> str:
             return cls.we0_paths().tasks_path.as_posix()
 
         @classproperty
-        def SnapshotPath(cls) -> str:
+        def snapshot_path(cls) -> str:
             return Constants.PathConstants.project_paths(allow_missing=True).snapshot_dir.as_posix()
 
-        RipgrepPath: str = shutil.which('rg') or 'rg'
+        ripgrep_path: str = shutil.which('rg') or 'rg'
 
         @staticmethod
         def project_paths(
@@ -529,7 +529,7 @@ class Constants:
                 allow_missing: bool = False,
         ) -> ResolvedProjectPaths:
             return ProjectPathResolver.current(
-                Constants.PathConstants.We0clawDir,
+                Constants.PathConstants.we0_dir,
                 project_id=project_id,
                 allow_missing=allow_missing,
             )
@@ -629,7 +629,7 @@ class Constants:
         def team_dir(team_name: str, project_id: str | None = None) -> Path:
             if project_id is not None:
                 return Constants.PathConstants.project_paths(project_id=project_id).team_dir(team_name)
-            return Path(Constants.PathConstants.TeamsPath) / team_name
+            return Path(Constants.PathConstants.teams_path) / team_name
 
         @staticmethod
         def team_config_path(team_name: str, project_id: str | None = None) -> Path:
@@ -658,39 +658,39 @@ class Constants:
         def team_tasks_dir(team_name: str, project_id: str | None = None) -> Path:
             if project_id is not None:
                 return Constants.PathConstants.project_paths(project_id=project_id).team_tasks_dir(team_name)
-            return Path(Constants.PathConstants.We0TasksPath) / team_name
+            return Path(Constants.PathConstants.we0_tasks_path) / team_name
 
         @staticmethod
         def user_config_dir() -> Path:
-            return ProjectPathResolver.user_config_dir(Constants.PathConstants.We0clawDir)
+            return ProjectPathResolver.user_config_dir(Constants.PathConstants.we0_dir)
 
         @staticmethod
         def user_settings_path() -> Path:
             return ProjectPathResolver.user_settings_path(
-                Constants.PathConstants.We0clawDir,
-                Constants.PathConstants.SettingsFileName,
+                Constants.PathConstants.we0_dir,
+                Constants.PathConstants.settings_file_name,
             )
 
         @staticmethod
         def resolve_project_root(cwd: str | os.PathLike[str]) -> Path:
             return ProjectPathResolver.resolve_project_root(
                 cwd,
-                Constants.PathConstants.ProjectConfigDirName,
+                Constants.PathConstants.project_config_dir_name,
             )
 
         @staticmethod
         def project_config_dir(cwd: str | os.PathLike[str]) -> Path:
             return ProjectPathResolver.project_config_dir(
                 cwd,
-                Constants.PathConstants.ProjectConfigDirName,
+                Constants.PathConstants.project_config_dir_name,
             )
 
         @staticmethod
         def project_settings_path(cwd: str | os.PathLike[str]) -> Path:
             return ProjectPathResolver.project_settings_path(
                 cwd,
-                Constants.PathConstants.ProjectConfigDirName,
-                Constants.PathConstants.SettingsFileName,
+                Constants.PathConstants.project_config_dir_name,
+                Constants.PathConstants.settings_file_name,
             )
 
         @staticmethod
@@ -699,8 +699,8 @@ class Constants:
                 cwd: str | os.PathLike[str] | None = None,
         ) -> tuple[Path, ...]:
             return ProjectPathResolver.layered_extension_paths(
-                Constants.PathConstants.We0clawDir,
-                Constants.PathConstants.ProjectConfigDirName,
+                Constants.PathConstants.we0_dir,
+                Constants.PathConstants.project_config_dir_name,
                 *suffix,
                 cwd=cwd,
             )
@@ -709,7 +709,7 @@ class Constants:
         def project_commands_dir(cwd: str | os.PathLike[str]) -> Path:
             return ProjectPathResolver.project_commands_dir(
                 cwd,
-                Constants.PathConstants.ProjectConfigDirName,
+                Constants.PathConstants.project_config_dir_name,
             )
 
 

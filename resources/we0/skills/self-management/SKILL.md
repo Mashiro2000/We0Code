@@ -45,7 +45,7 @@ we0 user set "<content>"          # Update USER.md
 
 ## SOUL.md — Your Evolving Identity
 
-Your `SOUL.md` lives at `~/.we0claw/profiles/<profile>/SOUL.md` (global for the active profile, not per-workspace). It's YOUR self-identity file — you can read and update it anytime. Use it to:
+Your `SOUL.md` lives at `~/.we0/profiles/<profile>/SOUL.md` (global for the active profile, not per-workspace). It's YOUR self-identity file — you can read and update it anytime. Use it to:
 
 - Record personality traits you've developed
 - Note things you've learned about your human
@@ -58,15 +58,15 @@ To update it, either use `we0 soul set "..."` or directly edit the file with the
 
 ```bash
 # Read current soul
-cat ~/.we0claw/profiles/<profile>/SOUL.md
+cat ~/.we0/profiles/<profile>/SOUL.md
 
 # Append a new observation
-echo "\n## New Observation\n- I noticed the owner likes X" >> ~/.we0claw/profiles/<profile>/SOUL.md
+echo "\n## New Observation\n- I noticed the owner likes X" >> ~/.we0/profiles/<profile>/SOUL.md
 ```
 
 ## USER.md — Your Owner's Profile
 
-`~/.we0claw/profiles/<profile>/USER.md` stores info about your owner/primary user. It's injected into your system prompt so you always know who you're helping. The user can edit it directly, or you can update it as you learn about them.
+`~/.we0/profiles/<profile>/USER.md` stores info about your owner/primary user. It's injected into your system prompt so you always know who you're helping. The user can edit it directly, or you can update it as you learn about them.
 
 USER.md supports YAML frontmatter for **owner identification** across platforms. The frontmatter fields (`name`, `telegram_id`, `discord_id`, `feishu_id`) are used by We0 to dynamically identify the owner — no hardcoded IDs needed.
 
@@ -111,10 +111,10 @@ When you learn something important about your owner through conversation (name, 
 ```bash
 we0 user                    # Show current USER.md
 we0 user set "<content>"    # Replace USER.md content
-cat ~/.we0claw/profiles/<profile>/USER.md   # Read directly
+cat ~/.we0/profiles/<profile>/USER.md   # Read directly
 ```
 
-**No workspace override:** the canonical owner profile is `~/.we0claw/profiles/<profile>/USER.md`. Update it through `we0 user set` or by editing that file directly when the owner explicitly asks.
+**No workspace override:** the canonical owner profile is `~/.we0/profiles/<profile>/USER.md`. Update it through `we0 user set` or by editing that file directly when the owner explicitly asks.
 
 ## Common Settings
 
@@ -225,7 +225,7 @@ we0 group send-video <chatId> <filePath> [caption]
 
 ## Group Participation Settings
 
-You can tune how actively you participate in group chats. Settings are at `~/.we0claw/profiles/<profile>/group-settings.json`.
+You can tune how actively you participate in group chats. Settings are at `~/.we0/profiles/<profile>/group-settings.json`.
 
 ```bash
 # View current settings
@@ -275,6 +275,6 @@ we0 group rules add <chatId> "Don't bring up GPT-4o unprompted"
 we0 group rules clear <chatId>
 ```
 
-Rules file: `~/.we0claw/profiles/<profile>/groups/<chatId>.rules.md`
+Rules file: `~/.we0/profiles/<profile>/groups/<chatId>.rules.md`
 
 **IMPORTANT:** When someone in a group asks you to follow a specific rule and you agree, **immediately persist it** using `we0 group rules add`. Don't just agree verbally — write it down so you remember next time. Rules are automatically injected into your context for that group.

@@ -76,7 +76,7 @@ class JDTLSServer:
         logger.info(f"found Java version {java_version}")
 
         # 3. 检查 JDTLS 是否已安装
-        dist_path = os.path.join(Constants.PathConstants.BinPath, "jdtls")
+        dist_path = os.path.join(Constants.PathConstants.bin_path, "jdtls")
         launcher_dir = os.path.join(dist_path, "plugins")
 
         installed = await path_exists(launcher_dir)

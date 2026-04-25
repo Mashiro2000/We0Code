@@ -40,11 +40,11 @@ class ReflectionStatusDocument(BaseModel):
 
 
 class ReflectionStorage:
-    """Persist the last reflection date marker under ``~/.we0claw``."""
+    """Persist the last reflection date marker under ``~/.we0``."""
 
     @classmethod
     def marker_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0ConfigPath) / ".last-reflection-date"
+        return Path(Constants.PathConstants.we0_config_path) / ".last-reflection-date"
 
     @classmethod
     def status_path(cls) -> Path:

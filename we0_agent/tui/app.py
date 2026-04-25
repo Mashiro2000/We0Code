@@ -10,8 +10,10 @@ from typing import Any, TextIO, cast
 from prompt_toolkit.layout.containers import Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
-from we0_agent.core.project.instance import Instance
 from we0_agent.core.log.log import current_log_file
+from we0_agent.core.project.instance import Instance
+from we0_agent.core.session.session import Session
+from we0_agent.core.storage import db as storage_db
 from we0_agent.core.utils.stderr_redirect import open_original_stderr
 from we0_agent.tui.console import console
 from we0_agent.tui.screen import TuiScreen
@@ -37,6 +39,24 @@ def _install_prompt_toolkit_window_too_small_patch() -> None:
 
 
 _install_prompt_toolkit_window_too_small_patch()
+
+
+class ResumeTargetError(RuntimeError):
+    pass
+
+
+async def _resolve_resume_session_id(session_id: str | None) -> str | None:
+    reference = Session.normalize_title_text(session_id or "")
+    if not reference:
+        return None
+    await storage_db.init()
+    resolution = await Session.resolve_reference(
+        reference,
+        project_id=Instance.project().id,
+    )
+    if resolution.info is None:
+        raise ResumeTargetError(resolution.error or f"Session not found: {reference}")
+    return resolution.info.id
 
 
 @dataclass(slots=True)
@@ -92,8 +112,6 @@ class TuiApp:
 
 
 async def main(session_id: str | None = None) -> None:
-    app = TuiApp(session_id=session_id)
-
     def _report_exception(exc: BaseException) -> None:
         log_path = current_log_file().as_posix()
         buffer = StringIO()
@@ -132,11 +150,14 @@ async def main(session_id: str | None = None) -> None:
         previous_handler = loop.get_exception_handler()
         loop.set_exception_handler(_loop_exception_handler)
         try:
-            await app.run()
-            TuiApp.print_resume_hint(app.last_resume_hint_session_id)
-        except BaseException as exc:
-            _report_exception(exc)
-            raise
+            resolved_session_id = await _resolve_resume_session_id(session_id)
+            app = TuiApp(session_id=resolved_session_id)
+            try:
+                await app.run()
+                TuiApp.print_resume_hint(app.last_resume_hint_session_id)
+            except BaseException as exc:
+                _report_exception(exc)
+                raise
         finally:
             loop.set_exception_handler(previous_handler)
 

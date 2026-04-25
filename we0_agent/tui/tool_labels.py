@@ -4,7 +4,6 @@ from typing import Any
 
 from we0_agent.common.constants.constants import Constants
 
-
 def _truncate(text: str, *, max_length: int | None) -> str:
     value = text.strip()
     if max_length is None or len(value) <= max_length:

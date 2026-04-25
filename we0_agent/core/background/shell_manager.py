@@ -110,7 +110,7 @@ class ShellManager:
         self.session_id = session_id
         self._shells: Dict[str, BackgroundShell] = {}
         self._semaphore = asyncio.Semaphore(max_shells)  # 并发控制
-        task_dir = Path(Constants.PathConstants.OptPutPath)
+        task_dir = Path(Constants.PathConstants.opt_put_path)
         self.output_dir = task_dir / session_id
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -139,7 +139,7 @@ class ShellManager:
             # 生成 shell ID
             shell_id = self._generate_shell_id()
 
-            # 构造输出文件路径: ~/.we0claw/output/{session_id}/{shell_id}.output
+            # 构造输出文件路径: ~/.we0/output/{session_id}/{shell_id}.output
             output_file = str(self.output_dir / f"{shell_id}.output")
 
             # 创建 shell 对象

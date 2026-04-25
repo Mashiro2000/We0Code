@@ -94,7 +94,7 @@ class SkillScanner:
 
     def skill_dirs(self) -> List[Path]:
         if self._profile.mode.is_im:
-            return [Path(Constants.PathConstants.We0SkillsPath)]
+            return [Path(Constants.PathConstants.we0_skills_path)]
 
         cwd = self._profile.cwd
         if cwd is None:
@@ -174,7 +174,7 @@ class SkillScanner:
     async def scan(self) -> List[SkillCard]:
         """Scan all skills directories and refresh the skill list.
 
-        Scans both global (~/.we0claw/skills) and project-level (<project>/.we0claw/skills).
+        Scans both global (~/.we0/skills) and project-level (<project>/.we0/skills).
         Project-level skills override global ones with the same name.
         """
         new_skills: List[SkillCard] = []

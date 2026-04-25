@@ -27,7 +27,7 @@ class We0TaskStorage:
     def path(cls) -> Path:
         if cls.PATH is not None:
             return cls.PATH
-        return Path(Constants.PathConstants.We0TasksPath)
+        return Path(Constants.PathConstants.we0_tasks_path)
 
     @classmethod
     def read_sync(cls) -> We0TaskDocument:

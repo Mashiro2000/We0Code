@@ -16,7 +16,7 @@ def _heartbeat_status_text() -> str:
     from we0_agent.common.settings.settings import SettingsStore
 
     config = SettingsStore.current_profile().we0.heartbeat
-    heartbeat_md = Path(Constants.PathConstants.We0ConfigPath) / "HEARTBEAT.md"
+    heartbeat_md = Path(Constants.PathConstants.we0_config_path) / "HEARTBEAT.md"
     return We0CliRuntime.format_lines([
         ("enabled", str(config.enabled).lower()),
         ("interval_minutes", config.interval_minutes),

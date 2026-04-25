@@ -16,7 +16,7 @@ from we0_agent.core.we0.memory.service import MemoryService
 async def instance_bootstrap_foreground() -> None:
     logger.info(f"bootstrapping directory={Instance.directory()}")
 
-    # Ensure ~/.we0claw/ shared assistant state exists with template files
+    # Ensure ~/.we0/ shared assistant state exists with template files
     ensure_we0_config()
     register_all_prompts()
     await PluginManager.init()

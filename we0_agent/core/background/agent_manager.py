@@ -170,7 +170,7 @@ class BackgroundAgentManager:
         self.max_agents = max_agents
         self._agents: Dict[str, BackgroundAgent] = {}
         self._semaphore = asyncio.Semaphore(max_agents)
-        self.output_dir = Path(Constants.PathConstants.OptPutPath) / "agents"
+        self.output_dir = Path(Constants.PathConstants.opt_put_path) / "agents"
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------

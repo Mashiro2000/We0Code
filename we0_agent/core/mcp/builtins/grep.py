@@ -79,7 +79,7 @@ async def grep(
     )
 
     # Build ripgrep command
-    ripgrep_path = Constants.PathConstants.RipgrepPath
+    ripgrep_path = Constants.PathConstants.ripgrep_path
     if not ripgrep_path:
         raise ToolError("ripgrep (rg) is not installed or not found in PATH")
 

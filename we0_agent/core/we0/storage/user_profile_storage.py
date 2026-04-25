@@ -201,7 +201,7 @@ class UserProfileStorage:
 
     @classmethod
     def global_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0UserPath)
+        return Path(Constants.PathConstants.we0_user_path)
 
     @classmethod
     def workspace_override_path(cls) -> Path | None:

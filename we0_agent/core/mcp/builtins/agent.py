@@ -637,7 +637,7 @@ async def agent_tool(
         SessionPrompt.cancel(session.id)
 
     fg_output_file = str(
-        Path(Constants.PathConstants.OptPutPath) / "agents" / f"{session.id}.output"
+        Path(Constants.PathConstants.opt_put_path) / "agents" / f"{session.id}.output"
     )
     fg_metadata = {
         **base_metadata,

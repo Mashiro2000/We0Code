@@ -1,4 +1,4 @@
-"""Constants for the CC-style file-based memory system.
+"""constants for the CC-style file-based memory system.
 
 1:1 with Claude Code v2.1.87 binary constants extracted from:
   - MEMORY.md index caps: offset ~80847700 (Vi_)

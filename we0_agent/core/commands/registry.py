@@ -390,6 +390,12 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         description="Start a new session.",
     ),
     CommandRegistry.builtin(
+        name="rename",
+        surfaces=("tui", "shell"),
+        description="Rename the current session.",
+        hint="[name]",
+    ),
+    CommandRegistry.builtin(
         name="resume",
         surfaces=("tui", "shell"),
         description="Resume a previous session.",

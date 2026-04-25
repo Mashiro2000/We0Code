@@ -218,7 +218,7 @@ class SettingsStore:
         except Exception:
             pass
 
-        return Path(Constants.PathConstants.RootPath).expanduser().resolve()
+        return Path(Constants.PathConstants.root_path).expanduser().resolve()
 
     @classmethod
     def resolve_settings_path(
@@ -238,7 +238,7 @@ class SettingsStore:
             cls,
             profile: str | None = None,
     ) -> Path:
-        return Constants.PathConstants.we0_paths(profile).config_dir / Constants.PathConstants.SettingsFileName
+        return Constants.PathConstants.we0_paths(profile).config_dir / Constants.PathConstants.settings_file_name
 
     @classmethod
     def ensure_settings_file(cls) -> Path:
@@ -648,7 +648,7 @@ class SettingsStore:
             directory: Path,
             project_root: Path,
     ) -> bool:
-        profiles_root = Path(Constants.PathConstants.ProfilesPath).expanduser().resolve()
+        profiles_root = Path(Constants.PathConstants.profiles_path).expanduser().resolve()
         for candidate in (directory.expanduser().resolve(), project_root.expanduser().resolve()):
             try:
                 candidate.relative_to(profiles_root)
@@ -674,7 +674,7 @@ class SettingsStore:
     def _default_template_path(cls) -> Path:
         if cls.DEFAULT_TEMPLATE_PATH is not None:
             return cls.DEFAULT_TEMPLATE_PATH
-        return Path(Constants.PathConstants.ResourcesPath) / Constants.PathConstants.SettingsFileName
+        return Path(Constants.PathConstants.resources_path) / Constants.PathConstants.settings_file_name
 
     @classmethod
     def _sanitize_profile_payload(

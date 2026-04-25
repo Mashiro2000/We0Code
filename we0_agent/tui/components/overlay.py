@@ -48,9 +48,7 @@ class OverlayChromeFormatter:
     def title(overlay: OverlayState, *, queued_count: int = 0) -> str:
         if overlay.kind == "permission" and overlay.permission_dialog is not None:
             title = overlay.permission_dialog.title.strip() or "Permission"
-            worker = overlay.permission_dialog.worker_badge
-            worker_text = f"  ·  @{worker.name}" if worker is not None and worker.name.strip() else ""
-            return f" {title}{worker_text} "
+            return f" {title} "
         title = overlay.title.strip() or "Overlay"
         if overlay.kind == "command_palette":
             return f" {title} "

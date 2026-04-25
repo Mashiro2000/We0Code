@@ -109,7 +109,7 @@ class TelegramIMChannel(BaseIMChannel):
         self._offset = 0
         self._allowed_chat_ids = {str(item).strip() for item in config.allowed_chat_ids if str(item).strip()}
         self._allowed_user_ids = {str(item).strip() for item in config.allowed_user_ids if str(item).strip()}
-        media_dir = str(config.media_dir).strip() or Constants.PathConstants.We0TelegramMediaPath
+        media_dir = str(config.media_dir).strip() or Constants.PathConstants.we0_telegram_media_path
         self._media_dir = Path(media_dir).expanduser().resolve()
         self._bot_user_id: str | None = None
         self._bot_username: str | None = None

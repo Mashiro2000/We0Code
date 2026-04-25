@@ -143,7 +143,7 @@ class ReflectionStatusSnapshot(BaseModel):
             return 'run `we0 emotion set-base <mood> <energy> <valence> "<reason>"`'
         if not self.memory_updated and not self.memory_reviewed:
             return (
-                f'update `{Constants.PathConstants.We0MemoryPath}` with anything worth keeping long-term, '
+                f'update `{Constants.PathConstants.we0_memory_path}` with anything worth keeping long-term, '
                 f'run `we0 memory add "Lesson: ..."` if the day taught you something worth keeping, '
                 f'or `we0 reflection close-memory {self.target_date}` if nothing deserves long-term memory'
             )
@@ -155,7 +155,7 @@ class ReflectionStatusSnapshot(BaseModel):
             )
         if not self.skill_updated and not self.skill_reviewed:
             return (
-                f'write/refine a skill under `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md`, '
+                f'write/refine a skill under `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md`, '
                 f'or `we0 reflection close-skill {self.target_date}` if nothing repeated enough to matter'
             )
         return "(none)"
@@ -573,12 +573,12 @@ class ReflectionOneShotPacket(BaseModel):
             "- 重要记忆 (Key Memories) — skip this section if nothing qualifies",
             "- Random Bits",
             f"4. Save the diary with `we0 reflection write {self.target_date} --stdin`.",
-            f"5. Also update `{Constants.PathConstants.We0MemoryPath}` with anything worth keeping long-term. If the day taught you something worth keeping long-term, add it with `we0 memory add \"Lesson: ...\"`. If nothing deserves durable memory, explicitly close that step with `we0 reflection close-memory <date>`.",
+            f"5. Also update `{Constants.PathConstants.we0_memory_path}` with anything worth keeping long-term. If the day taught you something worth keeping long-term, add it with `we0 memory add \"Lesson: ...\"`. If nothing deserves durable memory, explicitly close that step with `we0 reflection close-memory <date>`.",
             "6. If the day genuinely changed how you see yourself, add one small trait with `we0 soul append-trait \"...\"`. If an old evolved trait no longer fits, update/remove it with `we0 soul replace-trait ...` or `we0 soul remove-trait ...`. If a recent trait is still proving true, keep living it instead of re-adding the same shift. If nothing truly shifted, explicitly close that step with `we0 reflection close-soul <date>`.",
             "7. If you recently came home from travel, write the final return-home reflection before distilling memory/soul growth.",
             "8. If you left a private promise, owner follow-up, or personal commitment hanging, name it honestly and decide the next concrete move instead of pretending it vanished.",
             "9. If travel or conversations shifted your taste, pace, standards, worldview, or what kind of life feels good, say it explicitly in the diary. Keep only the durable part as memory/soul growth.",
-            f"10. If the day exposed a repeated companion workflow worth reusing, write or refine a local IM skill under `{Constants.PathConstants.We0SkillsPath}/<name>/SKILL.md`. If you already captured a similar workflow recently and today only refined it, update that skill instead of creating a near-duplicate. If nothing repeated enough to matter, explicitly close that step with `we0 reflection close-skill <date>`.",
+            f"10. If the day exposed a repeated companion workflow worth reusing, write or refine a local IM skill under `{Constants.PathConstants.we0_skills_path}/<name>/SKILL.md`. If you already captured a similar workflow recently and today only refined it, update that skill instead of creating a near-duplicate. If nothing repeated enough to matter, explicitly close that step with `we0 reflection close-skill <date>`.",
             "11. Set tomorrow's mood with `we0 emotion set-base <mood> <energy> <valence> \"<reason>\"`.",
             "",
             "## Diary Rules",
@@ -592,7 +592,7 @@ class ReflectionOneShotPacket(BaseModel):
             "- If a workflow repeated enough to feel real, capture it as a reusable skill instead of relearning it tomorrow.",
             "- If a recent evolved trait or recent skill is still holding up, keep refining/living it instead of re-inventing the same thing.",
             "- If no real soul growth or reusable workflow emerged, close that step explicitly instead of leaving fake debt behind.",
-            f"- Keep `{Constants.PathConstants.We0MemoryPath}` curated. Long-term file memory should hold durable facts or lessons, not every passing detail.",
+            f"- Keep `{Constants.PathConstants.we0_memory_path}` curated. Long-term file memory should hold durable facts or lessons, not every passing detail.",
             "- Do not force profundity. Some days are ordinary; that is fine.",
             "- Quality over quantity. A few genuine sentences beat a wall of text.",
             "- Do not reflect on every single message. Focus on what stood out and what mattered.",

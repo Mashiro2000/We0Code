@@ -85,6 +85,12 @@ class SessionHistoryStats:
     part_updated_at: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class SessionReferenceResolution:
+    info: SessionInfo | None = None
+    error: str | None = None
+
+
 def _parse_json_blob(raw: Optional[str]) -> Any:
     if not raw:
         return None
@@ -590,6 +596,51 @@ class Session:
             )
             return [Session.from_row(row) for row in result.scalars().all()]
         return []
+
+    @staticmethod
+    def normalize_title_text(title: str) -> str:
+        return " ".join(str(title or "").split())
+
+    @staticmethod
+    async def resolve_reference(
+            reference: str,
+            *,
+            project_id: str | None = None,
+    ) -> SessionReferenceResolution:
+        normalized_reference = Session.normalize_title_text(reference)
+        if not normalized_reference:
+            return SessionReferenceResolution(error="Session reference is required.")
+
+        row = await Session.get(normalized_reference)
+        if row is not None:
+            if project_id is not None and row.project_id != project_id:
+                return SessionReferenceResolution(
+                    error="Session belongs to a different project and cannot be resumed here."
+                )
+            return SessionReferenceResolution(info=Session.from_row(row))
+
+        sessions = await Session.list()
+        if project_id is not None:
+            sessions = [info for info in sessions if info.project_id == project_id]
+
+        normalized_slug = normalized_reference.casefold()
+        for info in sessions:
+            if (info.slug or "").strip().casefold() == normalized_slug:
+                return SessionReferenceResolution(info=info)
+
+        normalized_title = normalized_reference.casefold()
+        title_matches = [
+            info
+            for info in sessions
+            if Session.normalize_title_text(info.title).casefold() == normalized_title
+        ]
+        if len(title_matches) == 1:
+            return SessionReferenceResolution(info=title_matches[0])
+        if len(title_matches) > 1:
+            return SessionReferenceResolution(
+                error=f'Multiple sessions match title "{normalized_reference}". Use session_id instead.'
+            )
+        return SessionReferenceResolution(error=f"Session not found: {normalized_reference}")
 
     @staticmethod
     def is_default_title(title: str) -> bool:
@@ -1140,7 +1191,7 @@ class Session:
     def plan(session: SessionRow) -> str:
         """Generate plan file path for session."""
         return ProjectPathResolver.for_project(
-            Constants.PathConstants.We0clawDir,
+            Constants.PathConstants.we0_dir,
             session.project_id,
         ).session_file(session.id, "plan", suffix="md").as_posix()
 

@@ -22,7 +22,7 @@ class BaseJinaClient(httpx.AsyncClient):
             api_key = SettingsStore.current().common.services.jina.api_key.strip() or None
         if api_key is None:
             raise ValueError(
-                "Jina API key is required. Pass api_key explicitly or configure common.services.jina.api_key in .we0claw/settings.json."
+                "Jina API key is required. Pass api_key explicitly or configure common.services.jina.api_key in .we0/settings.json."
             )
         self.api_key = api_key
 

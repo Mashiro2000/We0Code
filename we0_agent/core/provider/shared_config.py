@@ -278,7 +278,7 @@ class ProviderConfigStore:
                 ProviderConfigNormalizer.normalize_registry_payload(
                     LayeredConfigHelper.load_named_mapping(
                         path,
-                        Constants.PathConstants.ProvidersSectionName,
+                        Constants.PathConstants.providers_section_name,
                     )
                 ),
             )

@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict
 
 from we0_agent.common.constants.constants import Constants
 
-
 class TelegramPollingLockOwner(BaseModel):
     model_config = ConfigDict()
 
@@ -156,4 +155,4 @@ class TelegramPollingLock:
 
     @staticmethod
     def _lock_root() -> Path:
-        return Path(Constants.PathConstants.We0clawDir) / "telegram-locks"
+        return Path(Constants.PathConstants.we0_dir) / "telegram-locks"

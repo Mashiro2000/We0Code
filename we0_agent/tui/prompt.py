@@ -322,7 +322,7 @@ class LocalFileMentionCompleter(Completer):
         return visible_files, visible_dirs
 
     def _build_index_with_ripgrep(self) -> tuple[set[str], set[str]] | None:
-        ripgrep_path = Constants.PathConstants.RipgrepPath
+        ripgrep_path = Constants.PathConstants.ripgrep_path
         if not ripgrep_path:
             return None
         try:

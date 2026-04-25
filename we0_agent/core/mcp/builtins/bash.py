@@ -193,8 +193,8 @@ def _reflection_artifact_paths(ctx: ToolContext) -> dict[str, Path]:
         return {}
     return {
         "memory_updated": FileMemoryStorage.long_term_path(),
-        "emotion_updated": Path(Constants.PathConstants.We0EmotionsPath) / "base.md",
-        "soul_updated": Path(Constants.PathConstants.We0SoulPath),
+        "emotion_updated": Path(Constants.PathConstants.we0_emotions_path) / "base.md",
+        "soul_updated": Path(Constants.PathConstants.we0_soul_path),
     }
 
 
@@ -208,7 +208,7 @@ def _reflection_artifact_mtimes(ctx: ToolContext) -> dict[str, int | None]:
 def _reflection_skill_mtimes(ctx: ToolContext) -> dict[Path, int]:
     if not ctx.tool_mode.is_im:
         return {}
-    skills_root = Path(Constants.PathConstants.We0SkillsPath)
+    skills_root = Path(Constants.PathConstants.we0_skills_path)
     if not skills_root.is_dir():
         return {}
     return _collect_matching_file_mtimes(skills_root, pattern="SKILL.md")

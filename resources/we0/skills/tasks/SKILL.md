@@ -98,4 +98,4 @@ we0 tasks done t1abc
 
 ## Storage
 
-Tasks are stored at `~/.we0claw/profiles/<profile>/tasks.json` and injected into IM context automatically. You can always see your active tasks.
+Tasks are stored at `~/.we0/profiles/<profile>/tasks.json` and injected into IM context automatically. You can always see your active tasks.

@@ -348,7 +348,7 @@ class TelegramStickerStore:
     def _root(cls) -> Path:
         if cls._ROOT is not None:
             return cls._ROOT
-        return Path(Constants.PathConstants.We0TelegramPath)
+        return Path(Constants.PathConstants.we0_telegram_path)
 
 
 class TelegramNativeExperience:

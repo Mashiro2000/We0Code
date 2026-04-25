@@ -34,7 +34,7 @@ class TelegramGroupPatrolDocument(BaseModel):
 class TelegramGroupPatrolStateStorage:
     @classmethod
     def path(cls) -> Path:
-        return Path(Constants.PathConstants.We0TelegramPath) / "group-patrol.json"
+        return Path(Constants.PathConstants.we0_telegram_path) / "group-patrol.json"
 
     @classmethod
     async def read(cls) -> TelegramGroupPatrolDocument:

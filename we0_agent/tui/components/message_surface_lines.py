@@ -523,6 +523,46 @@ class TranscriptBlockBuilder:
         )
 
     @staticmethod
+    def local_command_feedback_block(
+            *,
+            command_text: str,
+            feedback_text: str,
+            width: int | None = None,
+            error: bool = False,
+    ) -> TranscriptBlock | None:
+        stripped_command = InlineImageReferenceCodec.strip(command_text).strip()
+        normalized_feedback = " ".join(feedback_text.split())
+        if not stripped_command or not normalized_feedback:
+            return None
+        lines = TranscriptBlockBuilder._build_submitted_user_lines(
+            stripped_command,
+            (),
+            width=width,
+        )
+        row_width = max((width or 120) - 1, 8)
+        feedback_style = (
+            "class:transcript.notification.text.failed"
+            if error
+            else "class:transcript.output.text"
+        )
+        lines.extend(
+            TranscriptBlockBuilder._wrap_prefixed_chunks(
+                [TranscriptChunk(normalized_feedback, feedback_style)],
+                row_width=row_width,
+                first_prefix=TranscriptGlyphs.USER_META_PREFIX,
+                continuation_prefix="     ",
+                prefix_style="class:transcript.output.prefix",
+            )
+        )
+        return TranscriptBlock(
+            kind="content",
+            lines=tuple(lines),
+            source_role="user",
+            prompt_preview=stripped_command,
+            action_kind="user",
+        )
+
+    @staticmethod
     def submitted_user_image_label(
         filename: str,
         index: int,
@@ -2204,7 +2244,7 @@ class ToolCallFormatter:
         clean = path.strip()
         if not clean:
             return None
-        prefix = f"{Constants.PathConstants.OptPutPath.rstrip('/')}/agents/"
+        prefix = f"{Constants.PathConstants.opt_put_path.rstrip('/')}/agents/"
         suffix = ".output"
         if not clean.startswith(prefix) or not clean.endswith(suffix):
             return None

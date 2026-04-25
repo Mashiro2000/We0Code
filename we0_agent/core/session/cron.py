@@ -7,7 +7,7 @@ from typing import List, Optional, Tuple
 
 from we0_agent.common.domain.entities.cron import CronTask
 
-# ── Constants ──────────────────────────────────────────────────────────
+# ── constants ──────────────────────────────────────────────────────────
 
 RECURRING_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000  # 3 days
 

@@ -56,19 +56,19 @@ class We0CronStorage:
     def root(cls) -> Path:
         if cls.ROOT is not None:
             return cls.ROOT
-        return Path(Constants.PathConstants.We0CronPath)
+        return Path(Constants.PathConstants.we0_cron_path)
 
     @classmethod
     def jobs_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0CronJobsPath)
+        return Path(Constants.PathConstants.we0_cron_jobs_path)
 
     @classmethod
     def runs_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0CronRunsPath)
+        return Path(Constants.PathConstants.we0_cron_runs_path)
 
     @classmethod
     def runtime_path(cls) -> Path:
-        return Path(Constants.PathConstants.We0CronRuntimePath)
+        return Path(Constants.PathConstants.we0_cron_runtime_path)
 
     @classmethod
     async def list_jobs(cls) -> list[We0CronJob]:

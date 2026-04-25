@@ -164,7 +164,7 @@ def _load_plugin_config(path: Path) -> dict[str, PluginConfigPatch]:
     if not path.exists():
         return {}
 
-    payload = LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.PluginsSectionName)
+    payload = LayeredConfigHelper.load_named_mapping(path, Constants.PathConstants.plugins_section_name)
     patches = _PLUGIN_PATCH_ADAPTER.validate_python(payload)
     for entry in patches.values():
         entry._base_dir = path.parent

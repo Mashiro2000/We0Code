@@ -20,11 +20,11 @@ class IMBindingStore:
 
     @classmethod
     def _base_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0ImPath)
+        return Path(Constants.PathConstants.we0_im_path)
 
     @classmethod
     def _path(cls) -> Path:
-        return Path(Constants.PathConstants.We0ImBindingsPath)
+        return Path(Constants.PathConstants.we0_im_bindings_path)
 
     @classmethod
     def _read_sync(cls) -> Dict[str, dict]:

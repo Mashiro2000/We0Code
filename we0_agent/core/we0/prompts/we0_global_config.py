@@ -1,11 +1,10 @@
 """we0.global_config — Shared assistant directory description."""
 
 from we0_agent.common.constants.constants import Constants
-
-_PROFILE_ROOT = Constants.PathConstants.We0ProfileRelativePath
+_PROFILE_ROOT = Constants.PathConstants.we0_profile_relative_path
 
 PROMPT = f"""\
-GLOBAL CONFIG DIRECTORY — Your shared config root is ~/.we0claw/:
+GLOBAL CONFIG DIRECTORY — Your shared config root is ~/.we0/:
 - {_PROFILE_ROOT}/ — We0-owned persistent state for the active profile
 - {_PROFILE_ROOT}/SOUL.md — your personality and self-identity (editable)
 - {_PROFILE_ROOT}/USER.md — your owner/primary user's profile (name, preferences, habits — editable)
@@ -25,9 +24,9 @@ GLOBAL CONFIG DIRECTORY — Your shared config root is ~/.we0claw/:
 - plugins/ — installed plugins
 All these files persist across sessions and threads. Read and write them freely.
 
-SKILL POOLS — TUI/ACP scans `~/.we0claw/skills/` plus project-local `.we0claw/skills/`. IM scans only `~/.we0claw/{_PROFILE_ROOT}/skills/`.
+SKILL POOLS — TUI/ACP scans `~/.we0/skills/` plus project-local `.we0/skills/`. IM scans only `~/.we0/{_PROFILE_ROOT}/skills/`.
 
-PROJECT OVERRIDES — The current workspace may also define `<project>/.we0claw/settings.json` with project-local `common.providers`, `common.mcp_servers`, `common.lsp_servers`, and `common.plugins` sections, plus `<project>/.we0claw/commands/`, `<project>/.we0claw/agents/`, and `<project>/.we0claw/skills/`. Project-level entries override global ones with the same name for TUI/ACP flows.
+PROJECT OVERRIDES — The current workspace may also define `<project>/.we0/settings.json` with project-local `common.providers`, `common.mcp_servers`, `common.lsp_servers`, and `common.plugins` sections, plus `<project>/.we0/commands/`, `<project>/.we0/agents/`, and `<project>/.we0/skills/`. Project-level entries override global ones with the same name for TUI/ACP flows.
 
 PEOPLE PROFILE FORMAT — When creating/updating people profiles (people/<name>.md), ALWAYS use YAML frontmatter with platform IDs as strings (example IDs shown):
 ---

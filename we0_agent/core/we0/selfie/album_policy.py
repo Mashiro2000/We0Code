@@ -36,7 +36,7 @@ class SelfieAlbumPolicy:
 
     @staticmethod
     def album_root() -> Path:
-        return Path(Constants.PathConstants.We0SelfiesPath).expanduser().resolve()
+        return Path(Constants.PathConstants.we0_selfies_path).expanduser().resolve()
 
     @classmethod
     def is_album_path(cls, path: Path) -> bool:

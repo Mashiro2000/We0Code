@@ -70,7 +70,7 @@ class SoulStorage:
 
     @classmethod
     def path(cls) -> Path:
-        return Path(Constants.PathConstants.We0SoulPath)
+        return Path(Constants.PathConstants.we0_soul_path)
 
     @classmethod
     def evolution_state_path(cls) -> Path:

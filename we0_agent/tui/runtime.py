@@ -768,6 +768,9 @@ class TuiBackendAdapter:
     async def run_compact(self, arguments: str) -> str | None:
         return await self._run_manual_compaction(arguments)
 
+    async def rename_current_session(self, title: str) -> str:
+        return await self._shell.rename_current_session(title)
+
     async def sync_runtime_preferences(self) -> None:
         await self._shell.sync_session_runtime_preferences(self._shell.session_id)
 

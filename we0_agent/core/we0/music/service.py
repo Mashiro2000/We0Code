@@ -98,7 +98,7 @@ class We0MusicService:
 
     @classmethod
     def output_dir(cls) -> Path:
-        return Path(Constants.PathConstants.We0MusicPath)
+        return Path(Constants.PathConstants.we0_music_path)
 
     @classmethod
     def format_model_list(cls) -> str:

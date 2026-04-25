@@ -29,19 +29,19 @@ class Project:
     _pending_resolutions: ClassVar[dict[tuple[str, str, str], asyncio.Task[DirectoryResult]]] = {}
 
     @staticmethod
-    def _global_we0claw_root() -> str:
-        return Path(Constants.PathConstants.We0clawDir).expanduser().resolve().as_posix()
+    def _global_we0_root() -> str:
+        return Path(Constants.PathConstants.we0_dir).expanduser().resolve().as_posix()
 
     @staticmethod
     def _profiles_root() -> str:
-        return Path(Constants.PathConstants.ProfilesPath).expanduser().resolve().as_posix()
+        return Path(Constants.PathConstants.profiles_path).expanduser().resolve().as_posix()
 
     @classmethod
     def _cache_key(cls, directory: str) -> tuple[str, str, str]:
         normalized = os.path.abspath(directory)
         return (
             normalized,
-            cls._global_we0claw_root(),
+            cls._global_we0_root(),
             cls._profiles_root(),
         )
 
@@ -120,8 +120,8 @@ class Project:
 
         if not git_dir:
             project_config_dir = None
-            async for found in Filesystem.up([".we0claw"], directory):
-                if os.path.abspath(found) == cls._global_we0claw_root():
+            async for found in Filesystem.up([".we0"], directory):
+                if os.path.abspath(found) == cls._global_we0_root():
                     continue
                 project_config_dir = found
                 break
