@@ -71,7 +71,15 @@ class LayeredConfigHelper:
 
     @staticmethod
     def cache_key(paths: tuple[Path, ...]) -> str:
-        return "::".join(str(path.expanduser()) for path in paths)
+        parts: list[str] = []
+        for path in paths:
+            expanded = path.expanduser()
+            try:
+                version = str(expanded.stat().st_mtime_ns)
+            except FileNotFoundError:
+                version = "missing"
+            parts.append(f"{expanded}::{version}")
+        return "||".join(parts)
 
     @staticmethod
     def load_json_value(path: Path) -> object | None:

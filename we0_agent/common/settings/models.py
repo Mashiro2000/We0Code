@@ -304,7 +304,7 @@ class ToolModelSettings(BaseModel):
 class JinaServiceSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    api_key: str = Field(default="", alias="apiKey")
+    api_key: str = ""
 
 
 class ServicesSettings(BaseModel):
@@ -323,11 +323,11 @@ class CommonSettings(BaseModel):
     syntax_highlighting_disabled: bool = False
     chat: ChatSettings = Field(default_factory=ChatSettings)
     permission: PermissionSettings = Field(default_factory=PermissionSettings.defaults)
-    tool_model: ToolModelSettings = Field(default_factory=ToolModelSettings, alias="toolModel")
+    tool_model: ToolModelSettings = Field(default_factory=ToolModelSettings)
     services: ServicesSettings = Field(default_factory=ServicesSettings)
     providers: dict[str, object] = Field(default_factory=dict)
-    mcp_servers: dict[str, object] = Field(default_factory=dict, alias="mcpServers")
-    lsp_servers: dict[str, object] | Literal[False] = Field(default_factory=dict, alias="lspServers")
+    mcp_servers: dict[str, object] = Field(default_factory=dict)
+    lsp_servers: dict[str, object] | Literal[False] = Field(default_factory=dict)
     plugins: dict[str, object] = Field(default_factory=dict)
 
 

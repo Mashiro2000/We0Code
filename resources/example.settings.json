@@ -24,7 +24,7 @@
       },
       "on_missing": "error"
     },
-    "toolModel": {
+    "tool_model": {
       "model": null
     },
     "permission": {
@@ -38,7 +38,7 @@
     },
     "services": {
       "jina": {
-        "apiKey": ""
+        "api_key": ""
       }
     },
     "providers": {
@@ -129,7 +129,7 @@
         "family": null
       }
     },
-    "mcpServers": {
+    "mcp_servers": {
       "builtin-read": {
         "type": "builtin",
         "enabled": true,
@@ -418,7 +418,7 @@
         "lazy": true
       }
     },
-    "lspServers": {
+    "lsp_servers": {
       "pyright": {
         "enabled": false
       },

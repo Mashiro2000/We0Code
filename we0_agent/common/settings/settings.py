@@ -79,8 +79,8 @@ class SettingsStore:
     _PROFILE_IGNORED_COMMON_KEYS: ClassVar[frozenset[str]] = frozenset({
         "providers",
         "services",
-        "mcpServers",
-        "lspServers",
+        "mcp_servers",
+        "lsp_servers",
         "plugins",
     })
     _PROFILE_EXPLICIT_BOOL_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
