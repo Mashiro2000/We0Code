@@ -2,7 +2,7 @@ from textwrap import dedent
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 
 from we0_agent.common.constants.constants import Constants

@@ -8,7 +8,7 @@ OperateMemory: LLM can explicitly store or delete memories on user request.
 from textwrap import dedent
 
 from fastmcp import FastMCP
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from loguru import logger
 from mcp.types import TextContent
 

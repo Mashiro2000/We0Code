@@ -5,7 +5,7 @@ from typing import Any, Literal, Optional
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from loguru import logger
 from mcp.types import TextContent
 

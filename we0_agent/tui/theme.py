@@ -12,6 +12,8 @@ def _hex(red: int, green: int, blue: int) -> str:
 
 _HEX_BLACK = _hex(0, 0, 0)
 _HEX_WHITE = _hex(255, 255, 255)
+_DARK_TEXT = _hex(190, 190, 190)
+_LIGHT_TEXT = _hex(190, 190, 190)
 _RGB_USER_BLOCK_TEXT = _hex(30, 31, 34)
 _DARK_USER_BLOCK_TEXT = _hex(200, 200, 200)
 _CLAUDE_ORANGE = _hex(215, 119, 87)
@@ -25,9 +27,9 @@ _LIGHT_PERMISSION_SCREEN = _hex(133, 133, 251)
 _LIGHT_AUTO_ACCEPT = _hex(135, 0, 255)
 _DARK_DALTONIZED_PERMISSION = _hex(153, 204, 255)
 _LIGHT_DALTONIZED_PERMISSION = _hex(51, 102, 255)
-_LIGHT_PROMPT_BORDER = _hex(112, 112, 112)
-_LIGHT_SELECTION_BG = _hex(142, 170, 208)
-_LIGHT_BASH_BACKGROUND = _hex(220, 216, 220)
+_LIGHT_PROMPT_BORDER = _hex(153, 153, 153)
+_LIGHT_SELECTION_BG = _hex(180, 213, 255)
+_LIGHT_BASH_BACKGROUND = _hex(250, 245, 250)
 _DALTONIZED_CLAUDE_ORANGE = _hex(255, 153, 51)
 _DALTONIZED_CLAUDE_SHIMMER = _hex(255, 183, 101)
 _DARK_DALTONIZED_BLUE = _hex(51, 153, 255)
@@ -65,7 +67,7 @@ _COMMON_LIGHT_THEME_FIELDS = {
     "background": _hex(0, 153, 153),
     "fast_mode": _hex(255, 106, 0),
     "prompt_border": _LIGHT_PROMPT_BORDER,
-    "memory_background_color": _hex(204, 216, 220),
+    "memory_background_color": _hex(230, 245, 250),
 }
 _COMMON_RGB_RAINBOW_FIELDS = {
     "rainbow_red": _hex(235, 95, 87),
@@ -268,10 +270,18 @@ class ThemePalette:
         )
 
     @property
+    def _is_dark(self) -> bool:
+        return self.transcript_bg in (_HEX_BLACK, "ansiblack")
+
+    @property
+    def _is_ansi(self) -> bool:
+        return self.text.startswith("ansi")
+
+    @property
     def user_message_text_color(self) -> str:
         if self.user_message_background == "ansibrightblack":
             return "ansiwhite"
-        if self.transcript_bg == _HEX_BLACK:
+        if self._is_dark:
             return _DARK_USER_BLOCK_TEXT
         return self.text
 
@@ -281,25 +291,25 @@ class ThemePalette:
 
     @property
     def cursor_block_bg(self) -> str:
-        if self.transcript_bg == _HEX_BLACK:
+        if self._is_dark:
             return _hex(216, 216, 216)
         return _hex(188, 188, 188)
 
     @property
     def cursor_block_fg(self) -> str:
-        if self.text.startswith("ansi"):
+        if self._is_ansi:
             return "ansiblack"
         return _HEX_BLACK
 
     @property
     def input_plane_text_color(self) -> str:
-        if self.text.startswith("ansi"):
+        if self._is_ansi:
             return "ansiwhite"
         return _HEX_WHITE
 
     @property
     def tool_diff_foreground(self) -> str:
-        if self.transcript_bg == _HEX_BLACK and not self.text.startswith("ansi"):
+        if self._is_dark and not self._is_ansi:
             return self.structured_diff.foreground
         return self.text
 
@@ -426,7 +436,7 @@ class TuiThemeCatalog:
         **_COMMON_DARK_LAYOUT_FIELDS,
         **_COMMON_DARK_CHAT_SURFACE_FIELDS,
         user_message_background=_hex(55, 55, 55),
-        text=_DARK_USER_BLOCK_TEXT,
+        text=_DARK_TEXT,
         inverse_text=_HEX_BLACK,
         **_COMMON_DARK_THEME_FIELDS,
         inactive=_DARK_INACTIVE,
@@ -461,10 +471,10 @@ class TuiThemeCatalog:
     )
     _LIGHT = ThemePalette(
         **_COMMON_LIGHT_LAYOUT_FIELDS,
-        user_message_background=_hex(182, 182, 182),
+        user_message_background=_hex(240, 240, 240),
         selection_bg=_LIGHT_SELECTION_BG,
         bash_message_background_color=_LIGHT_BASH_BACKGROUND,
-        text=_HEX_BLACK,
+        text=_LIGHT_TEXT,
         inverse_text=_HEX_WHITE,
         **_COMMON_LIGHT_THEME_FIELDS,
         inactive=_hex(102, 102, 102),
@@ -501,7 +511,7 @@ class TuiThemeCatalog:
         **_COMMON_DARK_LAYOUT_FIELDS,
         **_COMMON_DARK_CHAT_SURFACE_FIELDS,
         user_message_background=_hex(55, 55, 55),
-        text=_DARK_USER_BLOCK_TEXT,
+        text=_DARK_TEXT,
         inverse_text=_HEX_BLACK,
         **_COMMON_DARK_THEME_FIELDS,
         inactive=_DARK_INACTIVE,
@@ -543,10 +553,10 @@ class TuiThemeCatalog:
     )
     _LIGHT_DALTONIZED = ThemePalette(
         **_COMMON_LIGHT_LAYOUT_FIELDS,
-        user_message_background=_hex(182, 182, 182),
+        user_message_background=_hex(220, 220, 220),
         selection_bg=_LIGHT_SELECTION_BG,
         bash_message_background_color=_LIGHT_BASH_BACKGROUND,
-        text=_HEX_BLACK,
+        text=_LIGHT_TEXT,
         inverse_text=_HEX_WHITE,
         **_COMMON_LIGHT_THEME_FIELDS,
         inactive=_hex(102, 102, 102),
@@ -587,14 +597,16 @@ class TuiThemeCatalog:
         **_COMMON_RGB_RAINBOW_FIELDS,
     )
     _DARK_ANSI = ThemePalette(
-        **_COMMON_DARK_LAYOUT_FIELDS,
-        user_message_background=_hex(55, 55, 55),
+        header_bg="ansiblack",
+        transcript_bg="ansiblack",
+        surface_bg="ansiblack",
+        user_message_background="ansibrightblack",
         selection_bg="ansiblue",
         bash_message_background_color="ansiblack",
-        text=_DARK_USER_BLOCK_TEXT,
-        inverse_text="ansiblack",
-        inactive="ansibrightblack",
-        subtle="ansibrightblack",
+        text=_DARK_TEXT,
+        inverse_text=_HEX_BLACK,
+        inactive=_DARK_INACTIVE,
+        subtle=_hex(80, 80, 80),
         permission="ansibrightblue",
         auto_accept="ansibrightmagenta",
         plan_mode="ansibrightcyan",
@@ -611,7 +623,7 @@ class TuiThemeCatalog:
         claude_shimmer="ansibrightyellow",
         claude_blue_for_system_spinner="ansibrightblue",
         claude_blue_shimmer_for_system_spinner="ansibrightblue",
-        prompt_border="ansibrightblack",
+        prompt_border="ansigray",
         bash_border="ansibrightmagenta",
         diff_added="ansigreen",
         diff_removed="ansired",
@@ -628,18 +640,20 @@ class TuiThemeCatalog:
         pink_for_subagents_only="ansibrightmagenta",
         cyan_for_subagents_only="ansibrightcyan",
         clawd_body="ansibrightyellow",
-        user_message_background_hover=_hex(70, 70, 70),
+        user_message_background_hover="ansigray",
         **_COMMON_ANSI_RAINBOW_FIELDS,
     )
     _LIGHT_ANSI = ThemePalette(
-        **_COMMON_LIGHT_LAYOUT_FIELDS,
-        user_message_background=_hex(182, 182, 182),
+        header_bg="ansigray",
+        transcript_bg="ansiwhite",
+        surface_bg="ansiwhite",
+        user_message_background="ansigray",
         selection_bg="ansicyan",
-        bash_message_background_color=_hex(220, 220, 220),
-        text="ansiblack",
-        inverse_text="ansiwhite",
-        inactive="ansibrightblack",
-        subtle="ansibrightblack",
+        bash_message_background_color="ansiwhite",
+        text=_LIGHT_TEXT,
+        inverse_text=_HEX_WHITE,
+        inactive=_hex(102, 102, 102),
+        subtle=_hex(175, 175, 175),
         permission="ansiblue",
         auto_accept="ansimagenta",
         plan_mode="ansicyan",
@@ -656,13 +670,13 @@ class TuiThemeCatalog:
         claude_shimmer="ansibrightyellow",
         claude_blue_for_system_spinner="ansiblue",
         claude_blue_shimmer_for_system_spinner="ansibrightblue",
-        prompt_border=_LIGHT_PROMPT_BORDER,
+        prompt_border="ansigray",
         bash_border="ansimagenta",
         diff_added="ansigreen",
         diff_removed="ansired",
         diff_added_word="ansibrightgreen",
         diff_removed_word="ansibrightred",
-        memory_background_color=_hex(208, 208, 208),
+        memory_background_color="ansigray",
         structured_diff=_ansi_structured_diff_palette(),
         red_for_subagents_only="ansired",
         blue_for_subagents_only="ansiblue",
@@ -673,7 +687,7 @@ class TuiThemeCatalog:
         pink_for_subagents_only="ansibrightmagenta",
         cyan_for_subagents_only="ansicyan",
         clawd_body="ansibrightcyan",
-        user_message_background_hover=_hex(194, 194, 194),
+        user_message_background_hover="ansiwhite",
         **_COMMON_ANSI_RAINBOW_FIELDS,
     )
     _PALETTES: dict[ThemeName, ThemePalette] = {

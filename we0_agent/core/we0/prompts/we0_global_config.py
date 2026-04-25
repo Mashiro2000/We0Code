@@ -27,7 +27,7 @@ All these files persist across sessions and threads. Read and write them freely.
 
 SKILL POOLS — TUI/ACP scans `~/.we0claw/skills/` plus project-local `.we0claw/skills/`. IM scans only `~/.we0claw/{_PROFILE_ROOT}/skills/`.
 
-PROJECT OVERRIDES — The current workspace may also define `<project>/.we0claw/settings.json` with project-local `common.providers`, `common.mcpServers`, `common.lspServers`, and `common.plugins` sections, plus `<project>/.we0claw/commands/`, `<project>/.we0claw/agents/`, and `<project>/.we0claw/skills/`. Project-level entries override global ones with the same name for TUI/ACP flows.
+PROJECT OVERRIDES — The current workspace may also define `<project>/.we0claw/settings.json` with project-local `common.providers`, `common.mcp_servers`, `common.lsp_servers`, and `common.plugins` sections, plus `<project>/.we0claw/commands/`, `<project>/.we0claw/agents/`, and `<project>/.we0claw/skills/`. Project-level entries override global ones with the same name for TUI/ACP flows.
 
 PEOPLE PROFILE FORMAT — When creating/updating people profiles (people/<name>.md), ALWAYS use YAML frontmatter with platform IDs as strings (example IDs shown):
 ---

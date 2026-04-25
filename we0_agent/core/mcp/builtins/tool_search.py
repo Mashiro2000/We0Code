@@ -3,7 +3,7 @@ from textwrap import dedent
 from typing import List, Optional, Dict, Tuple
 
 from fastmcp import FastMCP
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from mcp.types import TextContent
 
 from we0_agent.common.constants.constants import AgentMode, Constants

@@ -5,7 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union, cast
+from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlparse, unquote
 
 import aiofiles
@@ -1403,10 +1403,9 @@ async def _truncate_has_task_tool(agent: Optional[Any]) -> bool:
     if not ruleset:
         return False
 
-    from we0_agent.common.domain.entities.permission import PermissionName
     from we0_agent.core.permission.permission import PermissionNext
 
-    rule = PermissionNext.evaluate(cast(PermissionName, Constants.PermissionNames.TASK), "*", ruleset)
+    rule = PermissionNext.evaluate(Constants.PermissionNames.TASK, "*", ruleset)
     return rule.action != "deny"
 
 

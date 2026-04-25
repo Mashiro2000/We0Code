@@ -3369,25 +3369,26 @@ class ReplScreen(TuiScreen):
         return " · ".join(actions)
 
     def _render_tasks_panel_hint_text(self) -> str:
-        if self._state.sidebar.task_snapshot is None:
-            return "↑/↓ to select · Enter to view · ←/Esc to close"
-        item = self._current_sidebar_action_item()
+        snapshot = self._state.sidebar.task_snapshot
         actions: list[str] = []
+        if snapshot is None or TaskPanelFormatter.selection_count(snapshot) <= 0:
+            return "←/Esc to close"
+        item = self._current_sidebar_action_item()
         if self._sidebar_viewer_active():
-            actions.append("← to go back")
-            actions.append("Esc/Enter/Space to close")
+            actions.append("←/Esc to exit live view")
+            return " · ".join(actions)
+        elif self._tasks_panel_preview_active():
+            actions.append("Enter to open live view")
+            actions.append("←/Esc to go back")
         else:
             actions.append("↑/↓ to select")
-            if self._sidebar_selected_switches_session():
-                actions.append("Enter to return")
-            else:
-                actions.append("Enter to view")
+            actions.append("Enter to preview")
             actions.append("←/Esc to close")
         if item is not None and item.status == "running" and not TaskSidebarFormatter._is_synthetic_leader(item):
             actions.append("x to stop")
         if any(
             agent.is_running and agent.agent_type not in {"teammate", "dream"}
-            for agent in self._state.sidebar.task_snapshot.agents
+            for agent in snapshot.agents
         ):
             actions.append("ctrl+x ctrl+k to stop all agents")
         return " · ".join(actions)
@@ -3412,6 +3413,30 @@ class ReplScreen(TuiScreen):
         if viewed_item is not None:
             return viewed_item
         return self._current_selected_sidebar_item()
+
+    def _tasks_panel_preview_active(self) -> bool:
+        return self._tasks_panel_open and self._state.sidebar.tasks_panel_preview_active
+
+    def _current_tasks_panel_detail_item(self) -> TaskItem | None:
+        if not self._tasks_panel_open:
+            return None
+        snapshot = self._state.sidebar.task_snapshot
+        if snapshot is None:
+            return None
+        if self._sidebar_viewer_active():
+            return TaskPanelFormatter.item_for_index(
+                snapshot,
+                self._state.sidebar.viewed_index,
+            )
+        if not self._tasks_panel_preview_active():
+            return None
+        target = self._state.sidebar.selected_index
+        if target < 0:
+            target = TaskPanelFormatter.clamp_viewed_index(
+                snapshot,
+                self._state.sidebar.viewed_index,
+            )
+        return TaskPanelFormatter.item_for_index(snapshot, target)
 
     async def _stop_current_sidebar_item(self) -> bool:
         item = self._current_sidebar_action_item()
@@ -4913,6 +4938,7 @@ class ReplScreen(TuiScreen):
         self._tasks_panel_open = True
         self._state.sidebar.user_override_visible = False
         self._state.sidebar.visible = False
+        self._state.sidebar.tasks_panel_preview_active = False
         self._state.sidebar.viewer_active = False
         self._state.sidebar.viewed_session_id = ""
         snapshot = self._state.sidebar.task_snapshot
@@ -5512,6 +5538,7 @@ class ReplScreen(TuiScreen):
         if not self._tasks_panel_open:
             return False
         self._tasks_panel_open = False
+        self._state.sidebar.tasks_panel_preview_active = False
         self._state.sidebar.viewer_active = False
         self._state.sidebar.viewed_session_id = ""
         self._focus_composer()
@@ -5519,9 +5546,10 @@ class ReplScreen(TuiScreen):
         return True
 
     def _go_back_tasks_panel(self) -> bool:
-        if not self._tasks_panel_open or not self._sidebar_viewer_active():
+        if not self._tasks_panel_open:
             return False
-        self._clear_sidebar_selection()
+        if not self._clear_sidebar_selection():
+            return False
         self._tasks_panel_window.vertical_scroll = 0
         self._focus_tasks_panel()
         self._invalidate()
@@ -5959,6 +5987,8 @@ class ReplScreen(TuiScreen):
             self._rewind_panel.move(delta)
             return True
         if self._tasks_panel_open:
+            if self._tasks_panel_preview_active() or self._sidebar_viewer_active():
+                return False
             return self._move_sidebar_selection(delta)
         if self._config_panel.is_open:
             self._config_panel.move(delta)
@@ -5982,8 +6012,10 @@ class ReplScreen(TuiScreen):
             if self._provider_panel.is_custom_model_open:
                 self._provider_panel.custom_model_space()
                 return True
-        if self._tasks_panel_open and self._sidebar_viewer_active():
-            return self._dismiss_tasks_panel()
+        if self._tasks_panel_open and (
+            self._sidebar_viewer_active() or self._tasks_panel_preview_active()
+        ):
+            return self._go_back_tasks_panel()
         if self._config_panel.is_open and self._config_panel.view == "list":
             self._config_panel.activate()
             return True
@@ -6023,7 +6055,7 @@ class ReplScreen(TuiScreen):
                 return True
             return False
         if self._tasks_panel_open:
-            if self._sidebar_viewer_active():
+            if self._sidebar_viewer_active() or self._tasks_panel_preview_active():
                 return self._go_back_tasks_panel()
             return False
         if self._config_panel.is_open and self._config_panel.view == "language":
@@ -6200,8 +6232,6 @@ class ReplScreen(TuiScreen):
             self._invalidate()
             return True
         if self._tasks_panel_open:
-            if self._sidebar_viewer_active():
-                return self._dismiss_tasks_panel()
             if self._activate_sidebar_selection():
                 self._focus_tasks_panel()
                 self._invalidate()
@@ -8878,13 +8908,13 @@ class ReplScreen(TuiScreen):
             or TaskPanelFormatter.selection_count(snapshot) <= 0
         ):
             return FormattedText([("class:sidebar.empty", "No tasks currently running")])
-        if self._sidebar_viewer_active():
-            item = self._current_viewed_sidebar_item()
-            if item is not None:
-                return TaskPanelFormatter.render_detail_formatted_text(
-                    item,
-                    width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 16),
-                )
+        item = self._current_tasks_panel_detail_item()
+        if item is not None:
+            return TaskPanelFormatter.render_detail_formatted_text_for_mode(
+                item,
+                width=max(self._prompt_local_panel_width() - (self._BOTTOM_INSET * 2), 16),
+                live_view=self._sidebar_viewer_active(),
+            )
         return TaskPanelFormatter.render_list_formatted_text(
             snapshot,
             selected_index=TaskPanelFormatter.clamp_selected_index(
@@ -9503,6 +9533,7 @@ class ReplScreen(TuiScreen):
         if snapshot is None:
             self._state.sidebar.selected_index = -1
             self._state.sidebar.viewed_index = 0
+            self._state.sidebar.tasks_panel_preview_active = False
             self._state.sidebar.viewer_active = False
             self._state.sidebar.viewed_session_id = ""
             if self._state.task_count <= 0:
@@ -9529,11 +9560,21 @@ class ReplScreen(TuiScreen):
                 limit=self._state.sidebar.item_limit,
             )
         if self._sidebar_selection_count() <= 0:
+            self._state.sidebar.tasks_panel_preview_active = False
             self._state.sidebar.viewer_active = False
             self._state.sidebar.viewed_session_id = ""
         elif self._state.sidebar.viewer_active and self._current_viewed_sidebar_item() is None:
             self._state.sidebar.viewer_active = False
             self._state.sidebar.viewed_session_id = ""
+        elif (
+            self._tasks_panel_open
+            and self._state.sidebar.tasks_panel_preview_active
+            and self._state.sidebar.selected_index < 0
+        ):
+            self._state.sidebar.selected_index = TaskPanelFormatter.clamp_viewed_index(
+                snapshot,
+                self._state.sidebar.viewed_index,
+            )
         if not self._state.sidebar.visible:
             return
         self._sync_sidebar_footer_selection()
@@ -9633,6 +9674,30 @@ class ReplScreen(TuiScreen):
             self._state.sidebar.selected_index = target
             self._sync_sidebar_footer_selection()
             return True
+        if self._tasks_panel_open:
+            target = TaskPanelFormatter.clamp_viewed_index(
+                snapshot,
+                self._state.sidebar.selected_index,
+            )
+            if not self._tasks_panel_preview_active():
+                self._state.sidebar.selected_index = target
+                self._state.sidebar.viewed_index = target
+                self._state.sidebar.tasks_panel_preview_active = True
+                self._state.sidebar.viewer_active = False
+                self._state.sidebar.viewed_session_id = ""
+                self._sync_sidebar_footer_selection()
+                return True
+            if self._sidebar_viewer_active() and target == self._state.sidebar.viewed_index:
+                return False
+            self._state.sidebar.viewed_index = target
+            self._state.sidebar.tasks_panel_preview_active = True
+            self._state.sidebar.viewer_active = True
+            viewed_item = TaskPanelFormatter.item_for_index(snapshot, target)
+            self._state.sidebar.viewed_session_id = (
+                viewed_item.session_id.strip() if viewed_item is not None else ""
+            )
+            self._sync_sidebar_footer_selection()
+            return True
         target = (
             TaskPanelFormatter.clamp_viewed_index(snapshot, self._state.sidebar.selected_index)
             if self._tasks_panel_open
@@ -9663,6 +9728,27 @@ class ReplScreen(TuiScreen):
         return True
 
     def _clear_sidebar_selection(self) -> bool:
+        if self._tasks_panel_open:
+            snapshot = self._state.sidebar.task_snapshot
+            if self._sidebar_viewer_active():
+                if snapshot is None:
+                    self._state.sidebar.selected_index = -1
+                else:
+                    self._state.sidebar.selected_index = TaskPanelFormatter.clamp_viewed_index(
+                        snapshot,
+                        self._state.sidebar.viewed_index,
+                    )
+                self._state.sidebar.tasks_panel_preview_active = True
+                self._state.sidebar.viewer_active = False
+                self._state.sidebar.viewed_session_id = ""
+                self._sync_sidebar_footer_selection()
+                return True
+            if self._tasks_panel_preview_active():
+                self._state.sidebar.tasks_panel_preview_active = False
+                self._sync_sidebar_footer_selection()
+                return True
+            self._sync_sidebar_footer_selection()
+            return False
         if self._sidebar_viewer_active():
             if self._state.sidebar.task_snapshot is None:
                 self._state.sidebar.selected_index = -1

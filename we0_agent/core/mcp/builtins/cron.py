@@ -4,7 +4,7 @@ from typing import Annotated, List
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from pydantic import Field
 
 from we0_agent.common.constants.constants import Constants

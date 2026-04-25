@@ -98,11 +98,28 @@ class TaskPanelFormatter:
 
     @staticmethod
     def render_detail_formatted_text(item: TaskItem, *, width: int) -> FormattedText:
+        return TaskPanelFormatter.render_detail_formatted_text_for_mode(
+            item,
+            width=width,
+            live_view=False,
+        )
+
+    @staticmethod
+    def render_detail_formatted_text_for_mode(
+        item: TaskItem,
+        *,
+        width: int,
+        live_view: bool,
+    ) -> FormattedText:
         if item.kind == "shell":
             return TaskPanelFormatter._render_shell_detail(item, width=width)
         if item.agent_type == "dream":
             return TaskPanelFormatter._render_dream_detail(item, width=width)
-        return TaskPanelFormatter._render_agent_detail(item, width=width)
+        return TaskPanelFormatter._render_agent_detail(
+            item,
+            width=width,
+            live_view=live_view,
+        )
 
     @staticmethod
     def _groups(snapshot: TaskSnapshot) -> tuple[TaskPanelGroup, ...]:
@@ -219,7 +236,12 @@ class TaskPanelFormatter:
         return TaskPanelFormatter._rows_to_formatted_text(rows)
 
     @staticmethod
-    def _render_agent_detail(item: TaskItem, *, width: int) -> FormattedText:
+    def _render_agent_detail(
+        item: TaskItem,
+        *,
+        width: int,
+        live_view: bool,
+    ) -> FormattedText:
         detail = _DETAIL_READER.read_agent_detail(item)
         prompt_lines = detail.prompt_lines or _DETAIL_READER.read_agent_prompt_lines(item)
         prompt_text = TaskPanelFormatter._join_lines(prompt_lines)
@@ -230,11 +252,11 @@ class TaskPanelFormatter:
             [("class:sidebar.item.title.viewed", TaskPanelFormatter._agent_detail_title(item))],
             [("class:sidebar.item.meta.viewed", TaskPanelFormatter._agent_detail_subtitle(item, detail))],
         ]
-        if detail.recent_tools and item.status == "running":
+        if not live_view and detail.recent_tools and item.status == "running":
             rows.append([])
             rows.append([("class:sidebar.section", "Progress")])
             rows.extend(TaskPanelFormatter._agent_progress_rows(detail.recent_tools, width=width))
-        if prompt_text:
+        if not live_view and prompt_text:
             rows.append([])
             rows.append([("class:sidebar.section", "Prompt")])
             rows.extend(TaskPanelFormatter._wrapped_section_text(prompt_text, width=width))

@@ -49,7 +49,13 @@ _PromptEnterSequencePatcher.install()
 
 class ReplKeyBindingsFactory:
     @staticmethod
+    def _tasks_panel_live_view_active(screen: ReplScreen) -> bool:
+        return screen._tasks_panel_open and screen._sidebar_viewer_active()
+
+    @staticmethod
     def _sidebar_running_item_available(screen: ReplScreen) -> bool:
+        if ReplKeyBindingsFactory._tasks_panel_live_view_active(screen):
+            return False
         item = screen._current_sidebar_action_item()
         return item is not None and item.status == "running"
 
@@ -252,6 +258,9 @@ class ReplKeyBindingsFactory:
         @kb.add("c-x", "c-k")
         def _kill_agents(event) -> None:
             screen._clear_pending_escape()
+            if ReplKeyBindingsFactory._tasks_panel_live_view_active(screen):
+                event.app.invalidate()
+                return
             if screen._consume_pending_kill_agents():
                 async def _confirm_kill_agents() -> None:
                     message = await screen._stop_all_background_agents()
@@ -1488,7 +1497,7 @@ class ReplKeyBindingsFactory:
         )
         def _tasks_panel_left(event) -> None:
             screen._clear_pending_escape()
-            if screen._go_back_tasks_panel():
+            if screen._go_back_tasks_panel() or screen._dismiss_tasks_panel():
                 event.app.invalidate()
                 return
 
@@ -2024,7 +2033,7 @@ class ReplKeyBindingsFactory:
             return
         if screen._active_prompt_local_config_panel_kind() == "tasks_panel":
             screen._clear_pending_escape()
-            if screen._dismiss_tasks_panel():
+            if screen._go_back_tasks_panel() or screen._dismiss_tasks_panel():
                 event.app.invalidate()
             return
         if ReplKeyBindingsFactory._teams_panel_active(screen):

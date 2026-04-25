@@ -1,4 +1,4 @@
-"""LSP runtime config loader for the ``lspServers`` section in layered settings.json."""
+"""LSP runtime config loader for the ``lsp_servers`` section in layered settings.json."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -205,7 +205,7 @@ class LSPRuntimeConfigLoader:
 
 async def get_lsp_config_loader() -> LSPConfig:
     """
-    从 layered settings.json 的 lspServers section 加载 LSP 配置。
+    从 layered settings.json 的 lsp_servers section 加载 LSP 配置。
     """
     return await LSPRuntimeConfigLoader.get()
 

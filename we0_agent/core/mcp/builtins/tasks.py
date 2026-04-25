@@ -3,7 +3,7 @@ from typing import List, Optional, Dict, Any, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 
 from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.tasks import (

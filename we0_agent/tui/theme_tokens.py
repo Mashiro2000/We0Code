@@ -12,7 +12,8 @@ _PROMPT_TOOLKIT_TO_RICH_COLOR = {
     "ansiblue": "blue",
     "ansimagenta": "magenta",
     "ansicyan": "cyan",
-    "ansiwhite": "white",
+    "ansigray": "white",
+    "ansiwhite": "bright_white",
     "ansibrightblack": "bright_black",
     "ansibrightred": "bright_red",
     "ansibrightgreen": "bright_green",
@@ -150,6 +151,6 @@ def remap_rich_color_name(name: str) -> str:
         "white": palette.text,
         "bright_white": palette.text,
         "grey70": palette.inactive,
-        "grey50": palette.subtle,
+        "grey50": palette.inactive,
     }
     return mapping.get(normalized, name)

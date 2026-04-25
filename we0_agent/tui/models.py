@@ -174,6 +174,7 @@ class SidebarState:
     item_limit: int = 8
     selected_index: int = -1
     viewed_index: int = 0
+    tasks_panel_preview_active: bool = False
     viewer_active: bool = False
     viewed_session_id: str = ""
     user_override_visible: bool | None = None

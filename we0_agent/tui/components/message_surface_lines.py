@@ -424,7 +424,7 @@ class TranscriptBlockBuilder:
             and bool(previous.source_message_id)
             and previous.source_message_id == current.source_message_id
             and previous.kind == "reasoning"
-            and current.kind == "content"
+            and current.kind in {"content", "tool"}
         )
 
     @staticmethod
@@ -1285,19 +1285,11 @@ class TranscriptBlockBuilder:
         ]
         if not stripped_text:
             return lines
-        if TranscriptBlockBuilder._reasoning_is_markdown_renderable(stripped_text):
-            body_lines = RichStyleAdapter.renderable_to_message_lines(
-                render_markdown(stripped_text),
-                width=render_width,
-                fallback_style="class:transcript.reasoning.text",
-            )
-        else:
-            body_lines = [
-                TranscriptLine(
-                    chunks=(TranscriptChunk(line, "class:transcript.reasoning.text"),)
-                )
-                for line in stripped_text.splitlines()
-            ]
+        body_lines = RichStyleAdapter.renderable_to_message_lines(
+            render_markdown(stripped_text),
+            width=render_width,
+            fallback_style="class:transcript.reasoning.text",
+        )
         for line in body_lines:
             lines.append(
                 TranscriptLine(
@@ -3683,6 +3675,25 @@ class RichStyleAdapter:
 
         return " ".join(style_parts)
 
+    _RICH_TO_PROMPT_TOOLKIT_COLOR = {
+        "black": "ansiblack",
+        "red": "ansired",
+        "green": "ansigreen",
+        "yellow": "ansiyellow",
+        "blue": "ansiblue",
+        "magenta": "ansimagenta",
+        "cyan": "ansicyan",
+        "white": "ansigray",
+        "bright_white": "ansiwhite",
+        "bright_black": "ansibrightblack",
+        "bright_red": "ansibrightred",
+        "bright_green": "ansibrightgreen",
+        "bright_yellow": "ansibrightyellow",
+        "bright_blue": "ansibrightblue",
+        "bright_magenta": "ansibrightmagenta",
+        "bright_cyan": "ansibrightcyan",
+    }
+
     @staticmethod
     def _color_token(color: object | None, *, prefix: str) -> str:
         if color is None:
@@ -3690,6 +3701,9 @@ class RichStyleAdapter:
         name = getattr(color, "name", None)
         if not isinstance(name, str) or not name or name == "default":
             return ""
+        pt_name = RichStyleAdapter._RICH_TO_PROMPT_TOOLKIT_COLOR.get(name)
+        if pt_name is not None:
+            return f"{prefix}:{pt_name}"
         return f"{prefix}:{remap_rich_color_name(name)}"
 
     @staticmethod

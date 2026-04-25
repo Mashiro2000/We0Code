@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlparse
 import attrs
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from lsprotocol.types import Range, Position
 from mcp.types import TextContent
 from pydantic import Field

@@ -3,7 +3,7 @@ from textwrap import dedent
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools import ToolResult
 from loguru import logger
 from mcp.types import TextContent
 
@@ -106,7 +106,7 @@ async def web_fetch(url: str, prompt: str, ctx: ToolContext) -> ToolResult:
 
     api_key = SettingsStore.current().common.services.jina.api_key
     if not api_key:
-        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json common.services.jina.apiKey")
+        raise ToolError("Jina API key not configured in ~/.we0claw/settings.json common.services.jina.api_key")
 
     try:
         # 1. Jina Reader 抓取网页 → markdown
