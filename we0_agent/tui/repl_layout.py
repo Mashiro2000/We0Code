@@ -493,6 +493,17 @@ class ReplLayoutFactory:
             ),
             filter=Condition(lambda: bool(screen._render_stash_notice())),
         )
+        prompt_notice = ConditionalContainer(
+            Window(
+                content=FormattedTextControl(screen._render_prompt_notice_formatted_text),
+                height=1,
+                dont_extend_height=True,
+                wrap_lines=False,
+                align=WindowAlign.RIGHT,
+                style="class:panel.composer",
+            ),
+            filter=Condition(screen._show_prompt_notice),
+        )
         composer_row = VSplit(
             [
                 Window(
@@ -557,6 +568,7 @@ class ReplLayoutFactory:
                 ReplLayoutFactory._build_prompt_top_gap(screen),
                 suppressed_notice,
                 stash_notice,
+                prompt_notice,
                 ReplLayoutFactory._build_prompt_frame(screen, composer_body),
             ],
             style="class:panel.composer",
@@ -1394,6 +1406,7 @@ class ReplStyleFactory:
             'prompt.mode.bash.loading': f"{bash_border} dim",
             'prompt.mode.loading': prompt_mode_loading,
             'prompt.notice': f"{inactive} italic",
+            'prompt.notice.error': f"{error} italic",
             'queued': f"{text}",
             'queued.inline': f"bg:{user_message_background} {suggestion}",
             'queued.notification.prefix': f"bg:{surface_bg} {inactive} bold",

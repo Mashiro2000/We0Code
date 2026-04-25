@@ -764,8 +764,10 @@ class ReplScreen(TuiScreen):
     _SCROLL_DRAIN_INTERVAL_SECONDS = 0.016
     _SCROLL_DRAIN_STEP_CAP = 6
     _FOOTER_TRANSIENT_MESSAGE_SECONDS = 2.0
+    _PROMPT_NOTICE_TRANSIENT_MESSAGE_SECONDS = 2.0
     _OPTIMISTIC_SUBMIT_GRACE_SECONDS = 2.0
     _COMPOSER_TARGET_BADGE_MAX_WIDTH = 20
+    _PROMPT_NOTICE_MAX_WIDTH = 48
     _STICKY_PROMPT_VISIBILITY_HEADROOM = 2
     _ACTIVE_PANEL_TRANSCRIPT_PEEK = 3
     _PROMPT_MODE_SUFFIX = " "
@@ -838,6 +840,10 @@ class ReplScreen(TuiScreen):
         self._kill_agents_confirm_task: asyncio.Task[None] | None = None
         self._footer_message_task: asyncio.Task[None] | None = None
         self._footer_message_deadline: float | None = None
+        self._prompt_notice_task: asyncio.Task[None] | None = None
+        self._prompt_notice_deadline: float | None = None
+        self._prompt_notice_text = ""
+        self._prompt_notice_error = False
         self._ctrl_c_exit_armed_until: float | None = None
         self._scroll_redraw_suppressed_until: float | None = None
         self._resize_redraw_suppressed_until: float | None = None
@@ -847,6 +853,7 @@ class ReplScreen(TuiScreen):
         self._optimistic_submitted_block: TranscriptBlock | None = None
         self._optimistic_submit_deadline: float | None = None
         self._optimistic_submit_started_at_monotonic: float | None = None
+        self._local_command_feedback_session_id = ""
         self._prompt_activity_latched_tasks: tuple[SessionTaskPreviewItem, ...] = ()
         self._exited_session_id: str | None = None
         self._next_pending_image_id = 1
@@ -1275,6 +1282,10 @@ class ReplScreen(TuiScreen):
                 self._footer_message_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await self._footer_message_task
+            if self._prompt_notice_task is not None:
+                self._prompt_notice_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._prompt_notice_task
             if self._poll_task is not None:
                 self._poll_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1743,6 +1754,13 @@ class ReplScreen(TuiScreen):
         session_id = item.session_id.strip()
         return session_id or None
 
+    def _prompt_suggestion_sync_needed(self) -> bool:
+        expected = self._build_prompt_suggestion(self._composer.buffer.document)
+        current = self._composer.buffer.suggestion
+        expected_text = expected.text if expected is not None else ""
+        current_text = current.text if current is not None else ""
+        return expected_text != current_text
+
     def _can_skip_idle_snapshot_refresh(self, snapshot: BackendSnapshot) -> bool:
         if self._last_snapshot != snapshot:
             return False
@@ -1757,6 +1775,8 @@ class ReplScreen(TuiScreen):
             return False
         if self._state.pending_user_echo.strip():
             return False
+        if self._prompt_suggestion_sync_needed():
+            return False
         return True
 
     def _apply_snapshot(self, snapshot: BackendSnapshot) -> None:
@@ -1770,6 +1790,7 @@ class ReplScreen(TuiScreen):
             previous_scroll_info is None
             or self._message_surface_follow_tail
         )
+        self._sync_local_command_feedback_snapshot_scope(snapshot.session_id)
         if (snapshot.session_id or "").strip() != self._prompt_status_sync_session_id:
             self._reset_prompt_status_sync(snapshot.session_id)
         self._sync_prompt_status_from_session_agent(snapshot.last_user_agent)
@@ -1974,6 +1995,135 @@ class ReplScreen(TuiScreen):
         self._state.message_blocks.append(submitted_block)
         if self._message_surface_follow_tail:
             self._follow_message_surface_tail()
+
+    def _sync_local_command_feedback_snapshot_scope(self, session_id: str | None) -> None:
+        scope_session_id = (session_id or "").strip()
+        if scope_session_id == self._local_command_feedback_session_id:
+            return
+        self._local_command_feedback_session_id = scope_session_id
+        self._clear_prompt_notice()
+
+    def _append_local_command_feedback(
+            self,
+            command_text: str,
+            message: str,
+            *,
+            error: bool = False,
+    ) -> None:
+        del command_text
+        normalized_message = " ".join(message.split())
+        if not normalized_message:
+            return
+        current_session_id = (self._backend_session_id() or "").strip()
+        if current_session_id != self._local_command_feedback_session_id:
+            self._local_command_feedback_session_id = current_session_id
+        self._set_prompt_notice(normalized_message, error=error, transient=True)
+
+    @staticmethod
+    def _truncate_prompt_notice_text(text: str, max_width: int) -> str:
+        normalized = " ".join(text.split())
+        if not normalized or max_width <= 0:
+            return ""
+        if get_cwidth(normalized) <= max_width:
+            return normalized
+        target_width = max(max_width - 1, 1)
+        pieces: list[str] = []
+        current_width = 0
+        for character in normalized:
+            character_width = max(get_cwidth(character), 0)
+            if current_width + character_width > target_width:
+                break
+            pieces.append(character)
+            current_width += character_width
+        clipped = "".join(pieces).rstrip()
+        if not clipped:
+            return "…"
+        return f"{clipped}…"
+
+    def _set_prompt_notice(
+            self,
+            message: str,
+            *,
+            error: bool = False,
+            transient: bool = False,
+            duration: float | None = None,
+    ) -> None:
+        self._prompt_notice_text = message
+        self._prompt_notice_error = error
+
+        existing_task = self._prompt_notice_task
+        self._prompt_notice_task = None
+        self._prompt_notice_deadline = None
+        if existing_task is not None and not existing_task.done():
+            existing_task.cancel()
+
+        if not transient or not message:
+            return
+
+        delay = (
+            self._PROMPT_NOTICE_TRANSIENT_MESSAGE_SECONDS
+            if duration is None
+            else max(duration, 0.0)
+        )
+        deadline = time.monotonic() + delay
+        self._prompt_notice_deadline = deadline
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _clear_after_delay(
+                expected_message: str,
+                expected_deadline: float,
+        ) -> None:
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            if self._prompt_notice_deadline != expected_deadline:
+                return
+            self._prompt_notice_deadline = None
+            self._prompt_notice_task = None
+            if self._prompt_notice_text == expected_message:
+                self._clear_prompt_notice()
+                self._invalidate()
+
+        self._prompt_notice_task = loop.create_task(
+            _clear_after_delay(message, deadline)
+        )
+
+    def _clear_prompt_notice(self) -> None:
+        self._prompt_notice_deadline = None
+        task = self._prompt_notice_task
+        self._prompt_notice_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        self._prompt_notice_text = ""
+        self._prompt_notice_error = False
+
+    def _active_prompt_notice_text(self, width: int) -> str:
+        raw_text = getattr(self, "_prompt_notice_text", "").strip()
+        if not raw_text:
+            return ""
+        max_width = min(self._PROMPT_NOTICE_MAX_WIDTH, max(width - 2, 1))
+        return ReplScreen._truncate_prompt_notice_text(raw_text, max_width)
+
+    def _show_prompt_notice(self) -> bool:
+        return bool(getattr(self, "_prompt_notice_text", "").strip())
+
+    def _render_prompt_notice_formatted_text(self) -> FormattedText:
+        notice_text = self._active_prompt_notice_text(
+            max(self._terminal_columns() - (self._BOTTOM_INSET * 2), 8)
+        )
+        if not notice_text:
+            return FormattedText([])
+        notice_style = (
+            "class:prompt.notice.error"
+            if getattr(self, "_prompt_notice_error", False)
+            else "class:prompt.notice"
+        )
+        return FormattedText([(notice_style, notice_text)])
 
     async def _route_direct_teammate_message(self, payload: UserInput) -> bool:
         if payload.mode != PromptMode.AGENT:
@@ -4181,7 +4331,8 @@ class ReplScreen(TuiScreen):
     def _prompt_owner_notice_height(self) -> int:
         suppressed_height = 1 if self._render_suppressed_dialog_notice() else 0
         stash_height = 1 if self._render_stash_notice() else 0
-        return suppressed_height + stash_height
+        prompt_notice_height = 1 if self._show_prompt_notice() else 0
+        return suppressed_height + stash_height + prompt_notice_height
 
     def _prompt_footer_requested_height(self) -> int:
         if self._state.overlay.visible and self._state.overlay.kind == "help":
@@ -4697,6 +4848,7 @@ class ReplScreen(TuiScreen):
                 "new",
                 "provider",
                 "quit",
+                "rename",
                 "resume",
                 "task",
                 "tasks",
@@ -4722,6 +4874,7 @@ class ReplScreen(TuiScreen):
             "new",
             "provider",
             "quit",
+            "rename",
             "resume",
             "task",
             "tasks",
@@ -4731,6 +4884,11 @@ class ReplScreen(TuiScreen):
             self._finalize_prompt_suggestion_submission(command_text)
             if self._composer.buffer.text.strip() == command_text:
                 self._composer.buffer.set_document(Document(""), bypass_readonly=True)
+            self._append_local_command_feedback(
+                command_text,
+                f"Unknown command: /{name}",
+                error=True,
+            )
             self._set_footer_message(f"Unknown command: /{name}", transient=True)
             self._invalidate()
             return True
@@ -4747,6 +4905,9 @@ class ReplScreen(TuiScreen):
             return True
         if name == "help":
             self._open_help_overlay()
+            return True
+        if name == "rename":
+            await self._rename_current_session(arguments)
             return True
         if name == "resume":
             await self._open_resume_panel(arguments)
@@ -4778,7 +4939,6 @@ class ReplScreen(TuiScreen):
         return False
 
     async def _run_compact_with_feedback(self, command_text: str, arguments: str) -> None:
-        del command_text
         self._state.composer.suggestions = []
         self._state.composer.selected_suggestion_index = 0
         self._state.pending_user_echo = ""
@@ -4788,6 +4948,11 @@ class ReplScreen(TuiScreen):
         except Exception as exc:
             error = f"Failed to compact: {exc}"
         message = error if error else "Compacted"
+        self._append_local_command_feedback(
+            command_text,
+            message,
+            error=bool(error),
+        )
         self._set_footer_message(message, transient=True)
         self._refresh_inline_footer_hint()
         self._invalidate()
@@ -4931,6 +5096,32 @@ class ReplScreen(TuiScreen):
         self._focus_resume_panel()
         if changed:
             self._invalidate()
+
+    async def _rename_current_session(self, arguments: str = "") -> None:
+        if not arguments.strip():
+            self._state.footer_status = "Usage: /rename <name>"
+            self._state.footer_display_mode = "message"
+            self._invalidate()
+            return
+        command_label = f"/rename {Session.normalize_title_text(arguments)}"
+        try:
+            title = await self._backend.rename_current_session(arguments)
+        except Exception as exc:
+            self._append_local_command_feedback(
+                command_label,
+                str(exc),
+                error=True,
+            )
+            self._set_footer_message(str(exc), transient=True)
+            self._invalidate()
+            return
+        await self._refresh_state()
+        self._append_local_command_feedback(
+            command_label,
+            f'Renamed session to "{title}"',
+        )
+        self._set_footer_message(f'Renamed session to "{title}"', transient=True)
+        self._invalidate()
 
     def _open_tasks_panel(self, arguments: str = "") -> None:
         self._prepare_prompt_local_config_panel_open()
@@ -5131,11 +5322,20 @@ class ReplScreen(TuiScreen):
                 MessageModel(provider_id=provider_id, model_id=model_id)
             )
         except Exception as exc:
+            self._append_local_command_feedback(
+                "/model",
+                f"Failed to switch model: {exc}",
+                error=True,
+            )
             self._set_footer_message(f"Failed to switch model: {exc}")
             self._invalidate()
             return False
         self._state.model_label = selected_value
         self._close_overlay()
+        self._append_local_command_feedback(
+            "/model",
+            f"Model set to {selected_value}",
+        )
         self._set_footer_message(
             f"Model set to {selected_value}",
             transient=True,
@@ -5151,10 +5351,19 @@ class ReplScreen(TuiScreen):
         try:
             SettingsStore.set_theme_setting(theme)
         except Exception as exc:
+            self._append_local_command_feedback(
+                "/theme",
+                f"Failed to switch theme: {exc}",
+                error=True,
+            )
             self._set_footer_message(f"Failed to switch theme: {exc}")
             self._invalidate()
             return False
         self._close_overlay()
+        self._append_local_command_feedback(
+            "/theme",
+            f"Theme set to {theme}",
+        )
         self._set_footer_message(
             f"Theme set to {theme}",
             transient=True,
@@ -9001,7 +9210,9 @@ class ReplScreen(TuiScreen):
         enabled = not get_thinking_stream_enabled()
         set_thinking_stream_enabled(enabled, persist=True)
         self._state.thinking_enabled = enabled
-        self._set_footer_message(f"think {'on' if enabled else 'off'}", transient=True)
+        message = f"think {'on' if enabled else 'off'}"
+        self._append_local_command_feedback("Ctrl-T", message)
+        self._set_footer_message(message, transient=True)
         self._invalidate()
 
     def _restore_stashed_prompt_after_submit(self) -> bool:

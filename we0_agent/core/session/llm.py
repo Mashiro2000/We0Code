@@ -3,7 +3,7 @@ import copy
 import json
 from collections.abc import AsyncIterator, Mapping
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Union, cast
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Protocol, Union, cast
 
 import litellm
 from litellm.types.llms.anthropic import AnthropicThinkingParam
@@ -19,6 +19,97 @@ litellm.drop_params = True
 # 直接 passthrough，而不是被忽略。
 # upstream PR: https://github.com/BerriAI/litellm/pull/18770
 # ---------------------------------------------------------------------------
+class _AnthropicToolResultConvertFn(Protocol):
+    def __call__(self, message: Any, force_base64: bool = False) -> Any: ...
+
+
+def _anthropic_tool_result_supports_passthrough(
+        convert_fn: _AnthropicToolResultConvertFn,
+) -> bool:
+    probe_message: dict[str, Any] = {
+        "role": "tool",
+        "tool_call_id": "tool_probe",
+        "content": [
+            {"type": "text", "text": "probe"},
+            {"type": "tool_reference", "tool_name": "probe_tool"},
+        ],
+    }
+    try:
+        converted = convert_fn(copy.deepcopy(probe_message), False)
+    except Exception:
+        return False
+
+    if not isinstance(converted, Mapping):
+        return False
+
+    content = converted.get("content")
+    if not isinstance(content, list):
+        return False
+
+    for block in content:
+        if not isinstance(block, Mapping):
+            continue
+        if block.get("type") == "tool_reference" and block.get("tool_name") == "probe_tool":
+            return True
+    return False
+
+
+def _build_litellm_tool_result_passthrough_wrapper(
+        convert_fn: _AnthropicToolResultConvertFn,
+) -> _AnthropicToolResultConvertFn:
+    if _anthropic_tool_result_supports_passthrough(convert_fn):
+        return convert_fn
+
+    def _wrapped(message: Any, force_base64: bool = False) -> Any:
+        content = message.get("content")
+        if not isinstance(content, list):
+            return convert_fn(message, force_base64=force_base64)
+
+        from litellm.litellm_core_utils.prompt_templates.factory import (
+            add_cache_control_to_content,
+            create_anthropic_image_param,
+        )
+
+        anthropic_content_list: list[Any] = []
+        for block in content:
+            if not isinstance(block, Mapping):
+                anthropic_content_list.append(block)
+                continue
+
+            ctype = block.get("type", "")
+            if ctype == "text":
+                text_block: dict[str, Any] = {
+                    "type": "text",
+                    "text": block["text"],
+                }
+                if block.get("cache_control") is not None:
+                    text_block["cache_control"] = copy.deepcopy(block["cache_control"])
+                anthropic_content_list.append(text_block)
+            elif ctype == "image_url":
+                img = create_anthropic_image_param(
+                    block["image_url"],
+                    format=None,
+                    is_bedrock_invoke=force_base64,
+                )
+                img = add_cache_control_to_content(
+                    anthropic_content_element=img,
+                    original_content_element=block,
+                )
+                anthropic_content_list.append(img)
+            else:
+                anthropic_content_list.append(copy.deepcopy(block))
+
+        shell_msg = {**message, "content": ""}
+        result = convert_fn(shell_msg, force_base64=force_base64)
+        if isinstance(result, Mapping):
+            patched_result = dict(result)
+            patched_result["content"] = anthropic_content_list
+            return patched_result
+        return result
+
+    return _wrapped
+
+
 def _patch_litellm_tool_result_passthrough():
     """
     litellm convert_to_anthropic_tool_result 处理 content list 时只认 text/image_url，
@@ -29,40 +120,7 @@ def _patch_litellm_tool_result_passthrough():
         from litellm.litellm_core_utils.prompt_templates import factory as _factory
 
         _orig = _factory.convert_to_anthropic_tool_result
-
-        def _patched(message: Any, force_base64: bool = False) -> Any:
-            if not isinstance(message.get("content"), list):
-                return _orig(message, force_base64=force_base64)
-
-            from litellm.litellm_core_utils.prompt_templates.factory import (
-                create_anthropic_image_param,
-                add_cache_control_to_content,
-            )
-
-            content_list = message["content"]
-            anthropic_content_list = []
-            for content in content_list:
-                ctype = content.get("type", "") if isinstance(content, dict) else ""
-                if ctype == "text":
-                    text_block: dict = {"type": "text", "text": content["text"]}
-                    if content.get("cache_control") is not None:
-                        text_block["cache_control"] = content["cache_control"]
-                    anthropic_content_list.append(text_block)
-                elif ctype == "image_url":
-                    img = create_anthropic_image_param(content["image_url"], format=None,
-                                                       is_bedrock_invoke=force_base64)
-                    img = add_cache_control_to_content(anthropic_content_element=img, original_content_element=content)
-                    anthropic_content_list.append(img)
-                else:
-                    # Anthropic 原生 block（tool_reference 等）直接 passthrough
-                    anthropic_content_list.append(content)
-
-            shell_msg = {**message, "content": ""}
-            result = _orig(cast(Any, shell_msg), force_base64=force_base64)
-            result["content"] = anthropic_content_list
-            return result
-
-        cast(Any, _factory).convert_to_anthropic_tool_result = _patched
+        cast(Any, _factory).convert_to_anthropic_tool_result = _build_litellm_tool_result_passthrough_wrapper(_orig)
         logger.debug("litellm tool_result passthrough patch applied")
     except Exception as e:
         logger.warning(f"litellm tool_result passthrough patch failed: {e}")
@@ -412,6 +470,7 @@ async def stream(stream_input: StreamInput):
         request_kwargs["top_k"] = prepared.top_k
 
     await _apply_chat_request_hooks(prepared, request_kwargs)
+    _drop_empty_extra_body(request_kwargs)
     response = await litellm.acompletion(**request_kwargs)
 
     # Race with abort: abort_task created once (permanently ready after Event set),
@@ -498,6 +557,13 @@ class PreparedLLMCall(BaseModel):
     extra_body: Dict[str, Any] = Field(default_factory=dict)
 
 
+def _drop_empty_extra_body(request_kwargs: dict[str, Any]) -> None:
+    extra_body = request_kwargs.get("extra_body")
+    if not isinstance(extra_body, dict) or extra_body:
+        return
+    request_kwargs.pop("extra_body", None)
+
+
 def _serialize_reasoning_effort(
         value: ReasoningEffortSetting | Mapping[str, Any] | None,
 ) -> Any:
@@ -554,6 +620,7 @@ async def _apply_chat_request_hooks(
     request_kwargs["top_p"] = chat_params.topP
     request_kwargs["extra_headers"] = chat_headers.headers
     request_kwargs["extra_body"] = copy.deepcopy(chat_params.options)
+    _drop_empty_extra_body(request_kwargs)
     if chat_params.topK is None:
         request_kwargs.pop("top_k", None)
     else:
@@ -715,6 +782,7 @@ async def completion_full(completion_input: CompletionInput) -> CompletionOutput
         request_kwargs["top_k"] = prepared.top_k
 
     await _apply_chat_request_hooks(prepared, request_kwargs)
+    _drop_empty_extra_body(request_kwargs)
     response = await litellm.acompletion(**request_kwargs)
 
     response_obj = cast(Any, response)
