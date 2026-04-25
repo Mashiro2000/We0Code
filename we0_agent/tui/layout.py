@@ -4,8 +4,6 @@ from dataclasses import dataclass
 
 from prompt_toolkit.formatted_text import FormattedText
 
-from we0_agent.tui.theme import TuiThemeCatalog
-
 DEFAULT_LOGO_LINES: tuple[str, ...] = (
     "    ██╗    ██╗███████╗ ·   ██████╗",
     "    ██║    ██║██╔════╝   ██╔^ ^ ██╗",
@@ -43,10 +41,9 @@ class InputFrameRenderer:
             left_style: str | None = None,
             right_style: str | None = None,
     ) -> None:
-        palette = TuiThemeCatalog.palette()
-        self._border_style = border_style or f"fg:{palette.prompt_border}"
-        self._left_style = left_style or f"fg:{palette.inactive}"
-        self._right_style = right_style or f"fg:{palette.subtle}"
+        self._border_style = border_style or "class:token.prompt_border"
+        self._left_style = left_style or "class:token.inactive"
+        self._right_style = right_style or "class:token.subtle"
 
     def render_top_border_formatted(self, width: int) -> FormattedText:
         model = BoxModel(width=max(width, 1))

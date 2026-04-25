@@ -72,7 +72,7 @@ class ProviderConfigEntry(ModelOverride):
     enabled: bool = False
     api_key: SecretStr | None = None
     api_base: str | None = None
-    api_format: str | None = None
+    family: str | None = None
     auth_style: Literal["x_api_key", "bearer"] | None = None
     priority: int = 100
     models: list[ProviderModelEntry] = Field(default_factory=list)
@@ -94,35 +94,35 @@ class ProviderConfigNormalizer:
             if not isinstance(raw_entry, Mapping):
                 raise ValueError(f'provider "{provider_key}" must be a JSON object')
             normalized[provider_key] = ProviderConfigNormalizer.normalize_provider_mapping(
-                cast(Mapping[str, object], raw_entry)
+                cast(Mapping[str, object], raw_entry),
+                provider_id=provider_key,
             )
         return normalized
 
     @staticmethod
-    def normalize_provider_mapping(raw: Mapping[str, object]) -> dict[str, object]:
+    def normalize_provider_mapping(
+        raw: Mapping[str, object],
+        *,
+        provider_id: str | None = None,
+    ) -> dict[str, object]:
         provider = LayeredConfigHelper.mapping_to_object_dict(raw)
+        ProviderConfigNormalizer._reject_legacy_api_format_fields(
+            provider,
+            provider_id=provider_id,
+        )
+        ProviderConfigNormalizer._reject_legacy_model_options(
+            provider,
+            provider_id=provider_id,
+        )
         ProviderConfigNormalizer._rename_key(provider, "apiKey", "api_key")
         ProviderConfigNormalizer._rename_key(provider, "apiBase", "api_base")
-        ProviderConfigNormalizer._rename_key(provider, "apiFormat", "api_format")
         ProviderConfigNormalizer._rename_key(provider, "authStyle", "auth_style")
         ProviderConfigNormalizer._normalize_reasoning_fields(provider)
-        provider["models"] = ProviderConfigNormalizer.normalize_model_entries(
-            provider.get("models"),
-            provider.get("modelOptions"),
-        )
-        provider.pop("modelOptions", None)
+        provider["models"] = ProviderConfigNormalizer.normalize_model_entries(provider.get("models"))
         return provider
 
     @staticmethod
-    def normalize_model_entries(
-        raw_models: object,
-        raw_model_options: object,
-    ) -> list[dict[str, object]]:
-        model_options = (
-            LayeredConfigHelper.mapping_to_object_dict(cast(Mapping[Any, Any], raw_model_options))
-            if isinstance(raw_model_options, Mapping)
-            else {}
-        )
+    def normalize_model_entries(raw_models: object) -> list[dict[str, object]]:
         ordered_ids: list[str] = []
         models_by_id: dict[str, dict[str, object]] = {}
 
@@ -144,24 +144,6 @@ class ProviderConfigNormalizer:
                         continue
                     ordered_ids.append(model_id)
                     models_by_id[model_id] = model
-
-        for raw_model_id, raw_options in model_options.items():
-            model_id = str(raw_model_id).strip()
-            if not model_id:
-                continue
-            if model_id not in ordered_ids:
-                ordered_ids.append(model_id)
-            option_mapping = (
-                ProviderConfigNormalizer.normalize_model_mapping(cast(Mapping[str, object], raw_options))
-                if isinstance(raw_options, Mapping)
-                else {"id": model_id}
-            )
-            merged = models_by_id.get(model_id, {"id": model_id})
-            for key, value in option_mapping.items():
-                if key == "id":
-                    continue
-                merged[key] = deepcopy(value)
-            models_by_id[model_id] = merged
 
         return [
             deepcopy(models_by_id[model_id])
@@ -222,6 +204,36 @@ class ProviderConfigNormalizer:
     ) -> None:
         if old_key in mapping and new_key not in mapping:
             mapping[new_key] = mapping.pop(old_key)
+
+    @staticmethod
+    def _reject_legacy_model_options(
+        mapping: Mapping[str, object],
+        *,
+        provider_id: str | None = None,
+    ) -> None:
+        for field in ("modelOptions", "model_options"):
+            if field not in mapping:
+                continue
+            provider_label = f'provider "{provider_id}"' if provider_id else "provider config"
+            raise ValueError(
+                f'{provider_label} uses deprecated "{field}". '
+                "Move per-model overrides into each object inside providers.<provider>.models."
+            )
+
+    @staticmethod
+    def _reject_legacy_api_format_fields(
+        mapping: Mapping[str, object],
+        *,
+        provider_id: str | None = None,
+    ) -> None:
+        for field in ("apiFormat", "api_format"):
+            if field not in mapping:
+                continue
+            provider_label = f'provider "{provider_id}"' if provider_id else "provider config"
+            raise ValueError(
+                f'{provider_label} uses deprecated "{field}". '
+                'Use "family" instead.'
+            )
 
 
 class ProviderConfigRegistry(BaseModel):
@@ -369,7 +381,7 @@ class ProviderRuntimeStore:
             if not entry.enabled:
                 continue
 
-            family = ProviderRuntimeBuilder.resolve_family(provider_id, entry.api_format)
+            family = ProviderRuntimeBuilder.resolve_family(provider_id, entry.family)
             provider_model_options = entry.to_model_options()
             api_key = (
                 entry.api_key.get_secret_value().strip() if entry.api_key is not None else ""
@@ -422,14 +434,12 @@ class ProviderRuntimeStore:
 
 class ProviderRuntimeBuilder:
     @staticmethod
-    def resolve_family(provider_key: str, api_format: str | None) -> str:
-        normalized_api_format = (api_format or "").strip()
-        if normalized_api_format in LITELLM_CHAT_PROVIDERS:
-            return normalized_api_format
+    def resolve_family(provider_key: str, family: str | None) -> str:
+        normalized_family = (family or "").strip()
+        if normalized_family in LITELLM_CHAT_PROVIDERS:
+            return normalized_family
         if provider_key in LITELLM_CHAT_PROVIDERS:
             return provider_key
-        if normalized_api_format == "anthropic":
-            return "anthropic"
         return "openai"
 
     @staticmethod

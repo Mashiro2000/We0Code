@@ -1211,18 +1211,14 @@ class ReplStyleFactory:
         transcript_bg = palette.transcript_bg
         user_message_background = palette.user_message_background
         user_message_text_color = palette.user_message_text_color
-        user_message_text_style = (
-            f"{user_message_text_color} dim"
-            if resolved_theme == "dark-ansi"
-            else user_message_text_color
-        )
+        user_message_text_style = user_message_text_color
         selection_bg = palette.selection_bg
         bash_message_background_color = palette.bash_message_background_color
         is_light_theme = resolved_theme in {"light", "light-daltonized", "light-ansi"}
-        dark_tool_muted = "fg:default" if not is_light_theme else "fg:default"
-        dark_tool_subtle = "fg:default" if not is_light_theme else "fg:default"
-        prompt_mode_loading = "fg:default dim"
-        prompt_mode_style = "fg:default"
+        dark_tool_muted = f"{inactive}"
+        dark_tool_subtle = f"{subtle}"
+        prompt_mode_loading = f"{inactive} dim"
+        prompt_mode_style = f"{text}"
 
         def _structured_diff_style(background: str | None, *, dimmed: bool = False) -> str:
             parts = [f"fg:{structured_diff.foreground}"]
@@ -1234,6 +1230,14 @@ class ReplStyleFactory:
 
         # Direct semantic style table aligned to the CC-style theme owner.
         style_rules = {
+            'token.text': f"{text}",
+            'token.inactive': f"{inactive}",
+            'token.subtle': f"{subtle}",
+            'token.accent': f"{suggestion}",
+            'token.success': f"{success}",
+            'token.error': f"{error}",
+            'token.warning': f"{warning}",
+            'token.prompt_border': f"{prompt_border}",
             'btw.answer': f"{text}",
             'btw.divider': f"{suggestion}",
             'btw.error': f"{error}",
@@ -1241,15 +1245,15 @@ class ReplStyleFactory:
             'btw.spinner': f"{warning}",
             'btw.title.command': f"{warning} bold",
             'btw.title.question': f"{text}",
-            'composer': "fg:default",
+            'composer': f"{text}",
             'composer.divider': f"{suggestion}",
-            'composer.header': "fg:default",
-            'composer.image_ref': "fg:default",
+            'composer.header': f"{text}",
+            'composer.image_ref': f"{text}",
             'composer.image_ref.selected': f"bg:{text} {inverse_text} bold",
-            'composer.pasted_ref': "fg:default",
+            'composer.pasted_ref': f"{text}",
             'composer.pasted_ref.selected': f"bg:{text} {inverse_text} bold",
             'composer.placeholder': f"{subtle} dim italic",
-            'composer.row': "fg:default",
+            'composer.row': f"{text}",
             'composer.slash_command': f"{suggestion}",
             'composer.visual_cursor': f"bg:{palette.cursor_block_bg} {palette.cursor_block_fg}",
             'footer': f"{subtle}",
@@ -1370,7 +1374,7 @@ class ReplStyleFactory:
             'overlay.title.model': f"{remember} bold",
             'overlay.title.picker': f"{permission} bold",
             'panel': f"{text}",
-            'panel.composer': "fg:default",
+            'panel.composer': f"{text}",
             'panel.search': f"{text}",
             'panel.sidebar': f"{text}",
             'panel.tasks': f"{text}",
@@ -1379,7 +1383,7 @@ class ReplStyleFactory:
             'prompt.border.bash': f"{bash_border}",
             'prompt.footer': f"{inactive}",
             'prompt.footer.meta': f"{inactive}",
-            'prompt.frame': "fg:default",
+            'prompt.frame': f"{text}",
             'prompt.local_picker.body': f"{text}",
             'prompt.local_picker.hint': f"{inactive}",
             'prompt.local_picker.title': f"{text}",
@@ -1510,8 +1514,8 @@ class ReplStyleFactory:
             'transcript.assistant.error_detail': f"{error}",
             'transcript.assistant.meta': f"{inactive}",
             'transcript.assistant.meta_line': f"{inactive} italic",
-            'transcript.assistant.prefix': "fg:default",
-            'transcript.assistant.text': "fg:default",
+            'transcript.assistant.prefix': f"{text}",
+            'transcript.assistant.text': f"{text}",
             'transcript.bash_input.prefix': f"bg:{bash_message_background_color} {bash_border}",
             'transcript.bash_input.text': f"bg:{bash_message_background_color} {text}",
             'transcript.divider': f"{inactive} bold",
@@ -1519,10 +1523,10 @@ class ReplStyleFactory:
             'transcript.output.text': f"{inactive}",
             'transcript.empty': f"{subtle}",
             'transcript.empty.border': f"{prompt_border}",
-            'transcript.empty.brand': "fg:default bold",
+            'transcript.empty.brand': f"{text} bold",
             'transcript.empty.logo': f"{palette.clawd_body} bold",
-            'transcript.empty.logo.body': "fg:default",
-            'transcript.empty.logo.fill': "fg:default",
+            'transcript.empty.logo.body': f"{text}",
+            'transcript.empty.logo.fill': f"{text}",
             'transcript.empty.meta': f"{inactive}",
             'transcript.empty.version': f"{inactive}",
             'transcript.footer': f"{inactive}",
@@ -1530,8 +1534,8 @@ class ReplStyleFactory:
             'transcript.gutter': f"{transcript_bg}",
             'transcript.image.prefix': f"{subtle}",
             'transcript.image.text': f"{inactive}",
-            'transcript.jump': "fg:default",
-            'transcript.jump_pill': f"bg:{user_message_background} fg:default dim",
+            'transcript.jump': f"{text}",
+            'transcript.jump_pill': f"bg:{user_message_background} {subtle} dim",
             'transcript.memory.hash': f"bg:{memory_background_color} {remember}",
             'transcript.memory.response.prefix': f"{subtle}",
             'transcript.memory.response.text': f"{inactive}",
@@ -1584,21 +1588,21 @@ class ReplStyleFactory:
             'transcript.worker_wait.label': f"{inactive}",
             'transcript.worker_wait.meta': f"{inactive}",
             'transcript.worker_wait.value': f"{text}",
-            'transcript.tool.body': "fg:default",
+            'transcript.tool.body': f"{text}",
             'transcript.tool.body.prefix': f"{subtle}",
             'transcript.tool.branch': f"{subtle}",
             'transcript.tool.count': f"{suggestion} bold",
-            'transcript.tool.count.running': "fg:default bold",
+            'transcript.tool.count.running': f"{text} bold",
             'transcript.tool.error': f"{error} bold",
-            'transcript.tool.header': "fg:default bold",
-            'transcript.tool.header.detail': "fg:default",
+            'transcript.tool.header': f"{text} bold",
+            'transcript.tool.header.detail': f"{text}",
             'transcript.tool.header.error': f"{error}",
             'transcript.tool.hint': f"{inactive} italic",
             'transcript.tool.hint.prefix': f"{subtle}",
             'transcript.tool.meta': f"{inactive}",
             'transcript.tool.prefix.completed': f"{success} bold",
             'transcript.tool.prefix.error': f"{error} bold",
-            'transcript.tool.prefix.running': "fg:default bold",
+            'transcript.tool.prefix.running': f"{text} bold",
             'transcript.tool.preview.cyan': f"{suggestion} bold",
             'transcript.tool.preview.green': " ".join(
                 part for part in [
@@ -1646,13 +1650,13 @@ class ReplStyleFactory:
             'transcript.tool.preview.subtle': dark_tool_subtle,
             'transcript.tool.status.completed': f"{success}",
             'transcript.tool.status.error': f"{error} bold",
-            'transcript.tool.status.running': "fg:default bold",
+            'transcript.tool.status.running': f"{text} bold",
             'transcript.tool.summary.prefix': f"{inactive} bold",
-            'transcript.tool.summary.prefix.running': "fg:default bold",
-            'transcript.tool.summary.prefix.running.dynamic': "fg:default bold",
-            'transcript.tool.summary.text': "fg:default",
-            'transcript.tool.summary.text.running': "fg:default",
-            'transcript.tool.prefix.running.dynamic': "fg:default bold",
+            'transcript.tool.summary.prefix.running': f"{text} bold",
+            'transcript.tool.summary.prefix.running.dynamic': f"{text} bold",
+            'transcript.tool.summary.text': f"{text}",
+            'transcript.tool.summary.text.running': f"{text}",
+            'transcript.tool.prefix.running.dynamic': f"{text} bold",
             'transcript.user.meta': f"bg:{user_message_background} {subtle}",
             'transcript.user.prefix': f"bg:{user_message_background} {user_message_text_style}",
             'transcript.user.text': f"bg:{user_message_background} {user_message_text_style}",

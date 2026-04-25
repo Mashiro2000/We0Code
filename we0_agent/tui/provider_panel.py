@@ -448,7 +448,7 @@ class ProviderPanelActions:
             provider_id = draft.provider_id.strip()
             ProviderConfigService.create_provider(
                 provider_id,
-                api_format=draft.family,
+                family=draft.family,
                 api_base=draft.api_base.strip() or None,
                 scope="user",
             )
@@ -865,7 +865,7 @@ class ProviderPanel:
                     messages.append(
                         await ProviderPanelActions.set_provider_field(
                             item.provider_id,
-                            "api_format",
+                            "family",
                             draft.provider_connection.family,
                             reload_runtime=False,
                         )

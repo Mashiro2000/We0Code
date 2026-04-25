@@ -122,7 +122,7 @@ class ProviderConfigService:
                     provider_id=provider_id,
                     enabled=entry.enabled,
                     source_scope=scope or ProviderConfigService.preferred_scope(provider_id, project_root),
-                    family=ProviderRuntimeBuilder.resolve_family(provider_id, entry.api_format),
+                    family=ProviderRuntimeBuilder.resolve_family(provider_id, entry.family),
                     api_base=(entry.api_base or "").strip() or None,
                     api_key=(
                         entry.api_key.get_secret_value().strip()
@@ -132,7 +132,7 @@ class ProviderConfigService:
                     auth_style=entry.auth_style,
                     resolved_api_base=ProviderConfigService.resolve_api_base(
                         provider_id,
-                        ProviderRuntimeBuilder.resolve_family(provider_id, entry.api_format),
+                        ProviderRuntimeBuilder.resolve_family(provider_id, entry.family),
                         (entry.api_base or "").strip() or None,
                     ),
                     models=models,
@@ -222,7 +222,7 @@ class ProviderConfigService:
     def create_provider(
         provider_id: str,
         *,
-        api_format: str | None = None,
+        family: str | None = None,
         api_base: str | None = None,
         scope: ProviderConfigScope = "user",
         project_root: str | None = None,
@@ -237,8 +237,8 @@ class ProviderConfigService:
             "enabled": True,
             "models": [],
         }
-        if api_format:
-            entry["api_format"] = api_format.strip()
+        if family:
+            entry["family"] = family.strip()
         if api_base:
             entry["api_base"] = api_base.strip()
         providers[provider_key] = entry
@@ -328,8 +328,8 @@ class ProviderConfigService:
         )
 
         normalized_field = field_name.strip().lower()
-        if normalized_field not in {"name", "api_key", "api_base", "api_format", "auth_style"}:
-            raise ValueError("field must be one of: name, api_key, api_base, api_format, auth_style")
+        if normalized_field not in {"name", "api_key", "api_base", "family", "auth_style"}:
+            raise ValueError("field must be one of: name, api_key, api_base, family, auth_style")
 
         stripped = value.strip()
         provider[normalized_field] = stripped or None
@@ -660,7 +660,7 @@ class ProviderConfigService:
         if effective is None:
             raise ValueError(f'Provider "{provider_key}" is not configured')
 
-        family = ProviderRuntimeBuilder.resolve_family(provider_key, effective.api_format)
+        family = ProviderRuntimeBuilder.resolve_family(provider_key, effective.family)
         api_key = (
             effective.api_key.get_secret_value().strip()
             if effective.api_key is not None
@@ -829,7 +829,8 @@ class ProviderConfigService:
         if not isinstance(raw, Mapping):
             raise ValueError(f'Provider "{provider_id}" must be a JSON object')
         normalized = ProviderConfigService._normalize_provider_mapping(
-            cast(Mapping[str, object], raw)
+            cast(Mapping[str, object], raw),
+            provider_id=provider_id,
         )
         providers[provider_id] = normalized
         return normalized
@@ -849,14 +850,18 @@ class ProviderConfigService:
 
     @staticmethod
     def _normalized_models(provider: Mapping[str, object]) -> list[dict[str, object]]:
-        return ProviderConfigNormalizer.normalize_model_entries(
-            provider.get("models"),
-            provider.get("modelOptions"),
-        )
+        return ProviderConfigNormalizer.normalize_model_entries(provider.get("models"))
 
     @staticmethod
-    def _normalize_provider_mapping(raw: Mapping[str, object]) -> dict[str, object]:
-        return ProviderConfigNormalizer.normalize_provider_mapping(raw)
+    def _normalize_provider_mapping(
+        raw: Mapping[str, object],
+        *,
+        provider_id: str | None = None,
+    ) -> dict[str, object]:
+        return ProviderConfigNormalizer.normalize_provider_mapping(
+            raw,
+            provider_id=provider_id,
+        )
 
     @staticmethod
     def _load_scope_payload(

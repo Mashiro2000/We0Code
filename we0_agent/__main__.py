@@ -120,7 +120,6 @@ def _configure_profile(
 @click.group(cls=LazyGroup, invoke_without_command=True, lazy_subcommands=_LAZY_SUBCOMMANDS)
 @click.pass_context
 @click.option("--resume", default=None, help="恢复已有会话的 session ID")
-@click.option("--old-ui", "use_old_ui", is_flag=True, help="使用旧 UI")
 @click.option(
     "--profile",
     default=None,
@@ -130,17 +129,14 @@ def _configure_profile(
     callback=_configure_profile,
     help="select companion profile for this run; manage profiles with `we0 profile ...` (default: main)",
 )
-def cli(ctx: click.Context, resume: str | None, use_old_ui: bool) -> None:
+def cli(ctx: click.Context, resume: str | None) -> None:
     """we0-agent — AI 编程助手."""
     _suppress_litellm()
     if ctx.invoked_subcommand is None:
         from we0_agent.core.we0.config.we0_init import ensure_we0_config
         from we0_agent.core.log.log import LOG_FILE  # noqa: F401 — 触发 loguru 初始化
         from we0_agent.core.utils.stderr_redirect import redirect_stderr_to_logger
-        if use_old_ui:
-            from we0_agent.ui.shell_app import main
-        else:
-            from we0_agent.tui.app import main
+        from we0_agent.tui.app import main
 
         ensure_we0_config()
         redirect_stderr_to_logger()

@@ -13,7 +13,7 @@ def _hex(red: int, green: int, blue: int) -> str:
 _HEX_BLACK = _hex(0, 0, 0)
 _HEX_WHITE = _hex(255, 255, 255)
 _RGB_USER_BLOCK_TEXT = _hex(30, 31, 34)
-_DARK_USER_BLOCK_TEXT = _hex(224, 224, 224)
+_DARK_USER_BLOCK_TEXT = _hex(200, 200, 200)
 _CLAUDE_ORANGE = _hex(215, 119, 87)
 _IDE_BLUE = _hex(71, 130, 200)
 _DARK_INACTIVE = _hex(153, 153, 153)
@@ -426,7 +426,7 @@ class TuiThemeCatalog:
         **_COMMON_DARK_LAYOUT_FIELDS,
         **_COMMON_DARK_CHAT_SURFACE_FIELDS,
         user_message_background=_hex(55, 55, 55),
-        text=_HEX_WHITE,
+        text=_DARK_USER_BLOCK_TEXT,
         inverse_text=_HEX_BLACK,
         **_COMMON_DARK_THEME_FIELDS,
         inactive=_DARK_INACTIVE,
@@ -501,7 +501,7 @@ class TuiThemeCatalog:
         **_COMMON_DARK_LAYOUT_FIELDS,
         **_COMMON_DARK_CHAT_SURFACE_FIELDS,
         user_message_background=_hex(55, 55, 55),
-        text=_HEX_WHITE,
+        text=_DARK_USER_BLOCK_TEXT,
         inverse_text=_HEX_BLACK,
         **_COMMON_DARK_THEME_FIELDS,
         inactive=_DARK_INACTIVE,
@@ -588,13 +588,13 @@ class TuiThemeCatalog:
     )
     _DARK_ANSI = ThemePalette(
         **_COMMON_DARK_LAYOUT_FIELDS,
-        user_message_background="ansibrightblack",
+        user_message_background=_hex(55, 55, 55),
         selection_bg="ansiblue",
         bash_message_background_color="ansiblack",
-        text=_HEX_WHITE,
+        text=_DARK_USER_BLOCK_TEXT,
         inverse_text="ansiblack",
-        inactive="ansiwhite",
-        subtle="ansiwhite",
+        inactive="ansibrightblack",
+        subtle="ansibrightblack",
         permission="ansibrightblue",
         auto_accept="ansibrightmagenta",
         plan_mode="ansibrightcyan",
@@ -611,7 +611,7 @@ class TuiThemeCatalog:
         claude_shimmer="ansibrightyellow",
         claude_blue_for_system_spinner="ansibrightblue",
         claude_blue_shimmer_for_system_spinner="ansibrightblue",
-        prompt_border="ansiwhite",
+        prompt_border="ansibrightblack",
         bash_border="ansibrightmagenta",
         diff_added="ansigreen",
         diff_removed="ansired",
@@ -628,7 +628,7 @@ class TuiThemeCatalog:
         pink_for_subagents_only="ansibrightmagenta",
         cyan_for_subagents_only="ansibrightcyan",
         clawd_body="ansibrightyellow",
-        user_message_background_hover="ansiwhite",
+        user_message_background_hover=_hex(70, 70, 70),
         **_COMMON_ANSI_RAINBOW_FIELDS,
     )
     _LIGHT_ANSI = ThemePalette(

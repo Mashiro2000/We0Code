@@ -685,9 +685,9 @@ def _theme_line_style(
         role: str,
 ) -> str:
     if role == "headline":
-        return "bold fg:default"
+        return f"bold fg:{palette.text}"
     if role == "option":
-        return "fg:default"
+        return f"fg:{palette.text}"
     if role == "selected_option":
         return f"bold fg:{palette.suggestion}"
     if role == "current_option":
@@ -695,7 +695,7 @@ def _theme_line_style(
     if role == "selected_pointer":
         return f"bold fg:{palette.suggestion}"
     if role == "selected_number":
-        return "fg:default"
+        return f"fg:{palette.text}"
     if role == "divider":
         return f"fg:{palette.subtle}"
     if role == "code":
@@ -705,10 +705,10 @@ def _theme_line_style(
     if role == "added":
         return f"bg:{palette.diff_added} fg:{palette.text} bold"
     if role == "meta":
-        return "fg:default dim"
+        return f"fg:{palette.inactive} dim"
     if role == "footer":
-        return "italic fg:default dim"
-    return "fg:default"
+        return f"italic fg:{palette.inactive} dim"
+    return f"fg:{palette.text}"
 
 
 def _pad_theme_preview_line(text: str, width: int) -> str:

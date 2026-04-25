@@ -18,7 +18,7 @@ from we0_agent.core.session.session import Session
 from we0_agent.core.storage import db as storage_db
 from we0_agent.core.we0.storage.profile_permission_store import We0ProfilePermissionStore
 from we0_agent.core.we0.storage.user_profile_storage import UserProfileStorage
-from we0_agent.ui.tasks_panel import build_task_snapshot
+from we0_agent.tui.tasks_panel import build_task_snapshot
 
 if TYPE_CHECKING:
     from we0_agent.core.we0.im.service import IMService

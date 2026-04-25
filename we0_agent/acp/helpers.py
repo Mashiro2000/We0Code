@@ -32,7 +32,7 @@ from we0_agent.core.session.message import (
     ToolStateRunning,
 )
 from we0_agent.core.session.message_access import ToolStateReader
-from we0_agent.ui.tool_labels import first_command_line
+from we0_agent.tui.tool_labels import first_command_line
 from .models import PromptBlock
 
 

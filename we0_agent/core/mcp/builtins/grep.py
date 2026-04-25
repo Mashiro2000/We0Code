@@ -15,7 +15,7 @@ from we0_agent.core.memory.tool_filter import MemoryToolFilter
 from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
-from we0_agent.ui.tool_labels import format_grep_label
+from we0_agent.tui.tool_labels import format_grep_label
 
 mcp = FastMCP()
 

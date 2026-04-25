@@ -28,7 +28,7 @@ from we0_agent.core.mcp.context import ToolContext
 from we0_agent.core.permission.arity import prefix as command_prefix
 from we0_agent.core.permission.patterns import PermissionPatternResolver
 from we0_agent.core.project.instance import Instance
-from we0_agent.ui.tool_labels import first_command_line
+from we0_agent.tui.tool_labels import first_command_line
 
 DEFAULT_READ_LIMIT = 2000
 DEFAULT_TIMEOUT_SECONDS = 120

@@ -7,7 +7,6 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.utils import get_cwidth
 
 from we0_agent.tui.layout import InputFrameRenderer
-from we0_agent.tui.theme import TuiThemeCatalog
 from we0_agent.tui.theme_tokens import style as themed_style
 from we0_agent.tui.viewport_lines import ViewportLineScroller
 
@@ -94,8 +93,7 @@ class PromptLocalPanelFormatter:
             if layout.body_window_size > 0
             else []
         )
-        palette = TuiThemeCatalog.palette()
-        hint_style = f"fg:{palette.inactive}"
+        hint_style = themed_style("inactive")
 
         parts: list[tuple[str, str]] = []
         if visible_lines:

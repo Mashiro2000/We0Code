@@ -42,7 +42,7 @@ from we0_agent.core.we0.storage.file_memory_storage import FileMemoryStorage
 from we0_agent.core.we0.storage.reflection_storage import ReflectionStorage
 from we0_agent.core.storage.tool_output_storage import ToolOutputStorageState
 from we0_agent.core.utils.filesystem import Filesystem
-from we0_agent.ui.tool_labels import first_command_line
+from we0_agent.tui.tool_labels import first_command_line
 
 mcp = FastMCP()
 shell_manager = get_shell_manager()

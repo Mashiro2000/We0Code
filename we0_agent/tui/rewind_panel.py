@@ -184,7 +184,7 @@ class RewindPanel:
             for offset, (index, item) in enumerate(windowed_items):
                 selected = index == self._selected_index
                 prefix = "❯" if selected else " "
-                title_style = themed_style("accent", bold=True) if selected else themed_style("text", bold=True)
+                title_style = themed_style("accent", bold=True) if selected else themed_style("text")
                 meta_style = themed_style("inactive")
                 lines.append((title_style, f"  {prefix} {item.label}"))
                 if selected:
