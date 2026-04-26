@@ -24,9 +24,11 @@ def build_permission_options() -> list[PermissionOption]:
 
 
 def _permission_tool_call_id(payload: PermissionAskedPayload) -> str:
-    # ACP permission prompts need a unique tool_call_id per permission request.
-    # Reusing the underlying tool call id causes clients to collapse multiple
-    # permission requests from one tool execution into a single prompt.
+    # Align with Claude Code ACP: permission prompts should update the owning
+    # tool card when a real tool call exists, instead of appearing as a second
+    # synthetic tool call in the transcript.
+    if payload.tool is not None and payload.tool.call_id:
+        return payload.tool.call_id
     return payload.id
 
 
