@@ -2,17 +2,27 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sqlalchemy import Index, text
 from sqlmodel import Field, SQLModel
 
 
 class SessionRow(SQLModel, table=True):
     """Session table"""
     __tablename__ = "session"
+    __table_args__ = (
+        Index(
+            "idx_session_project_name_unique",
+            "project_id",
+            "name",
+            unique=True,
+            sqlite_where=text("name IS NOT NULL"),
+        ),
+    )
 
     id: str = Field(primary_key=True)
     project_id: str = Field(index=True)
     parent_id: Optional[str] = Field(default=None, index=True)
-    slug: str
+    name: Optional[str] = Field(default=None, index=True)
     directory: str
     title: str
     version: str

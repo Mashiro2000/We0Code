@@ -119,7 +119,7 @@ def _configure_profile(
 
 @click.group(cls=LazyGroup, invoke_without_command=True, lazy_subcommands=_LAZY_SUBCOMMANDS)
 @click.pass_context
-@click.option("--resume", default=None, help="恢复已有会话的名称、slug 或 session ID")
+@click.option("--resume", default=None, help="恢复已有会话的名称、标题或 session ID")
 @click.option(
     "--profile",
     default=None,

@@ -185,6 +185,8 @@ class ReplLayoutFactory:
     def _focused_element(screen: ReplScreen):
         if screen._prompt_local_config_panel_search_active():
             return screen._search_field
+        if screen._status_panel.is_open:
+            return screen._status_panel_control
         if screen._config_panel.is_open:
             return screen._config_panel_control
         if screen._mcp_panel.is_open:
@@ -658,6 +660,8 @@ class ReplLayoutFactory:
             )
         if screen._btw_panel.is_open:
             panel_window = screen._btw_panel_window
+        elif screen._status_panel.is_open:
+            panel_window = screen._status_panel_window
         elif screen._provider_panel.is_open:
             panel_window = screen._provider_panel_window
         elif screen._resume_panel.is_open:

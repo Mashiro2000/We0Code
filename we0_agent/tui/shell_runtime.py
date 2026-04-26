@@ -364,18 +364,20 @@ class Shell:
     async def ensure_session(self) -> tuple[str, bool]:
         return await self._ensure_session()
 
-    async def _rename_current_session(self, title: str) -> str:
-        normalized_title = Session.normalize_title_text(title)
-        if not normalized_title:
+    async def _rename_current_session(self, name: str) -> str:
+        normalized_name = Session.normalize_name_text(name)
+        if not normalized_name:
             raise ValueError("Session name cannot be empty.")
         session_id = (self._session_id or "").strip()
         if not session_id:
             raise RuntimeError("No active session to rename.")
-        await Session.set_title(session_id, normalized_title)
-        return normalized_title
+        resolved_name = await Session.set_name(session_id, normalized_name)
+        if not resolved_name:
+            raise RuntimeError("Failed to update session name.")
+        return resolved_name
 
-    async def rename_current_session(self, title: str) -> str:
-        return await self._rename_current_session(title)
+    async def rename_current_session(self, name: str) -> str:
+        return await self._rename_current_session(name)
 
     async def _sync_session_runtime_preferences(self, session_id: str | None = None) -> None:
         sid = session_id or self._session_id
@@ -637,10 +639,10 @@ class Shell:
             if not raw:
                 return "Usage: /rename <name>"
             try:
-                normalized_title = await self._rename_current_session(raw)
+                normalized_name = await self._rename_current_session(raw)
             except (RuntimeError, ValueError) as exc:
                 return str(exc)
-            return f'Renamed session to "{normalized_title}"'
+            return f'Set session name to "{normalized_name}"'
         if name == "compact":
             if self._manual_compaction_handler is None:
                 return '"/compact" is unavailable until the runtime compaction handler is attached.'
@@ -670,7 +672,7 @@ class Shell:
                 for command in sorted(self._available_slash_commands.values(), key=lambda item: item.name)
             )
             return available or "No slash commands available."
-        if name in {"model", "tasks", "mcp", "provider", "config", "theme", "btw"}:
+        if name in {"model", "tasks", "mcp", "provider", "config", "theme", "btw", "status"}:
             return f'"/{name}" is handled by the fullscreen REPL UI owner.'
         return f'Unknown slash command "/{name}"'
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import asyncio
+import shlex
 import sys
 import traceback
 from io import StringIO
@@ -65,7 +66,7 @@ class TuiApp:
 
     session_id: str | None = None
     screen_name: str | None = None
-    _last_resume_hint_session_id: str | None = field(default=None, init=False, repr=False)
+    _last_resume_hint_reference: str | None = field(default=None, init=False, repr=False)
 
     def resolve_route(self) -> ScreenRoute:
         if self.screen_name == DoctorScreen.name:
@@ -91,24 +92,30 @@ class TuiApp:
         if isinstance(screen, ResumeConversationScreen) and screen.selected_session_id is None:
             final_screen = ReplScreen(session_id=self.session_id, load_history=True)
             await final_screen.run()
-        self._last_resume_hint_session_id = TuiApp._resume_hint_session_id(final_screen)
+        self._last_resume_hint_reference = await TuiApp._resume_hint_reference(final_screen)
 
     @property
-    def last_resume_hint_session_id(self) -> str | None:
-        return self._last_resume_hint_session_id
+    def last_resume_hint_reference(self) -> str | None:
+        return self._last_resume_hint_reference
 
     @staticmethod
-    def _resume_hint_session_id(screen: TuiScreen) -> str | None:
+    async def _resume_hint_reference(screen: TuiScreen) -> str | None:
         session_id = getattr(screen, "exited_session_id", None)
-        if session_id is None or isinstance(session_id, str):
+        if session_id is None:
+            return None
+        if not isinstance(session_id, str):
+            session_id = str(session_id)
+        row = await Session.get(session_id)
+        if row is None:
             return session_id
-        return str(session_id)
+        normalized_name = Session.normalize_name_text(row.name or "")
+        return normalized_name or session_id
 
     @staticmethod
-    def print_resume_hint(session_id: str | None) -> None:
-        if not session_id:
+    def print_resume_hint(reference: str | None) -> None:
+        if not reference:
             return
-        console.print(f"[dim]\nResume this session with:\nwe0 --resume {session_id}\n[/dim]")
+        console.print(f"[dim]\nResume this session with:\nwe0 --resume {shlex.quote(reference)}\n[/dim]")
 
 
 async def main(session_id: str | None = None) -> None:
@@ -154,7 +161,7 @@ async def main(session_id: str | None = None) -> None:
             app = TuiApp(session_id=resolved_session_id)
             try:
                 await app.run()
-                TuiApp.print_resume_hint(app.last_resume_hint_session_id)
+                TuiApp.print_resume_hint(app.last_resume_hint_reference)
             except BaseException as exc:
                 _report_exception(exc)
                 raise

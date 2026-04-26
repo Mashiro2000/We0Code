@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import time as _time
-import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -181,7 +180,7 @@ class Session:
 
         return SessionInfo(
             id=row.id,
-            slug=row.slug,
+            name=row.name,
             project_id=row.project_id,
             directory=row.directory,
             parent_id=row.parent_id,
@@ -602,6 +601,25 @@ class Session:
         return " ".join(str(title or "").split())
 
     @staticmethod
+    def normalize_name_text(name: str) -> str:
+        return " ".join(str(name or "").split())
+
+    @staticmethod
+    def display_label(
+            *,
+            name: str | None,
+            title: str | None,
+            session_id: str | None,
+    ) -> str:
+        normalized_name = Session.normalize_name_text(name or "")
+        if normalized_name:
+            return normalized_name
+        normalized_title = Session.normalize_title_text(title or "")
+        if normalized_title:
+            return normalized_title
+        return str(session_id or "").strip()
+
+    @staticmethod
     async def resolve_reference(
             reference: str,
             *,
@@ -623,10 +641,18 @@ class Session:
         if project_id is not None:
             sessions = [info for info in sessions if info.project_id == project_id]
 
-        normalized_slug = normalized_reference.casefold()
-        for info in sessions:
-            if (info.slug or "").strip().casefold() == normalized_slug:
-                return SessionReferenceResolution(info=info)
+        normalized_name = normalized_reference.casefold()
+        name_matches = [
+            info
+            for info in sessions
+            if Session.normalize_name_text(info.name or "").casefold() == normalized_name
+        ]
+        if len(name_matches) == 1:
+            return SessionReferenceResolution(info=name_matches[0])
+        if len(name_matches) > 1:
+            return SessionReferenceResolution(
+                error=f'Multiple sessions match name "{normalized_reference}". Use session_id instead.'
+            )
 
         normalized_title = normalized_reference.casefold()
         title_matches = [
@@ -668,6 +694,40 @@ class Session:
             row = result.scalars().first()
         if row:
             await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(row)))
+
+    @staticmethod
+    async def set_name(session_id: str, name: str | None) -> str | None:
+        """Set optional session display name."""
+        row = await Session.get(session_id)
+        if row is None:
+            raise RuntimeError("No active session to rename.")
+
+        normalized_name = Session.normalize_name_text(name or "")
+        stored_name = normalized_name or None
+        if stored_name is not None:
+            rows = await Session._rows_for_project(row.project_id)
+            target_name = stored_name.casefold()
+            for existing_row in rows:
+                if existing_row.id == session_id:
+                    continue
+                if Session.normalize_name_text(existing_row.name or "").casefold() == target_name:
+                    raise ValueError(f'Session name "{stored_name}" is already in use.')
+
+        now = int(_time.time() * 1000)
+        stmt = (
+            sa_update(SessionRow)
+            .where(col(SessionRow.id) == session_id)
+            .values(name=stored_name, time_updated=now)
+        )
+        updated_row: Optional[SessionRow] = None
+        async for db in get_session():
+            await db.execute(stmt)
+            await db.commit()
+            result = await db.execute(select(SessionRow).where(col(SessionRow.id) == session_id))
+            updated_row = result.scalars().first()
+        if updated_row:
+            await Bus.publish(BusEvents.SessionUpdated, SessionInfoPayload(info=Session.from_row(updated_row)))
+        return stored_name
 
     @staticmethod
     def get_usage(
@@ -944,7 +1004,7 @@ class Session:
 
         row = SessionRow(
             id=ascending_id("session"),
-            slug=uuid.uuid4().hex[:8],
+            name=None,
             project_id=Instance.project().id,
             directory=Instance.directory(),
             parent_id=parent_id,
@@ -957,7 +1017,7 @@ class Session:
 
         stmt = sqlite_insert(SessionRow).values(
             id=row.id,
-            slug=row.slug,
+            name=row.name,
             project_id=row.project_id,
             directory=row.directory,
             parent_id=row.parent_id,

@@ -626,7 +626,7 @@ class ACPServer(acp.Agent):
         return SessionInfo(
             session_id=info.id,
             cwd=info.directory,
-            title=info.title,
+            title=Session.display_label(name=info.name, title=info.title, session_id=info.id),
             updated_at=iso_from_millis(info.time.updated),
         )
 

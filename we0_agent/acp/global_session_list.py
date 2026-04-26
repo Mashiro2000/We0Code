@@ -28,7 +28,7 @@ async def list_all_sessions_global() -> list[SessionInfo]:
                 conn.row_factory = aiosqlite.Row
                 async with conn.execute(
                         """
-                        SELECT id, directory, title, time_updated
+                        SELECT id, directory, name, title, time_updated
                         FROM session
                         WHERE time_archived IS NULL
                         """,
@@ -36,13 +36,14 @@ async def list_all_sessions_global() -> list[SessionInfo]:
                     async for row in cursor:
                         sid = row["id"]
                         cwd = row["directory"]
+                        name = row["name"]
                         title = row["title"]
                         tu = row["time_updated"]
                         millis = int(tu) if tu is not None else 0
                         info = SessionInfo(
                             session_id=sid,
                             cwd=cwd,
-                            title=title or None,
+                            title=name or title or None,
                             updated_at=iso_from_millis(tu),
                         )
                         prev = best.get(sid)

@@ -11,6 +11,7 @@ from sqlmodel import col
 
 from we0_agent.common.domain.entities.bus_message import SessionInfo, SessionTime
 from we0_agent.core.project.instance import Instance
+from we0_agent.core.session.session import Session
 from we0_agent.core.storage import db as storage_db
 from we0_agent.core.storage.db import get_session
 from we0_agent.core.storage.schema import SessionRow
@@ -91,7 +92,7 @@ class ResumePanelSessionLoader:
     def _to_session_info(row: SessionRow) -> SessionInfo:
         return SessionInfo(
             id=row.id,
-            slug=row.slug,
+            name=row.name,
             project_id=row.project_id,
             directory=row.directory,
             parent_id=row.parent_id,
@@ -337,8 +338,8 @@ class ResumePanel:
             session
             for session in self._snapshot.sessions
             if self._list_search.matches(
+                session.name,
                 session.title,
-                session.slug,
                 session.id,
                 session.directory,
             )
@@ -353,13 +354,11 @@ class ResumePanel:
 
     @staticmethod
     def _title_for(item: SessionInfo) -> str:
-        title = (item.title or "").strip()
-        if title:
-            return title
-        slug = (item.slug or "").strip()
-        if slug:
-            return slug
-        return item.id
+        return Session.display_label(
+            name=item.name,
+            title=item.title,
+            session_id=item.id,
+        )
 
     @staticmethod
     def _metadata_for(item: SessionInfo) -> str:

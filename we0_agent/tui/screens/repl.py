@@ -181,6 +181,11 @@ from we0_agent.tui.prompt_question_panel import PromptQuestionPanel
 from we0_agent.tui.provider_panel import ProviderPanel, ProviderPanelController
 from we0_agent.tui.rewind_panel import RewindPanel, RewindPanelController
 from we0_agent.tui.resume_panel import ResumePanel, ResumePanelController
+from we0_agent.tui.status_panel import (
+    StatusPanel,
+    StatusPanelController,
+    build_status_panel_snapshot,
+)
 from we0_agent.tui.teams_panel import TeamsPanel, TeamsPanelAction, TeamsPanelController
 from we0_agent.tui.tasks.actions import TaskActions
 from we0_agent.tui.tasks.models import TaskItem, TaskSnapshot
@@ -899,6 +904,8 @@ class ReplScreen(TuiScreen):
             notify=self._notify_config_panel,
             apply_runtime_preferences=self._apply_saved_config_runtime_preferences,
         )
+        self._status_panel_controller = StatusPanelController()
+        self._status_panel = StatusPanel(self._status_panel_controller)
         self._mcp_panel_controller = McpPanelController()
         self._mcp_panel_toast_text = ""
         self._mcp_panel = McpPanel(
@@ -1136,6 +1143,21 @@ class ReplScreen(TuiScreen):
         )
         self._config_panel_window = Window(
             content=self._config_panel_control,
+            wrap_lines=False,
+            always_hide_cursor=True,
+            style="class:panel.composer",
+        )
+        self._status_panel_control = ScrollableFormattedTextControl(
+            lambda: self._render_status_panel_formatted_text(),
+            on_scroll_up=lambda: self._scroll_active_prompt_local_panel(-1),
+            on_scroll_down=lambda: self._scroll_active_prompt_local_panel(1),
+            on_click=self._handle_status_panel_surface_click,
+            focusable=True,
+            show_cursor=False,
+            key_bindings=self._build_prompt_local_config_panel_text_bindings(),
+        )
+        self._status_panel_window = Window(
+            content=self._status_panel_control,
             wrap_lines=False,
             always_hide_cursor=True,
             style="class:panel.composer",
@@ -3371,6 +3393,12 @@ class ReplScreen(TuiScreen):
             toast_text=self._config_panel_toast_text,
         )
 
+    def _render_status_panel_formatted_text(self) -> FormattedText:
+        return self._status_panel.render(
+            width=self._prompt_local_panel_width(),
+            height=self._prompt_local_config_panel_render_height("status_panel"),
+        )
+
     def _render_provider_panel_formatted_text(self) -> FormattedText:
         return self._provider_panel.render(
             width=self._prompt_local_panel_width(),
@@ -3415,6 +3443,8 @@ class ReplScreen(TuiScreen):
     def _active_prompt_local_config_panel_kind(self) -> str:
         if self._btw_panel.is_open:
             return "btw_panel"
+        if self._status_panel.is_open:
+            return "status_panel"
         if self._mcp_panel.is_open:
             return "mcp_panel"
         if self._provider_panel.is_open:
@@ -3436,6 +3466,8 @@ class ReplScreen(TuiScreen):
             self._request_btw_stop()
             self._btw_panel.close()
         self._tasks_panel_open = False
+        if self._status_panel.is_open:
+            self._status_panel.close()
         if self._config_panel.is_open:
             self._config_panel.close()
             self._config_panel_toast_text = ""
@@ -4194,6 +4226,7 @@ class ReplScreen(TuiScreen):
     @staticmethod
     def _prompt_local_config_panel_outer_chrome_height_for_kind(panel_kind: str) -> int:
         if panel_kind in {
+            "status_panel",
             "config_panel",
             "provider_panel",
             "resume_panel",
@@ -4217,6 +4250,9 @@ class ReplScreen(TuiScreen):
         panel_chrome_height = self._prompt_local_config_panel_outer_chrome_height_for_kind(active_panel_kind)
         body_available_height = max(available_height - panel_chrome_height, 1)
         if active_panel_kind == "config_panel":
+            body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
+            return min(body_height + panel_chrome_height, available_height)
+        if active_panel_kind == "status_panel":
             body_height = self._prompt_local_config_panel_preferred_height(active_panel_kind, body_available_height)
             return min(body_height + panel_chrome_height, available_height)
         if active_panel_kind == "provider_panel":
@@ -4279,6 +4315,11 @@ class ReplScreen(TuiScreen):
                 width=width,
                 max_height=available_height,
                 toast_text=self._config_panel_toast_text,
+            )
+        elif panel_kind == "status_panel":
+            return self._status_panel.preferred_height(
+                width=width,
+                max_height=available_height,
             )
         elif panel_kind == "provider_panel":
             return self._provider_panel.preferred_height(
@@ -4876,6 +4917,7 @@ class ReplScreen(TuiScreen):
             "quit",
             "rename",
             "resume",
+            "status",
             "task",
             "tasks",
             "theme",
@@ -4920,6 +4962,9 @@ class ReplScreen(TuiScreen):
             return True
         if name == "config":
             self._open_config_panel(arguments)
+            return True
+        if name == "status":
+            await self._open_status_panel(arguments)
             return True
         if name == "mcp":
             await self._open_mcp_panel(arguments)
@@ -5058,6 +5103,24 @@ class ReplScreen(TuiScreen):
         self._focus_config_panel()
         self._invalidate()
 
+    async def _open_status_panel(self, arguments: str = "") -> None:
+        self._prepare_prompt_local_config_panel_open()
+        self._status_panel.open()
+        self._focus_status_panel()
+        self._invalidate()
+        snapshot = await build_status_panel_snapshot(
+            session_id=self._backend.session_id,
+            current_directory=os.getcwd(),
+            current_model_label=self._state.model_label,
+            context_tokens=self._state.context_tokens,
+        )
+        self._status_panel.set_snapshot(snapshot)
+        if arguments.strip():
+            self._state.footer_status = "/status args are ignored in TUI; opening status panel"
+            self._state.footer_display_mode = "message"
+        self._focus_status_panel()
+        self._invalidate()
+
     async def _open_mcp_panel(self, arguments: str = "") -> None:
         self._prepare_prompt_local_config_panel_open()
         self._mcp_panel_toast_text = ""
@@ -5103,9 +5166,9 @@ class ReplScreen(TuiScreen):
             self._state.footer_display_mode = "message"
             self._invalidate()
             return
-        command_label = f"/rename {Session.normalize_title_text(arguments)}"
+        command_label = f"/rename {Session.normalize_name_text(arguments)}"
         try:
-            title = await self._backend.rename_current_session(arguments)
+            name = await self._backend.rename_current_session(arguments)
         except Exception as exc:
             self._append_local_command_feedback(
                 command_label,
@@ -5118,9 +5181,9 @@ class ReplScreen(TuiScreen):
         await self._refresh_state()
         self._append_local_command_feedback(
             command_label,
-            f'Renamed session to "{title}"',
+            f'Set session name to "{name}"',
         )
-        self._set_footer_message(f'Renamed session to "{title}"', transient=True)
+        self._set_footer_message(f'Set session name to "{name}"', transient=True)
         self._invalidate()
 
     def _open_tasks_panel(self, arguments: str = "") -> None:
@@ -5676,6 +5739,14 @@ class ReplScreen(TuiScreen):
         self._invalidate()
         return True
 
+    def _dismiss_status_panel(self) -> bool:
+        if not self._status_panel.is_open:
+            return False
+        self._status_panel.close()
+        self._focus_composer()
+        self._invalidate()
+        return True
+
     def _dismiss_config_panel(self) -> bool:
         if not self._config_panel.is_open:
             return False
@@ -5785,6 +5856,8 @@ class ReplScreen(TuiScreen):
         focused_control = None
         if active_panel_kind == "btw_panel":
             focused_control = self._btw_panel_control
+        elif active_panel_kind == "status_panel":
+            focused_control = self._status_panel_control
         elif active_panel_kind == "mcp_panel":
             focused_control = self._mcp_panel_control
         elif active_panel_kind == "provider_panel":
@@ -5834,6 +5907,9 @@ class ReplScreen(TuiScreen):
                 width=self._prompt_local_panel_width(),
                 height=self._prompt_local_panel_height(),
             )
+        if self._status_panel.is_open:
+            self._status_panel.move(delta)
+            return True
         if self._mcp_panel.is_open:
             self._mcp_panel.move(delta)
             return True
@@ -5890,6 +5966,8 @@ class ReplScreen(TuiScreen):
     def _active_prompt_local_panel_window(self) -> Window | None:
         if self._btw_panel.is_open:
             return self._btw_panel_window
+        if self._status_panel.is_open:
+            return self._status_panel_window
         if self._mcp_panel.is_open:
             return self._mcp_panel_window
         if self._provider_panel.is_open:
@@ -5948,7 +6026,7 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_searchable(self) -> bool:
         if not self._prompt_local_config_panel_interaction_active():
             return False
-        if self._btw_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             return self._mcp_panel.is_searchable
@@ -5965,7 +6043,7 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_search_active(self) -> bool:
         if not self._prompt_local_config_panel_interaction_active():
             return False
-        if self._btw_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             return self._mcp_panel.is_search_active
@@ -5982,7 +6060,7 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_search_query(self) -> str:
         if not self._prompt_local_config_panel_interaction_active():
             return ""
-        if self._btw_panel.is_open or self._rewind_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open or self._rewind_panel.is_open:
             return ""
         if self._mcp_panel.is_open:
             return self._mcp_panel.search_query
@@ -5997,7 +6075,7 @@ class ReplScreen(TuiScreen):
     def _set_prompt_local_config_panel_search_query(self, query: str) -> bool:
         if not self._prompt_local_config_panel_interaction_active():
             return False
-        if self._btw_panel.is_open or self._rewind_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open or self._rewind_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.set_search_query(query)
@@ -6047,6 +6125,8 @@ class ReplScreen(TuiScreen):
     def _start_prompt_local_config_panel_search(self) -> bool:
         if not self._prompt_local_config_panel_searchable():
             return False
+        if self._status_panel.is_open:
+            return False
         if self._mcp_panel.is_open:
             self._mcp_panel.start_search()
             self._sync_prompt_local_config_panel_search_field(focus=True)
@@ -6069,6 +6149,8 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_config_panel_search_input(self, text: str) -> bool:
         if not self._prompt_local_config_panel_search_active():
+            return False
+        if self._status_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.search_input(text)
@@ -6094,6 +6176,8 @@ class ReplScreen(TuiScreen):
         if not self._prompt_local_config_panel_interaction_active():
             return False
         if self._prompt_local_config_panel_search_active():
+            if self._status_panel.is_open:
+                return False
             if self._mcp_panel.is_open:
                 self._mcp_panel.search_backspace()
                 if self._mcp_panel.is_search_active:
@@ -6132,6 +6216,8 @@ class ReplScreen(TuiScreen):
             if handled:
                 self._sync_prompt_local_config_panel_search_field(focus=True)
             return handled
+        if self._status_panel.is_open:
+            return False
         if self._provider_panel.is_open:
             handled = self._provider_panel.resume_search_backspace()
             if handled:
@@ -6153,6 +6239,8 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_config_panel_accept_search(self) -> bool:
         if not self._prompt_local_config_panel_search_active():
+            return False
+        if self._status_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             self._mcp_panel.accept_search_selection()
@@ -6211,6 +6299,8 @@ class ReplScreen(TuiScreen):
             if not self._btw_panel.is_answered:
                 return False
             return self._dismiss_btw_panel()
+        if self._status_panel.is_open:
+            return False
         if self._provider_panel.is_open:
             if self._provider_panel.is_provider_edit_open:
                 self._provider_panel.provider_edit_space()
@@ -6233,7 +6323,7 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_backspace(self) -> bool:
         if not self._prompt_local_config_panel_interaction_active():
             return False
-        if self._btw_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open:
             return False
         if self._mcp_panel.is_open:
             if self._mcp_panel.in_detail:
@@ -6274,6 +6364,8 @@ class ReplScreen(TuiScreen):
 
     def _prompt_local_config_panel_character(self, text: str) -> bool:
         if not text or not self._prompt_local_config_panel_interaction_active():
+            return False
+        if self._status_panel.is_open:
             return False
         if self._teams_panel.is_open:
             lowered = text.lower()
@@ -6352,6 +6444,8 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_paste(self, text: str) -> bool:
         if not text or not self._prompt_local_config_panel_interaction_active():
             return False
+        if self._status_panel.is_open:
+            return False
         if self._provider_panel.is_open and self._provider_panel.current_text_input() is not None:
             if self._provider_panel.is_provider_edit_open:
                 self._provider_panel.provider_edit_paste(text)
@@ -6373,7 +6467,7 @@ class ReplScreen(TuiScreen):
     def _prompt_local_config_panel_tab(self) -> bool:
         if not self._prompt_local_config_panel_interaction_active():
             return False
-        if self._btw_panel.is_open:
+        if self._btw_panel.is_open or self._status_panel.is_open:
             return False
         if self._provider_panel.is_open:
             if self._provider_panel.current_text_input() is None:
@@ -6395,6 +6489,8 @@ class ReplScreen(TuiScreen):
                 return False
             self._dismiss_btw_panel()
             return True
+        if self._status_panel.is_open:
+            return False
         if self._mcp_panel.is_open:
             await self._mcp_panel.activate_selected()
             self._focus_mcp_panel()
@@ -7650,6 +7746,8 @@ class ReplScreen(TuiScreen):
             return False
         if panel_kind == "config_panel":
             self._focus_config_panel()
+        elif panel_kind == "status_panel":
+            self._focus_status_panel()
         elif panel_kind == "mcp_panel":
             self._focus_mcp_panel()
         elif panel_kind == "provider_panel":
@@ -7670,6 +7768,9 @@ class ReplScreen(TuiScreen):
 
     def _handle_config_panel_surface_click(self, mouse_event: MouseEvent) -> bool:
         return self._handle_prompt_local_panel_surface_click("config_panel", mouse_event)
+
+    def _handle_status_panel_surface_click(self, mouse_event: MouseEvent) -> bool:
+        return self._handle_prompt_local_panel_surface_click("status_panel", mouse_event)
 
     def _handle_mcp_panel_surface_click(self, mouse_event: MouseEvent) -> bool:
         return self._handle_prompt_local_panel_surface_click("mcp_panel", mouse_event)
@@ -8516,6 +8617,7 @@ class ReplScreen(TuiScreen):
             search_field=self._search_field,
             palette_field=self._palette_field,
             sidebar_control=self._sidebar_control,
+            status_panel_control=self._status_panel_control,
             config_panel_control=self._config_panel_control,
             mcp_panel_control=self._mcp_panel_control,
             provider_panel_control=self._provider_panel_control,
@@ -8657,6 +8759,12 @@ class ReplScreen(TuiScreen):
         self._focus_control_when_available(
             self._prompt_question_panel_control,
             focus_label="palette",
+        )
+
+    def _focus_status_panel(self) -> None:
+        self._focus_control_when_available(
+            self._status_panel_control,
+            focus_label="status_panel",
         )
 
     def _focus_config_panel(self) -> None:

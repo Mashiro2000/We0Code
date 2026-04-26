@@ -768,8 +768,8 @@ class TuiBackendAdapter:
     async def run_compact(self, arguments: str) -> str | None:
         return await self._run_manual_compaction(arguments)
 
-    async def rename_current_session(self, title: str) -> str:
-        return await self._shell.rename_current_session(title)
+    async def rename_current_session(self, name: str) -> str:
+        return await self._shell.rename_current_session(name)
 
     async def sync_runtime_preferences(self) -> None:
         await self._shell.sync_session_runtime_preferences(self._shell.session_id)
@@ -1459,7 +1459,11 @@ class TuiBackendAdapter:
         with suppress(Exception):
             row = await Session.get(session_id)
             if row is not None:
-                return (row.title or "").strip()
+                return Session.display_label(
+                    name=row.name,
+                    title=row.title,
+                    session_id=row.id,
+                )
         return ""
 
     async def _render_message_blocks(

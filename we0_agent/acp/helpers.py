@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import importlib.metadata
 import json
 import re
 from datetime import UTC, datetime
@@ -21,6 +20,7 @@ from acp.schema import (
     ToolCallLocation,
 )
 
+from we0_agent.common.version import project_version
 from we0_agent.core.project.instance import Instance
 from we0_agent.core.session.message import (
     FilePart,
@@ -34,13 +34,6 @@ from we0_agent.core.session.message import (
 from we0_agent.core.session.message_access import ToolStateReader
 from we0_agent.tui.tool_labels import first_command_line
 from .models import PromptBlock
-
-
-def project_version() -> str:
-    try:
-        return importlib.metadata.version("agent-loop")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
 
 
 def text_from_prompt_block(block: PromptBlock) -> str:

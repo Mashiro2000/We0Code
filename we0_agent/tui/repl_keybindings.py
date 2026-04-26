@@ -236,6 +236,7 @@ class ReplKeyBindingsFactory:
                 screen._clear_pending_escape()
                 if (
                     screen._dismiss_btw_panel()
+                    or screen._dismiss_status_panel()
                     or screen._dismiss_provider_panel()
                     or screen._dismiss_resume_panel()
                     or screen._dismiss_rewind_panel()
@@ -1960,6 +1961,7 @@ class ReplKeyBindingsFactory:
             return True
         return current_control in {
             screen._btw_panel_control,
+            screen._status_panel_control,
             screen._config_panel_control,
             screen._search_field.control,
             screen._palette_field.control,
@@ -1975,6 +1977,7 @@ class ReplKeyBindingsFactory:
         return (
             screen._prompt_question_panel is not None
             or ReplKeyBindingsFactory._btw_panel_active(screen)
+            or ReplKeyBindingsFactory._status_panel_active(screen)
             or ReplKeyBindingsFactory._config_panel_active(screen)
             or ReplKeyBindingsFactory._mcp_panel_active(screen)
             or ReplKeyBindingsFactory._provider_panel_active(screen)
@@ -2004,6 +2007,11 @@ class ReplKeyBindingsFactory:
         if ReplKeyBindingsFactory._btw_panel_active(screen):
             screen._clear_pending_escape()
             if screen._dismiss_btw_panel():
+                event.app.invalidate()
+            return
+        if ReplKeyBindingsFactory._status_panel_active(screen):
+            screen._clear_pending_escape()
+            if screen._dismiss_status_panel():
                 event.app.invalidate()
             return
         if ReplKeyBindingsFactory._config_panel_active(screen):
@@ -2060,6 +2068,7 @@ class ReplKeyBindingsFactory:
             screen._clear_pending_escape()
             if (
                 screen._dismiss_btw_panel()
+                or screen._dismiss_status_panel()
                 or screen._dismiss_provider_panel()
                 or screen._dismiss_resume_panel()
                 or screen._dismiss_rewind_panel()
@@ -2163,6 +2172,10 @@ class ReplKeyBindingsFactory:
     @staticmethod
     def _config_panel_active(screen: ReplScreen) -> bool:
         return screen._config_panel.is_open and screen._prompt_local_config_panel_interaction_active()
+
+    @staticmethod
+    def _status_panel_active(screen: ReplScreen) -> bool:
+        return screen._status_panel.is_open and screen._prompt_local_config_panel_interaction_active()
 
     @staticmethod
     def _provider_panel_active(screen: ReplScreen) -> bool:

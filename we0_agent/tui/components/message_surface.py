@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import importlib.metadata
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +10,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseEvent
 from prompt_toolkit.utils import get_cwidth
 
+from we0_agent.common.version import project_version
 from we0_agent.core.team.teammate_manager import teammate_manager
 from we0_agent.tui.components.sidebar import TaskSidebarFormatter
 from we0_agent.tui.components.message_surface_lines import TranscriptBlockBuilder
@@ -790,10 +790,7 @@ class EmptyTranscriptFormatter:
 
     @staticmethod
     def _project_version() -> str:
-        try:
-            return importlib.metadata.version("agent-loop")
-        except importlib.metadata.PackageNotFoundError:
-            return EmptyTranscriptFormatter._DEFAULT_VERSION
+        return project_version()
 
 
 class TranscriptChromeFormatter:

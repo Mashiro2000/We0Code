@@ -284,7 +284,11 @@ class ResumeConversationScreen(TuiScreen):
             meta_style = (
                 "class:resume.row.meta.selected" if selected else "class:resume.row.meta"
             )
-            title = item.title or item.slug or item.id
+            title = Session.display_label(
+                name=item.name,
+                title=item.title,
+                session_id=item.id,
+            )
             updated = self._format_timestamp(item.time.updated)
             summary_label = self._summary_label(item.summary)
             rows.extend([
@@ -341,8 +345,8 @@ class ResumeConversationScreen(TuiScreen):
         filtered: list[SessionInfo] = []
         for item in sessions:
             if self._search.matches(
+                item.name,
                 item.title,
-                item.slug,
                 item.id,
                 item.directory,
             ):
@@ -384,7 +388,7 @@ class ResumeConversationScreen(TuiScreen):
         created_label = self._format_timestamp(item.time.created)
         updated_label = self._format_timestamp(item.time.updated)
         rows: list[tuple[str, str]] = [
-            ("class:resume.preview.title", f" {item.title or item.slug or item.id}"),
+            ("class:resume.preview.title", f" {Session.display_label(name=item.name, title=item.title, session_id=item.id)}"),
             ("", "\n"),
             ("class:resume.preview.meta", f" {updated_label}"),
             ("", "\n"),
@@ -392,9 +396,14 @@ class ResumeConversationScreen(TuiScreen):
             ("class:resume.preview.key", " id: "),
             ("class:resume.preview.value", item.id),
             ("", "\n"),
-            ("class:resume.preview.key", " slug: "),
-            ("class:resume.preview.value", item.slug),
-            ("", "\n"),
+        ]
+        if item.name:
+            rows.extend([
+                ("class:resume.preview.key", " name: "),
+                ("class:resume.preview.value", item.name),
+                ("", "\n"),
+            ])
+        rows.extend([
             ("class:resume.preview.key", " directory: "),
             ("class:resume.preview.value", item.directory),
             ("", "\n"),
@@ -412,7 +421,7 @@ class ResumeConversationScreen(TuiScreen):
             ("", "\n"),
             ("class:resume.preview.key", " summary: "),
             ("class:resume.preview.accent", summary_label),
-        ]
+        ])
         if item.parent_id:
             rows.extend([
                 ("", "\n"),

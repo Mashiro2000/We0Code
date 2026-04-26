@@ -467,4 +467,9 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         surfaces=("tui",),
         description="Open config panel.",
     ),
+    CommandRegistry.builtin(
+        name="status",
+        surfaces=("tui",),
+        description="Open status panel.",
+    ),
 )

@@ -12,6 +12,7 @@ SurfaceName = Literal[
     "search",
     "palette",
     "sidebar",
+    "status_panel",
     "config_panel",
     "mcp_panel",
     "provider_panel",

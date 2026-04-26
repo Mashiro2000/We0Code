@@ -52,7 +52,7 @@ class SessionRevert(BaseModel):
 class SessionInfo(BaseModel):
     """Session information model"""
     id: str
-    slug: str
+    name: Optional[str] = None
     project_id: str
     directory: str
     parent_id: Optional[str] = None

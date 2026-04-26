@@ -1497,6 +1497,7 @@ class ReplSurfaceController:
             search_field: TextArea,
             palette_field: TextArea,
             sidebar_control: FormattedTextControl,
+            status_panel_control: FormattedTextControl,
             config_panel_control: FormattedTextControl,
             mcp_panel_control: FormattedTextControl,
             provider_panel_control: FormattedTextControl,
@@ -1513,6 +1514,7 @@ class ReplSurfaceController:
             search_field=search_field,
             palette_field=palette_field,
             sidebar_control=sidebar_control,
+            status_panel_control=status_panel_control,
             config_panel_control=config_panel_control,
             mcp_panel_control=mcp_panel_control,
             provider_panel_control=provider_panel_control,
@@ -1555,6 +1557,7 @@ class ReplSurfaceController:
             search_field: TextArea,
             palette_field: TextArea,
             sidebar_control: FormattedTextControl,
+            status_panel_control: FormattedTextControl,
             config_panel_control: FormattedTextControl,
             mcp_panel_control: FormattedTextControl,
             provider_panel_control: FormattedTextControl,
@@ -1573,6 +1576,8 @@ class ReplSurfaceController:
             return "palette"
         if control is sidebar_control:
             return "sidebar"
+        if control is status_panel_control:
+            return "status_panel"
         if control is config_panel_control:
             return "config_panel"
         if control is mcp_panel_control:
