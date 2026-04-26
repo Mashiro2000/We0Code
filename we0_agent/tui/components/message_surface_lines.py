@@ -387,12 +387,9 @@ class TranscriptBlockBuilder:
 
     @staticmethod
     def block_gap_lines(previous: TranscriptBlock, current: TranscriptBlock) -> int:
-        if previous.kind == "tool" and current.kind == "tool":
-            return 1
-        if TranscriptBlockBuilder._separates_reasoning_from_assistant_text(previous, current):
-            return 1
-        if TranscriptBlockBuilder._shares_assistant_turn(previous, current):
-            return 0
+        assistant_turn_gap = TranscriptBlockBuilder._assistant_turn_gap_lines(previous, current)
+        if assistant_turn_gap is not None:
+            return assistant_turn_gap
         if TranscriptBlockBuilder._shares_user_continuation_rhythm(previous, current):
             return 0
         if previous.kind == "viewer_header":
@@ -409,23 +406,27 @@ class TranscriptBlockBuilder:
 
 
     @staticmethod
+    def _assistant_turn_gap_lines(
+            previous: TranscriptBlock,
+            current: TranscriptBlock,
+    ) -> int | None:
+        if not TranscriptBlockBuilder._shares_assistant_turn(previous, current):
+            return None
+        if previous.kind == "tool" and current.kind == "tool":
+            return 1
+        if previous.kind == "reasoning" and current.kind in {"content", "tool"}:
+            return 1
+        if {previous.kind, current.kind} == {"content", "tool"}:
+            return 1
+        return 0
+
+    @staticmethod
     def _shares_assistant_turn(previous: TranscriptBlock, current: TranscriptBlock) -> bool:
         if previous.source_role != "assistant" or current.source_role != "assistant":
             return False
         if not previous.source_message_id or previous.source_message_id != current.source_message_id:
             return False
         return previous.kind in {"content", "tool", "reasoning"} and current.kind in {"content", "tool", "reasoning"}
-
-    @staticmethod
-    def _separates_reasoning_from_assistant_text(previous: TranscriptBlock, current: TranscriptBlock) -> bool:
-        return (
-            previous.source_role == "assistant"
-            and current.source_role == "assistant"
-            and bool(previous.source_message_id)
-            and previous.source_message_id == current.source_message_id
-            and previous.kind == "reasoning"
-            and current.kind in {"content", "tool"}
-        )
 
     @staticmethod
     def _shares_user_continuation_rhythm(previous: TranscriptBlock, current: TranscriptBlock) -> bool:

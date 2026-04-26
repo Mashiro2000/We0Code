@@ -44,6 +44,7 @@ from we0_agent.core.session.message import (
     MessageModel,
     Part,
     PatchPart,
+    ReasoningPart,
     TextPart,
     TimeCreated,
     ToolPart,
@@ -751,11 +752,96 @@ class CompactionBoundaryState(BaseModel):
     preserved_tail_ids: List[str] = Field(default_factory=list)
 
 
+class AssistantContextSerializationStrategy:
+    @staticmethod
+    def collect_text(parts: List[Part]) -> str:
+        text_chunks: list[str] = []
+        for part in parts:
+            if isinstance(part, TextPart):
+                text_chunks.append(part.text)
+        return "".join(text_chunks)
+
+    @staticmethod
+    def collect_reasoning(parts: List[Part]) -> str:
+        reasoning_chunks: list[str] = []
+        for part in parts:
+            if isinstance(part, ReasoningPart) and part.text:
+                reasoning_chunks.append(part.text)
+        return "".join(reasoning_chunks)
+
+    @staticmethod
+    def build_assistant_message(
+            *,
+            parts: List[Part],
+            tool_calls: List[Dict[str, Any]] | None = None,
+    ) -> Dict[str, Any] | None:
+        text_content = AssistantContextSerializationStrategy.collect_text(parts)
+        if tool_calls:
+            return {
+                "role": "assistant",
+                "content": text_content or "",
+                "tool_calls": tool_calls,
+            }
+
+        if text_content.strip():
+            return {"role": "assistant", "content": text_content}
+
+        return None
+
+
+class DeepSeekAssistantContextSerializationStrategy(AssistantContextSerializationStrategy):
+    @staticmethod
+    def build_assistant_message(
+            *,
+            parts: List[Part],
+            tool_calls: List[Dict[str, Any]] | None = None,
+    ) -> Dict[str, Any] | None:
+        assistant_message = AssistantContextSerializationStrategy.build_assistant_message(
+            parts=parts,
+            tool_calls=tool_calls,
+        )
+        if not tool_calls or assistant_message is None:
+            return assistant_message
+
+        reasoning_content = AssistantContextSerializationStrategy.collect_reasoning(parts)
+        if reasoning_content:
+            assistant_message["reasoning_content"] = reasoning_content
+        return assistant_message
+
+
+class AssistantContextSerializer:
+    _STRATEGIES_BY_FAMILY: dict[str, type[AssistantContextSerializationStrategy]] = {
+        "deepseek": DeepSeekAssistantContextSerializationStrategy,
+    }
+
+    @staticmethod
+    def strategy_for_family(provider_family: str | None) -> type[AssistantContextSerializationStrategy]:
+        normalized_family = (provider_family or "").strip().lower()
+        return AssistantContextSerializer._STRATEGIES_BY_FAMILY.get(
+            normalized_family,
+            AssistantContextSerializationStrategy,
+        )
+
+    @staticmethod
+    def build_assistant_message(
+            *,
+            parts: List[Part],
+            tool_calls: List[Dict[str, Any]] | None = None,
+            provider_family: str | None = None,
+    ) -> Dict[str, Any] | None:
+        strategy = AssistantContextSerializer.strategy_for_family(provider_family)
+        return strategy.build_assistant_message(
+            parts=parts,
+            tool_calls=tool_calls,
+        )
+
+
 def messages_to_model(
         msgs: List[MessageWithParts],
         *,
         include_tool_references: bool = True,
         include_skill_content: bool = True,
+        provider_family: str | None = None,
 ) -> List[Dict[str, Any]]:
     """
     将 MessageWithParts 列表转换为 litellm 格式的 messages。
@@ -769,15 +855,11 @@ def messages_to_model(
                 continue
             result.append({"role": "user", "content": content})
         elif isinstance(msg, AssistantMessage):
-            # 收集文本内容
-            text_content = ""
             tool_calls = []
             tool_results = []
 
             for p in mwp.parts:
-                if isinstance(p, TextPart):
-                    text_content += p.text
-                elif isinstance(p, ToolPart):
+                if isinstance(p, ToolPart):
                     state = p.state
                     call_id = p.call_id or p.id
                     tool_name = p.tool
@@ -842,13 +924,16 @@ def messages_to_model(
                                 "content": f"Error: {state.error or 'unknown error'}",
                             })
 
-            if tool_calls:
-                assistant_msg: Dict[str, Any] = {"role": "assistant", "content": text_content or "",
-                                                 "tool_calls": tool_calls}
+            assistant_msg = AssistantContextSerializer.build_assistant_message(
+                parts=mwp.parts,
+                tool_calls=tool_calls or None,
+                provider_family=provider_family,
+            )
+            if tool_calls and assistant_msg is not None:
                 result.append(assistant_msg)
                 result.extend(tool_results)
-            elif text_content.strip():
-                result.append({"role": "assistant", "content": text_content})
+            elif assistant_msg is not None:
+                result.append(assistant_msg)
 
     return result
 

@@ -44,6 +44,7 @@ from we0_agent.core.session.context_builders.base import SelectionCandidate
 from we0_agent.core.memory.session_gate import AutoMemorySessionGate
 from we0_agent.core.session.im_turn_state import im_turn_state_registry
 from we0_agent.core.session.helper.loop_helper import (
+    AssistantContextSerializer,
     CompactionModelHistoryBuilder,
     create_user_message,
     PromptInput,
@@ -1392,7 +1393,11 @@ class SessionPrompt:
                             current_messages=transformed_history.messages,
                             session_messages=session_messages,
                         )
-                        model_messages = messages_to_model(model_history)
+                        provider_family = ToolResolver.get_provider_family(provider_id)
+                        model_messages = messages_to_model(
+                            model_history,
+                            provider_family=provider_family,
+                        )
     
                         # CC LG() forkContextMessages: prepend parent session history
                         # to give fork agents (extract/dream) visibility into the
@@ -1595,11 +1600,22 @@ class SessionPrompt:
     
                             if not tool_results_msgs or abort.is_set():
                                 break
-    
+
+                            assistant_parts = await Session.parts(assistant_msg.id)
+                            assistant_tool_call_message = AssistantContextSerializer.build_assistant_message(
+                                parts=assistant_parts,
+                                tool_calls=assistant_tool_calls,
+                                provider_family=provider_family,
+                            ) or {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": assistant_tool_calls,
+                            }
+
                             # Append assistant tool_calls + tool results, continue process
                             # NOTE: Always use OpenAI-compatible message structure to avoid litellm validation failures
                             appended: list[dict] = [
-                                {"role": "assistant", "content": "", "tool_calls": assistant_tool_calls},
+                                assistant_tool_call_message,
                                 *tool_results_msgs,
                             ]
                             for text in corrected_feedbacks:
