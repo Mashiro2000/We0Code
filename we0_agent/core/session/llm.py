@@ -1040,18 +1040,84 @@ async def _prepare_call(
             messages: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
         downgraded = copy.deepcopy(messages)
+        rebuilt_messages: list[dict[str, Any]] = []
+        pending_search_summaries: dict[str, str] = {}
+        pending_group_summaries: list[str] = []
+        inside_tool_group = False
+
+        def flush_pending_group_summaries() -> None:
+            nonlocal inside_tool_group
+            if pending_search_summaries:
+                pending_group_summaries.extend(
+                    summary
+                    for summary in pending_search_summaries.values()
+                    if summary
+                )
+                pending_search_summaries.clear()
+            for summary in pending_group_summaries:
+                rebuilt_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": summary,
+                    }
+                )
+            pending_group_summaries.clear()
+            inside_tool_group = False
+
         for message in downgraded:
+            if message.get("role") != "tool" and (
+                    inside_tool_group or pending_group_summaries or pending_search_summaries
+            ):
+                flush_pending_group_summaries()
+
             tool_calls = message.get("tool_calls")
             if isinstance(tool_calls, list):
-                message["tool_calls"] = [
-                    DeferredToolSearchCodec.strip_tool_call_marker(tool_call)
-                    if isinstance(tool_call, Mapping)
-                    else tool_call
-                    for tool_call in tool_calls
-                ]
+                inside_tool_group = True
+                kept_tool_calls: list[Any] = []
+                for tool_call in tool_calls:
+                    if not isinstance(tool_call, Mapping):
+                        kept_tool_calls.append(tool_call)
+                        continue
+
+                    stripped_tool_call = DeferredToolSearchCodec.strip_tool_call_marker(tool_call)
+                    if DeferredToolSearchCodec.is_tool_search_tool_call(stripped_tool_call):
+                        call_id = DeferredToolSearchCodec.tool_call_id(stripped_tool_call)
+                        if call_id:
+                            pending_search_summaries[call_id] = DeferredToolSearchCodec.build_search_summary(
+                                DeferredToolSearchCodec.tool_search_query(stripped_tool_call),
+                            )
+                        continue
+                    kept_tool_calls.append(stripped_tool_call)
+
+                if kept_tool_calls:
+                    message["tool_calls"] = kept_tool_calls
+                    rebuilt_messages.append(message)
+                    continue
+                message.pop("tool_calls", None)
+
+            if message.get("role") == "tool":
+                tool_call_id = str(message.get("tool_call_id") or "").strip()
+                plain_result_summary = DeferredToolSearchCodec.build_plain_text_result_summary(
+                    message.get("content"),
+                )
+                search_summary = pending_search_summaries.pop(tool_call_id, "")
+                if search_summary or DeferredToolSearchCodec.is_deferred_tool_result_content(message.get("content")):
+                    # notes: unsupported targets get a pure assistant-text reconstruction here,
+                    # while the persisted ToolPart metadata remains untouched for later restore.
+                    # The summary is flushed after the current tool-result group, so surviving
+                    # non-search tool calls keep their normal assistant -> tool adjacency.
+                    combined_summary = "\n\n".join(
+                        part for part in [search_summary, plain_result_summary] if part
+                    )
+                    if combined_summary:
+                        pending_group_summaries.append(combined_summary)
+                    continue
 
             content = message.get("content")
             if not isinstance(content, list):
+                if isinstance(content, str) and not content.strip() and message.get("role") == "assistant":
+                    continue
+                rebuilt_messages.append(message)
                 continue
             referenced_tools: list[str] = []
             kept_blocks: list[Any] = []
@@ -1077,12 +1143,35 @@ async def _prepare_call(
             if not referenced_tools:
                 if kept_blocks is not content:
                     message["content"] = kept_blocks
+                rebuilt_messages.append(message)
                 continue
-            message["content"] = [
-                {"type": "text", "text": f"Activated deferred tools: {', '.join(referenced_tools)}"},
-                *kept_blocks,
-            ]
-        return downgraded
+
+            plain_summary = "\n\n".join(
+                part for part in [
+                    DeferredToolSearchCodec.build_activated_summary(references=referenced_tools),
+                    DeferredToolSearchCodec.build_plain_text_result_summary(kept_blocks),
+                ] if part
+            )
+            if plain_summary:
+                rebuilt_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": plain_summary,
+                    }
+                )
+
+        for summary in pending_search_summaries.values():
+            rebuilt_messages.append(
+                {
+                    "role": "assistant",
+                    "content": summary,
+                }
+                )
+
+        if inside_tool_group or pending_group_summaries or pending_search_summaries:
+            flush_pending_group_summaries()
+
+        return rebuilt_messages
 
     model_card = model_card_manager.find_model(llm_input.model_id, llm_input.provider_id)
     llm_params = resolve_llm_params(model_card)

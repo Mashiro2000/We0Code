@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, Literal, Mapping, Sequence
 
 from we0_agent.common.constants.constants import Constants
@@ -66,6 +67,67 @@ class DeferredToolSearchCodec:
         return cleaned
 
     @staticmethod
+    def is_tool_search_tool_call(tool_call: Mapping[str, Any] | None) -> bool:
+        if not isinstance(tool_call, Mapping):
+            return False
+        if DeferredToolSearchCodec.get_tool_call_marker(tool_call) is not None:
+            return True
+
+        function = tool_call.get("function")
+        if isinstance(function, Mapping):
+            name = function.get("name")
+            return isinstance(name, str) and name.strip() == Constants.ToolNames.TOOL_SEARCH
+        name = tool_call.get("name")
+        return isinstance(name, str) and name.strip() == Constants.ToolNames.TOOL_SEARCH
+
+    @staticmethod
+    def tool_call_id(tool_call: Mapping[str, Any] | None) -> str | None:
+        if not isinstance(tool_call, Mapping):
+            return None
+        raw_id = tool_call.get("id") or tool_call.get("call_id")
+        if isinstance(raw_id, str) and raw_id.strip():
+            return raw_id.strip()
+        return None
+
+    @staticmethod
+    def tool_search_query(tool_call: Mapping[str, Any] | None) -> str | None:
+        if not isinstance(tool_call, Mapping):
+            return None
+
+        arguments: Any = None
+        function = tool_call.get("function")
+        if isinstance(function, Mapping):
+            arguments = function.get("arguments")
+        if arguments is None:
+            arguments = tool_call.get("arguments")
+
+        if isinstance(arguments, Mapping):
+            query = arguments.get("query")
+            if isinstance(query, str) and query.strip():
+                return query.strip()
+            return None
+
+        if isinstance(arguments, str):
+            try:
+                parsed = json.loads(arguments)
+            except json.JSONDecodeError:
+                parsed = arguments
+            if isinstance(parsed, Mapping):
+                query = parsed.get("query")
+                if isinstance(query, str) and query.strip():
+                    return query.strip()
+                return None
+            if isinstance(parsed, str) and parsed.strip():
+                return parsed.strip()
+        return None
+
+    @staticmethod
+    def build_search_summary(query: str | None) -> str:
+        if isinstance(query, str) and query.strip():
+            return f'Searched deferred tools for "{query.strip()}".'
+        return "Searched deferred tools."
+
+    @staticmethod
     def build_output_block(
         *,
         tools: Sequence[Mapping[str, Any]],
@@ -117,6 +179,64 @@ class DeferredToolSearchCodec:
                 return content
 
         return output_text
+
+    @staticmethod
+    def is_deferred_tool_result_content(content: Any) -> bool:
+        if isinstance(content, str):
+            return False
+        if not isinstance(content, list):
+            return False
+        return any(
+            isinstance(block, Mapping)
+            and block.get("type") in {
+                "tool_reference",
+                DeferredToolSearchCodec.OUTPUT_BLOCK_TYPE,
+            }
+            for block in content
+        )
+
+    @staticmethod
+    def build_plain_text_result_summary(content: Any) -> str:
+        if isinstance(content, str):
+            return content.strip()
+        if not isinstance(content, list):
+            return ""
+
+        referenced_tools: list[str] = []
+        lines: list[str] = []
+        for block in content:
+            if not isinstance(block, Mapping):
+                continue
+            block_type = block.get("type")
+            if block_type == "tool_reference":
+                tool_name = str(block.get("tool_name") or "").strip()
+                if tool_name:
+                    referenced_tools.append(tool_name)
+                continue
+            if block_type == DeferredToolSearchCodec.OUTPUT_BLOCK_TYPE:
+                summary = DeferredToolSearchCodec.build_activated_summary(
+                    loaded_tools=[
+                        dict(tool)
+                        for tool in (block.get("tools") or [])
+                        if isinstance(tool, Mapping)
+                    ],
+                )
+                if summary:
+                    lines.append(summary)
+                continue
+            if block_type == "text":
+                text = block.get("text")
+                if isinstance(text, str) and text.strip():
+                    lines.append(text.strip())
+
+        if referenced_tools:
+            lines.insert(
+                0,
+                DeferredToolSearchCodec.build_activated_summary(
+                    references=referenced_tools,
+                ),
+            )
+        return "\n\n".join(line for line in lines if line)
 
     @staticmethod
     def find_output_block(content: Any) -> dict[str, Any] | None:
