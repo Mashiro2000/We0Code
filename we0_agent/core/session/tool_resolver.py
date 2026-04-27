@@ -31,6 +31,7 @@ from we0_agent.core.plugins.types import (
     ToolExecuteBeforeHookOutput,
 )
 from we0_agent.core.provider.model_provider import model_card_manager
+from we0_agent.core.session.deferred_tool_search import DeferredToolSearchCodec, DeferredToolTransport
 from we0_agent.core.session.helper.loop_helper import race_abort, truncate_output
 from we0_agent.core.session.message import (
     AssistantMessage,
@@ -201,18 +202,36 @@ class ToolResolver:
     def supports_feature(provider_id: str, model_id: str, feature: str) -> bool:
         """判断指定 provider/model 是否支持某个 feature。
 
-        按 provider family match case 分支，anthropic 细查 model features，
+        按 provider family match case 分支，anthropic / openai 细查 model features，
         其余 family 一律返回 False。查找异常静默降级。
         """
         try:
             provider = model_card_manager.get_active_provider(provider_id)
             match provider.family:
-                case "anthropic":
+                case "anthropic" | "openai":
                     return model_card_manager.find_model(model_id, provider_id).supports(feature)
                 case _:
                     return False
         except KeyError:
             return False
+
+    @staticmethod
+    def deferred_tool_transport(
+            provider_id: str,
+            model_id: str,
+    ) -> DeferredToolTransport:
+        try:
+            provider = model_card_manager.get_active_provider(provider_id)
+            model_card = model_card_manager.find_model(model_id, provider_id)
+        except KeyError:
+            return "none"
+
+        return DeferredToolSearchCodec.transport_for_model(
+            provider_family=provider.family,
+            model_mode=model_card.get_mode(),
+            model_id=model_card.id,
+            supports_defer=model_card.supports("defer_loading"),
+        )
 
     @staticmethod
     def build_tool_schema(
@@ -244,6 +263,19 @@ class ToolResolver:
         ):
             schema["defer_loading"] = True
         return schema
+
+    @staticmethod
+    def build_openai_tool_search_schema(
+            *,
+            description: str,
+            parameters: Any,
+    ) -> Dict[str, Any]:
+        return {
+            "type": "tool_search",
+            "execution": "client",
+            "description": description,
+            "parameters": parameters,
+        }
 
     @staticmethod
     def _history_contains_tool_blocks(messages: Optional[List[Any]]) -> bool:
@@ -347,6 +379,7 @@ class ToolResolver:
         tool_map: Dict[str, Any] = {ToolResolver._tool_name(t): t for t in ordered_tools}
 
         supports_defer = ToolResolver.supports_feature(provider_id, model_id, "defer_loading")
+        deferred_transport = ToolResolver.deferred_tool_transport(provider_id, model_id)
         lazy_names = (
             MCPServerManager.get_lazy_tool_names(all_tools, session_id=session_id)
             if supports_defer else set()
@@ -359,6 +392,45 @@ class ToolResolver:
         # 动态构建 Agent tool description
         # NOTE: 延迟 import — 循环依赖 prompt → mcp.builtins.agent → agent_manager → prompt
         agent_tool_description = await build_description(caller_agent=agent_name)
+        schema_cache: Dict[str, Dict[str, Any]] = {}
+
+        async def _get_chat_tool_schema(tool_name: str) -> Dict[str, Any]:
+            cached = schema_cache.get(tool_name)
+            if cached is not None:
+                return copy.deepcopy(cached)
+
+            target_tool = tool_map[tool_name]
+            base_description = (
+                agent_tool_description
+                if target_tool.name == Constants.ToolNames.AGENT
+                else target_tool.description
+            )
+            tool_definition = await PluginManager.trigger(
+                "tool.definition",
+                ToolDefinitionHookInput(toolID=target_tool.name),
+                ToolDefinitionHookOutput(
+                    description=base_description,
+                    parameters=copy.deepcopy(target_tool.parameters),
+                ),
+            )
+            schema = ToolResolver.build_tool_schema(
+                target_tool,
+                description=tool_definition.description,
+                parameters=tool_definition.parameters,
+                agent_tool_description=agent_tool_description,
+                supports_defer=supports_defer,
+                lazy_names=lazy_names,
+            )
+            schema_cache[tool_name] = copy.deepcopy(schema)
+            return copy.deepcopy(schema)
+
+        async def _get_loaded_tool_schemas(tool_names: list[str]) -> list[Dict[str, Any]]:
+            loaded: list[Dict[str, Any]] = []
+            for deferred_tool_name in tool_names:
+                if deferred_tool_name not in tool_map:
+                    continue
+                loaded.append(await _get_chat_tool_schema(deferred_tool_name))
+            return loaded
 
         # 已激活的 deferred 工具名（仅 supports_defer 时有意义）
         activated_names = (
@@ -393,16 +465,25 @@ class ToolResolver:
                     parameters=copy.deepcopy(t.parameters),
                 ),
             )
-            litellm_tools.append(
-                ToolResolver.build_tool_schema(
-                    t,
-                    description=tool_definition.description,
-                    parameters=tool_definition.parameters,
-                    agent_tool_description=agent_tool_description,
-                    supports_defer=supports_defer,
-                    lazy_names=lazy_names,
+            if deferred_transport == "openai" and t.name == Constants.ToolNames.TOOL_SEARCH:
+                litellm_tools.append(
+                    ToolResolver.build_openai_tool_search_schema(
+                        description=tool_definition.description,
+                        parameters=tool_definition.parameters,
+                    )
                 )
+                continue
+
+            schema = ToolResolver.build_tool_schema(
+                t,
+                description=tool_definition.description,
+                parameters=tool_definition.parameters,
+                agent_tool_description=agent_tool_description,
+                supports_defer=supports_defer,
+                lazy_names=lazy_names,
             )
+            schema_cache[tool_name] = copy.deepcopy(schema)
+            litellm_tools.append(schema)
 
         litellm_tools = litellm_tools or None
 
@@ -512,6 +593,17 @@ class ToolResolver:
                 ) else None
                 tool_references = sc.pop("tool_references", None) if sc else None
                 logger.debug(f"tool_execute tool={tool_name} output={output_text!r} tool_references={tool_references}")
+
+                if (
+                        tool_name == Constants.ToolNames.TOOL_SEARCH
+                        and deferred_transport == "openai"
+                        and tool_references
+                ):
+                    sc = sc or {}
+                    sc[DeferredToolSearchCodec.LOADED_TOOLS_METADATA_KEY] = await _get_loaded_tool_schemas(
+                        tool_references
+                    )
+                    sc[DeferredToolSearchCodec.TRANSPORT_METADATA_KEY] = "openai"
 
                 # 运行时激活：ToolSearch 返回 tool_reference 时记录（仅模型支持时）
                 if tool_references and supports_defer and activation is not None:

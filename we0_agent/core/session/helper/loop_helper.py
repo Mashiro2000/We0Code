@@ -25,6 +25,7 @@ from we0_agent.core.project.instance import Instance
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.session.context_builders.base import ContextReminderBlock, EphemeralContextBlock
 from we0_agent.core.session.compaction import MICROCOMPACT_CLEARED_TOOL_RESULT
+from we0_agent.core.session.deferred_tool_search import DeferredToolSearchCodec
 from we0_agent.core.session.llm import StreamInput, stream as llm_stream
 from we0_agent.core.session.im_turn_state import IMTurnState, IMVolatileContextPayload, im_turn_state_registry
 from we0_agent.core.session.im_context_metadata import (
@@ -847,6 +848,7 @@ def messages_to_model(
     将 MessageWithParts 列表转换为 litellm 格式的 messages。
     """
     result: List[Dict[str, Any]] = []
+    normalized_provider_family = (provider_family or "").strip().lower()
     for mwp in _order_messages_for_model(msgs):
         msg = mwp.info
         if isinstance(msg, UserMessage):
@@ -866,11 +868,12 @@ def messages_to_model(
                     # Handle pending/running tools to prevent dangling tool_use blocks
                     if isinstance(state, (ToolStatePending, ToolStateRunning)):
                         inp = state.input or {}
-                        tool_calls.append({
+                        tool_call_payload = {
                             "id": call_id,
                             "type": "function",
                             "function": {"name": tool_name, "arguments": json.dumps(inp)},
-                        })
+                        }
+                        tool_calls.append(tool_call_payload)
                         tool_results.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -878,11 +881,24 @@ def messages_to_model(
                         })
                     elif isinstance(state, (ToolStateCompleted, ToolStateError)):
                         inp = state.input or {}
-                        tool_calls.append({
+                        tool_call_payload = {
                             "id": call_id,
                             "type": "function",
                             "function": {"name": tool_name, "arguments": json.dumps(inp)},
-                        })
+                        }
+                        render_openai_tool_search = (
+                            normalized_provider_family == "openai"
+                            and include_tool_references
+                            and isinstance(state, ToolStateCompleted)
+                            and state.time.compacted is None
+                            and DeferredToolSearchCodec.is_openai_native_tool_search_result(
+                                tool_name=tool_name,
+                                metadata=state.metadata,
+                            )
+                        )
+                        if render_openai_tool_search:
+                            tool_call_payload = DeferredToolSearchCodec.mark_tool_call(tool_call_payload)
+                        tool_calls.append(tool_call_payload)
                         if isinstance(state, ToolStateCompleted):
                             # Replace compacted parts with placeholder text
                             if state.time.compacted is not None:
@@ -896,17 +912,47 @@ def messages_to_model(
                                     if str(name).strip()
                                 ]
                                 if include_tool_references:
-                                    # ToolSearch: 从 metadata 重建 tool_reference 块
-                                    tool_content = [
-                                        {"type": "tool_reference", "tool_name": n}
-                                        for n in refs
-                                    ]
+                                    if render_openai_tool_search:
+                                        loaded_tools = DeferredToolSearchCodec.loaded_tools_from_metadata(
+                                            state.metadata,
+                                        ) or []
+                                        tool_content = [
+                                            DeferredToolSearchCodec.build_output_block(
+                                                tools=loaded_tools,
+                                            )
+                                        ]
+                                        if state.output:
+                                            tool_content.append({"type": "text", "text": state.output})
+                                    elif normalized_provider_family == "anthropic":
+                                        # ToolSearch: 从 metadata 重建 tool_reference 块
+                                        tool_content = [
+                                            {"type": "tool_reference", "tool_name": n}
+                                            for n in refs
+                                        ]
+                                    else:
+                                        summary_lines = [
+                                            DeferredToolSearchCodec.build_activated_summary(
+                                                references=refs,
+                                                loaded_tools=DeferredToolSearchCodec.loaded_tools_from_metadata(
+                                                    state.metadata,
+                                                ),
+                                            )
+                                        ]
+                                        if state.output:
+                                            summary_lines.append(state.output)
+                                        tool_content = "\n\n".join(
+                                            line for line in summary_lines if line
+                                        )
                                 else:
                                     summary_lines: List[str] = []
-                                    if refs:
-                                        summary_lines.append(
-                                            "Activated deferred tools: " + ", ".join(refs)
-                                        )
+                                    summary = DeferredToolSearchCodec.build_activated_summary(
+                                        references=refs,
+                                        loaded_tools=DeferredToolSearchCodec.loaded_tools_from_metadata(
+                                            state.metadata,
+                                        ),
+                                    )
+                                    if summary:
+                                        summary_lines.append(summary)
                                     if state.output:
                                         summary_lines.append(state.output)
                                     tool_content = "\n\n".join(summary_lines)

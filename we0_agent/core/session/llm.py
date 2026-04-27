@@ -1,7 +1,7 @@
 import asyncio
 import copy
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Literal, Optional, Protocol, Union, cast
 
@@ -128,6 +128,7 @@ def _patch_litellm_tool_result_passthrough():
 
 _patch_litellm_tool_result_passthrough()
 
+from we0_agent.common.constants.constants import Constants
 from we0_agent.common.domain.entities.model_card import (
     ModelCard,
     ReasoningEffortSetting,
@@ -148,9 +149,414 @@ from we0_agent.core.plugins.types import (
 )
 from we0_agent.core.provider.model_provider import model_card_manager
 from we0_agent.core.provider.transform import message as transform_message
+from we0_agent.core.session.deferred_tool_search import DeferredToolSearchCodec
 
 if TYPE_CHECKING:
     from litellm.types.utils import ChatCompletionDeltaToolCall, Delta, ModelResponseStream, StreamingChoices
+
+
+class _OpenAIToolSearchBridgePatch:
+    @staticmethod
+    def _tool_search_arguments_object(arguments: Any) -> object:
+        if isinstance(arguments, Mapping):
+            return copy.deepcopy(dict(arguments))
+        if isinstance(arguments, list):
+            return copy.deepcopy(arguments)
+        if isinstance(arguments, str):
+            try:
+                parsed = json.loads(arguments)
+            except json.JSONDecodeError:
+                parsed = arguments
+            if isinstance(parsed, Mapping):
+                return copy.deepcopy(dict(parsed))
+            if isinstance(parsed, list):
+                return copy.deepcopy(parsed)
+            if isinstance(parsed, str):
+                return {"query": parsed}
+            return {"value": parsed}
+        if arguments is None:
+            return {}
+        return {"value": arguments}
+
+    @staticmethod
+    def _tool_search_call_to_function_item(item: Any) -> dict[str, Any] | None:
+        if isinstance(item, Mapping):
+            raw_item = dict(item)
+        elif hasattr(item, "model_dump"):
+            raw_item = cast(dict[str, Any], item.model_dump())
+        else:
+            return None
+
+        if raw_item.get("type") != "tool_search_call":
+            return None
+
+        call_id = str(raw_item.get("call_id") or raw_item.get("id") or "tool_search")
+        arguments_obj = _OpenAIToolSearchBridgePatch._tool_search_arguments_object(
+            raw_item.get("arguments"),
+        )
+        return {
+            "type": "function_call",
+            "id": str(raw_item.get("id") or call_id),
+            "call_id": call_id,
+            "name": Constants.ToolNames.TOOL_SEARCH,
+            "arguments": json.dumps(arguments_obj, ensure_ascii=False),
+        }
+
+    @staticmethod
+    def _is_tool_search_output_item(item: Any) -> bool:
+        if isinstance(item, Mapping):
+            return item.get("type") == "tool_search_output"
+        return getattr(item, "type", None) == "tool_search_output"
+
+    @staticmethod
+    def _is_tool_search_call_item(item: Any) -> bool:
+        if isinstance(item, Mapping):
+            return item.get("type") == "tool_search_call"
+        return getattr(item, "type", None) == "tool_search_call"
+
+    @staticmethod
+    def _is_empty_tool_search_arguments(arguments: Any) -> bool:
+        normalized = _OpenAIToolSearchBridgePatch._tool_search_arguments_object(arguments)
+        return normalized == {}
+
+    @staticmethod
+    def _message_requires_patch(message: Mapping[str, Any]) -> bool:
+        role = message.get("role")
+        if role == "tool" and DeferredToolSearchCodec.find_output_block(message.get("content")) is not None:
+            return True
+        if role == "assistant":
+            tool_calls = message.get("tool_calls")
+            if isinstance(tool_calls, list):
+                return any(
+                    isinstance(tool_call, Mapping)
+                    and DeferredToolSearchCodec.get_tool_call_marker(tool_call) is not None
+                    for tool_call in tool_calls
+                )
+        return False
+
+    @staticmethod
+    def requires_request_patch(messages: Sequence[Mapping[str, Any]]) -> bool:
+        return any(_OpenAIToolSearchBridgePatch._message_requires_patch(message) for message in messages)
+
+    @staticmethod
+    def has_tool_search_response_items(output_items: Sequence[Any]) -> bool:
+        return any(
+            _OpenAIToolSearchBridgePatch._tool_search_call_to_function_item(item) is not None
+            or _OpenAIToolSearchBridgePatch._is_tool_search_output_item(item)
+            for item in output_items
+        )
+
+    @staticmethod
+    def preprocess_response_output_items(
+        output_items: list[Any],
+    ) -> tuple[list[Any], bool]:
+        normalized: list[Any] = []
+        changed = False
+        for item in output_items:
+            mapped_tool_search = _OpenAIToolSearchBridgePatch._tool_search_call_to_function_item(item)
+            if mapped_tool_search is not None:
+                normalized.append(mapped_tool_search)
+                changed = True
+                continue
+
+            if _OpenAIToolSearchBridgePatch._is_tool_search_output_item(item):
+                changed = True
+                continue
+
+            normalized.append(item)
+        return normalized, changed
+
+    @staticmethod
+    def preprocess_stream_chunk(
+        parsed_chunk: dict[str, Any] | BaseModel,
+    ) -> dict[str, Any] | BaseModel:
+        if isinstance(parsed_chunk, BaseModel):
+            original_chunk: dict[str, Any] | BaseModel = parsed_chunk
+            chunk = cast(dict[str, Any], parsed_chunk.model_dump())
+        elif isinstance(parsed_chunk, Mapping):
+            original_chunk = parsed_chunk
+            chunk = dict(parsed_chunk)
+        else:
+            return parsed_chunk
+
+        event_type = chunk.get("type")
+        if event_type in {"response.output_item.added", "response.output_item.done"}:
+            raw_item = chunk.get("item")
+            if (
+                event_type == "response.output_item.added"
+                and _OpenAIToolSearchBridgePatch._is_tool_search_call_item(raw_item)
+                and _OpenAIToolSearchBridgePatch._is_empty_tool_search_arguments(
+                    raw_item.get("arguments") if isinstance(raw_item, Mapping) else getattr(raw_item, "arguments", None)
+                )
+            ):
+                return {"type": "we0.tool_search_call.pending"}
+
+            mapped_item = _OpenAIToolSearchBridgePatch._tool_search_call_to_function_item(raw_item)
+            if mapped_item is None:
+                return original_chunk
+            patched_chunk = copy.deepcopy(dict(chunk))
+            if event_type == "response.output_item.done":
+                patched_chunk["type"] = "response.output_item.added"
+            patched_chunk["item"] = mapped_item
+            if patched_chunk.get("type") == "response.output_item.added":
+                patched_chunk["arguments"] = mapped_item.get("arguments", "")
+            return patched_chunk
+
+        if event_type == "response.completed":
+            response = chunk.get("response")
+            if not isinstance(response, Mapping):
+                return original_chunk
+            output_items = response.get("output")
+            if not isinstance(output_items, list):
+                return original_chunk
+            patched_output, changed = _OpenAIToolSearchBridgePatch.preprocess_response_output_items(
+                output_items,
+            )
+            if not changed:
+                return original_chunk
+            patched_chunk = copy.deepcopy(dict(chunk))
+            patched_response = dict(response)
+            patched_response["output"] = patched_output
+            patched_chunk["response"] = patched_response
+            return patched_chunk
+
+        return original_chunk
+
+    @staticmethod
+    def _merge_instructions(
+        existing: str | None,
+        incoming: str | None,
+    ) -> str | None:
+        if not incoming:
+            return existing
+        if not existing:
+            return incoming
+        return f"{existing} {incoming}"
+
+    @staticmethod
+    def _extend_from_original_convert(
+        self: Any,
+        convert_fn: Any,
+        *,
+        message: Mapping[str, Any],
+        input_items: list[Any],
+        instructions: str | None,
+    ) -> str | None:
+        converted_items, converted_instructions = convert_fn(self, [copy.deepcopy(dict(message))])
+        input_items.extend(converted_items)
+        return _OpenAIToolSearchBridgePatch._merge_instructions(
+            instructions,
+            converted_instructions,
+        )
+
+    @staticmethod
+    def _append_tool_result_message(
+        self: Any,
+        *,
+        tool_call_id: Any,
+        content: Any,
+        input_items: list[Any],
+    ) -> None:
+        tool_search_output = DeferredToolSearchCodec.find_output_block(content)
+        if tool_search_output is None:
+            raise ValueError("tool_search_output block expected")
+
+        loaded_tools = tool_search_output.get("tools")
+        loaded_tools_list = [
+            dict(tool)
+            for tool in (loaded_tools or [])
+            if isinstance(tool, Mapping)
+        ]
+        input_items.append(
+            {
+                "type": "tool_search_output",
+                "call_id": tool_call_id,
+                "execution": tool_search_output.get("execution", "client"),
+                "status": tool_search_output.get("status", "completed"),
+                "tools": self._convert_tools_to_responses_format(loaded_tools_list),
+            }
+        )
+        remaining_content = DeferredToolSearchCodec.strip_output_block(content)
+        if remaining_content:
+            input_items.append(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": self._convert_content_to_responses_format(
+                        remaining_content,
+                        "assistant",
+                    ),
+                }
+            )
+
+    @staticmethod
+    def _append_assistant_tool_calls(
+        *,
+        message: Mapping[str, Any],
+        input_items: list[Any],
+    ) -> None:
+        from litellm.completion_extras.litellm_responses_transformation.transformation import (
+            _get_reasoning_items,
+            _reasoning_item_to_response_input,
+        )
+
+        for reasoning_item in _get_reasoning_items(cast(Any, message)):
+            input_items.append(_reasoning_item_to_response_input(reasoning_item))
+
+        tool_calls = message.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            return
+
+        for tool_call in tool_calls:
+            if not isinstance(tool_call, Mapping):
+                raise ValueError(f"tool call not supported: {tool_call}")
+            marker = DeferredToolSearchCodec.get_tool_call_marker(tool_call)
+            function = tool_call.get("function")
+            if marker and function:
+                input_items.append(
+                    {
+                        "type": "tool_search_call",
+                        "call_id": tool_call["id"],
+                        "arguments": _OpenAIToolSearchBridgePatch._tool_search_arguments_object(
+                            function.get("arguments"),
+                        ),
+                        "execution": marker.get("execution", "client"),
+                        "status": "completed",
+                    }
+                )
+                continue
+            if function:
+                input_tool_call: Dict[str, Any] = {
+                    "type": "function_call",
+                    "call_id": tool_call["id"],
+                }
+                if "name" in function:
+                    input_tool_call["name"] = function["name"]
+                if "arguments" in function:
+                    input_tool_call["arguments"] = function["arguments"]
+                input_items.append(input_tool_call)
+                continue
+            raise ValueError(f"tool call not supported: {tool_call}")
+
+    @staticmethod
+    def wrap_request(convert_fn: Any) -> Any:
+        def _wrapped(self, messages: list[dict[str, Any]]) -> tuple[list[Any], str | None]:
+            if not _OpenAIToolSearchBridgePatch.requires_request_patch(messages):
+                return convert_fn(self, messages)
+
+            input_items: list[Any] = []
+            instructions: str | None = None
+
+            for message in messages:
+                if not _OpenAIToolSearchBridgePatch._message_requires_patch(message):
+                    instructions = _OpenAIToolSearchBridgePatch._extend_from_original_convert(
+                        self,
+                        convert_fn,
+                        message=message,
+                        input_items=input_items,
+                        instructions=instructions,
+                    )
+                    continue
+
+                role = message.get("role")
+                if role == "tool":
+                    _OpenAIToolSearchBridgePatch._append_tool_result_message(
+                        self,
+                        tool_call_id=message.get("tool_call_id"),
+                        content=message.get("content"),
+                        input_items=input_items,
+                    )
+                    continue
+
+                if role == "assistant":
+                    _OpenAIToolSearchBridgePatch._append_assistant_tool_calls(
+                        message=message,
+                        input_items=input_items,
+                    )
+                    continue
+
+                instructions = _OpenAIToolSearchBridgePatch._extend_from_original_convert(
+                    self,
+                    convert_fn,
+                    message=message,
+                    input_items=input_items,
+                    instructions=instructions,
+                )
+
+            return input_items, instructions
+
+        return _wrapped
+
+    @staticmethod
+    def wrap_response(transform_fn: Any) -> Any:
+        def _wrapped(self, *args, **kwargs):
+            if "raw_response" in kwargs:
+                raw_response = kwargs["raw_response"]
+                output_items = getattr(raw_response, "output", None)
+                if isinstance(output_items, list):
+                    patched_output, changed = _OpenAIToolSearchBridgePatch.preprocess_response_output_items(
+                        list(output_items),
+                    )
+                    if changed:
+                        kwargs["raw_response"] = raw_response.model_copy(
+                            update={"output": patched_output},
+                        )
+            elif len(args) >= 2:
+                mutable_args = list(args)
+                raw_response = mutable_args[1]
+                output_items = getattr(raw_response, "output", None)
+                if isinstance(output_items, list):
+                    patched_output, changed = _OpenAIToolSearchBridgePatch.preprocess_response_output_items(
+                        list(output_items),
+                    )
+                    if changed:
+                        mutable_args[1] = raw_response.model_copy(
+                            update={"output": patched_output},
+                        )
+                        args = tuple(mutable_args)
+            return transform_fn(self, *args, **kwargs)
+
+        return _wrapped
+
+    @staticmethod
+    def wrap_stream(translate_fn: Any) -> Any:
+        def _wrapped(parsed_chunk: dict[str, Any] | BaseModel):
+            return translate_fn(
+                _OpenAIToolSearchBridgePatch.preprocess_stream_chunk(parsed_chunk),
+            )
+
+        return _wrapped
+
+
+def _patch_litellm_openai_tool_search_bridge() -> None:
+    try:
+        from litellm.completion_extras.litellm_responses_transformation import transformation as _tx
+
+        if getattr(_tx.LiteLLMResponsesTransformationHandler, "_we0_tool_search_patch", False):
+            return
+
+        cast(Any, _tx.LiteLLMResponsesTransformationHandler).convert_chat_completion_messages_to_responses_api = (
+            _OpenAIToolSearchBridgePatch.wrap_request(
+                _tx.LiteLLMResponsesTransformationHandler.convert_chat_completion_messages_to_responses_api
+            )
+        )
+        cast(Any, _tx.LiteLLMResponsesTransformationHandler).transform_response = (
+            _OpenAIToolSearchBridgePatch.wrap_response(
+                _tx.LiteLLMResponsesTransformationHandler.transform_response
+            )
+        )
+        cast(Any, _tx.OpenAiResponsesToChatCompletionStreamIterator).translate_responses_chunk_to_openai_stream = staticmethod(
+            _OpenAIToolSearchBridgePatch.wrap_stream(
+                _tx.OpenAiResponsesToChatCompletionStreamIterator.translate_responses_chunk_to_openai_stream
+            )
+        )
+        cast(Any, _tx.LiteLLMResponsesTransformationHandler)._we0_tool_search_patch = True
+        logger.debug("litellm openai tool_search bridge patch applied")
+    except Exception as e:
+        logger.warning(f"litellm openai tool_search bridge patch failed: {e}")
+
+
+_patch_litellm_openai_tool_search_bridge()
 
 
 # ---------------------------------------------------------------------------
@@ -630,24 +1036,47 @@ async def _apply_chat_request_hooks(
 async def _prepare_call(
         llm_input: Union[StreamInput, CompletionInput],
 ) -> PreparedLLMCall:
-    def _downgrade_tool_reference_blocks(
+    def _downgrade_deferred_tool_context(
             messages: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
         downgraded = copy.deepcopy(messages)
         for message in downgraded:
+            tool_calls = message.get("tool_calls")
+            if isinstance(tool_calls, list):
+                message["tool_calls"] = [
+                    DeferredToolSearchCodec.strip_tool_call_marker(tool_call)
+                    if isinstance(tool_call, Mapping)
+                    else tool_call
+                    for tool_call in tool_calls
+                ]
+
             content = message.get("content")
             if not isinstance(content, list):
                 continue
             referenced_tools: list[str] = []
             kept_blocks: list[Any] = []
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_reference":
-                    tool_name = str(block.get("tool_name") or "").strip()
-                    if tool_name:
-                        referenced_tools.append(tool_name)
-                    continue
+                if isinstance(block, dict):
+                    if block.get("type") == "tool_reference":
+                        tool_name = str(block.get("tool_name") or "").strip()
+                        if tool_name:
+                            referenced_tools.append(tool_name)
+                        continue
+                    if block.get("type") == DeferredToolSearchCodec.OUTPUT_BLOCK_TYPE:
+                        summary = DeferredToolSearchCodec.build_activated_summary(
+                            loaded_tools=[
+                                dict(tool)
+                                for tool in (block.get("tools") or [])
+                                if isinstance(tool, Mapping)
+                            ],
+                        )
+                        if summary:
+                            kept_blocks.append({"type": "text", "text": summary})
+                        continue
                 kept_blocks.append(block)
             if not referenced_tools:
+                if kept_blocks is not content:
+                    message["content"] = kept_blocks
                 continue
             message["content"] = [
                 {"type": "text", "text": f"Activated deferred tools: {', '.join(referenced_tools)}"},
@@ -694,6 +1123,12 @@ async def _prepare_call(
         model_id=llm_input.model_id,
     )
     runtime_provider = ProviderContext.from_provider_card(provider)
+    active_deferred_transport = DeferredToolSearchCodec.transport_for_model(
+        provider_family=provider_family,
+        model_mode=model_card.get_mode(),
+        model_id=model_card.id,
+        supports_defer=model_card.supports("defer_loading"),
+    )
 
     transformed_system = await PluginManager.trigger(
         "experimental.chat.system.transform",
@@ -715,8 +1150,8 @@ async def _prepare_call(
         llm_input.model_id,
         llm_input.cache_strategy,
     )
-    if not model_card.supports("defer_loading"):
-        all_messages = _downgrade_tool_reference_blocks(all_messages)
+    if active_deferred_transport == "none":
+        all_messages = _downgrade_deferred_tool_context(all_messages)
 
     if llm_input.apply_reasoning_defaults:
         reasoning_effort = copy.deepcopy(

@@ -41,6 +41,7 @@ from we0_agent.core.memory.user_context_cache import user_context_cache
 from we0_agent.core.session.compaction import SessionCompaction
 from we0_agent.core.session.context_builder import ContextBuilder
 from we0_agent.core.session.context_builders.base import SelectionCandidate
+from we0_agent.core.session.deferred_tool_search import DeferredToolSearchCodec
 from we0_agent.core.memory.session_gate import AutoMemorySessionGate
 from we0_agent.core.session.im_turn_state import im_turn_state_registry
 from we0_agent.core.session.helper.loop_helper import (
@@ -1394,6 +1395,10 @@ class SessionPrompt:
                             session_messages=session_messages,
                         )
                         provider_family = ToolResolver.get_provider_family(provider_id)
+                        deferred_tool_transport = ToolResolver.deferred_tool_transport(
+                            provider_id,
+                            model_id,
+                        )
                         model_messages = messages_to_model(
                             model_history,
                             provider_family=provider_family,
@@ -1495,21 +1500,18 @@ class SessionPrompt:
                                 metadata=result_metadata,
                                 attachments=exec_result.attachments,
                             )
-                            # ToolSearch: build tool_reference format by provider family
+                            # ToolSearch: build provider-native deferred-tool payloads when available
                             if exec_result.tool_references and ToolResolver.supports_feature(
                                     provider_id, model_id, "defer_loading"
                             ):
-                                match ToolResolver.get_provider_family(provider_id):
-                                    case "anthropic":
-                                        content: Any = [
-                                            {"type": "tool_reference", "tool_name": n}
-                                            for n in exec_result.tool_references
-                                        ]
-                                        if output_for_model:
-                                            content.append({"type": "text", "text": output_for_model})
-                                    case _:
-                                        # Other providers: fallback to plain text
-                                        content = output_for_model
+                                content = DeferredToolSearchCodec.build_provider_tool_result_content(
+                                    transport=deferred_tool_transport,
+                                    references=exec_result.tool_references,
+                                    output_text=output_for_model,
+                                    loaded_tools=DeferredToolSearchCodec.loaded_tools_from_metadata(
+                                        result_metadata,
+                                    ),
+                                )
                             else:
                                 content = output_for_model
                             return {
@@ -1529,8 +1531,9 @@ class SessionPrompt:
                             ]
     
                             # Build assistant tool_calls (maintain original order)
-                            assistant_tool_calls = [
-                                {
+                            assistant_tool_calls = []
+                            for call_id, tool_part in pending_calls:
+                                tool_call: Dict[str, Any] = {
                                     "id": call_id,
                                     "type": "function",
                                     "function": {
@@ -1538,8 +1541,12 @@ class SessionPrompt:
                                         "arguments": json.dumps(tool_part.state.input or {}),
                                     },
                                 }
-                                for call_id, tool_part in pending_calls
-                            ]
+                                if (
+                                        deferred_tool_transport == "openai"
+                                        and tool_part.tool == Constants.ToolNames.TOOL_SEARCH
+                                ):
+                                    tool_call = DeferredToolSearchCodec.mark_tool_call(tool_call)
+                                assistant_tool_calls.append(tool_call)
     
                             tool_snapshot = await Snapshot.track()
                             tool_message_id = assistant_msg.id
