@@ -1233,6 +1233,11 @@ class ReplStyleFactory:
         is_light_theme = resolved_theme in {"light", "light-daltonized", "light-ansi"}
         dark_tool_muted = f"{inactive}"
         dark_tool_subtle = f"{subtle}"
+        jump_pill_style = (
+            f"bg:{user_message_background} {inactive}"
+            if is_light_theme
+            else f"bg:{user_message_background} {subtle} dim"
+        )
         prompt_mode_loading = f"{inactive} dim"
         prompt_mode_style = f"{text}"
 
@@ -1552,7 +1557,7 @@ class ReplStyleFactory:
             'transcript.image.prefix': f"{inactive}",
             'transcript.image.text': f"{inactive}",
             'transcript.jump': f"{text}",
-            'transcript.jump_pill': f"bg:{user_message_background} {subtle} dim",
+            'transcript.jump_pill': jump_pill_style,
             'transcript.memory.hash': f"bg:{memory_background_color} {remember}",
             'transcript.memory.response.prefix': f"{subtle}",
             'transcript.memory.response.text': f"{inactive}",

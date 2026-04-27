@@ -13,7 +13,7 @@ def _hex(red: int, green: int, blue: int) -> str:
 _HEX_BLACK = _hex(0, 0, 0)
 _HEX_WHITE = _hex(255, 255, 255)
 _DARK_TEXT = _hex(190, 190, 190)
-_LIGHT_TEXT = _hex(190, 190, 190)
+_LIGHT_TEXT = _HEX_BLACK
 _RGB_USER_BLOCK_TEXT = _hex(30, 31, 34)
 _DARK_USER_BLOCK_TEXT = _hex(200, 200, 200)
 _CLAUDE_ORANGE = _hex(215, 119, 87)
