@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import subprocess
-import sys
 from dataclasses import dataclass
 
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.common.settings.ui_theme import THEME_NAMES, ThemeName, ThemeSetting
+from we0_agent.tui.terminal_theme import TerminalThemeResolver
 
 def _hex(red: int, green: int, blue: int) -> str:
     return f"#{red:02x}{green:02x}{blue:02x}"
@@ -414,21 +413,7 @@ class ThemeOption:
 class SystemThemeResolver:
     @staticmethod
     def resolve_auto() -> ThemeName:
-        if sys.platform == "darwin":
-            try:
-                result = subprocess.run(
-                    ["defaults", "read", "-g", "AppleInterfaceStyle"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=0.5,
-                )
-                if result.returncode == 0 and "dark" in result.stdout.strip().lower():
-                    return "dark"
-                return "light"
-            except Exception:
-                return "dark"
-        return "dark"
+        return TerminalThemeResolver.resolve_startup_theme()
 
 
 class TuiThemeCatalog:
@@ -699,7 +684,7 @@ class TuiThemeCatalog:
         "light-ansi": _LIGHT_ANSI,
     }
     _OPTIONS: tuple[ThemeOption, ...] = (
-        ThemeOption("auto", "Auto (match terminal)", "Follow system appearance when available."),
+        ThemeOption("auto", "Auto (match terminal)", "Match the current terminal background when available."),
         ThemeOption("dark", "Dark mode", "Claude Code default dark theme."),
         ThemeOption("light", "Light mode", "Claude Code light theme."),
         ThemeOption("dark-daltonized", "Dark mode (colorblind-friendly)", "Higher contrast dark palette."),
@@ -714,14 +699,7 @@ class TuiThemeCatalog:
 
     @staticmethod
     def picker_options(setting: ThemeSetting | None = None) -> tuple[ThemeOption, ...]:
-        current = setting or TuiThemeCatalog.current_setting()
-        if current == "auto":
-            return TuiThemeCatalog._OPTIONS
-        return tuple(
-            option
-            for option in TuiThemeCatalog._OPTIONS
-            if option.value != "auto"
-        )
+        return TuiThemeCatalog._OPTIONS
 
     @staticmethod
     def palette(setting: ThemeSetting | None = None) -> ThemePalette:
