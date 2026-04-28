@@ -413,7 +413,10 @@ class ThemeOption:
 class SystemThemeResolver:
     @staticmethod
     def resolve_auto() -> ThemeName:
-        return TerminalThemeResolver.resolve_startup_theme()
+        terminal_theme = TerminalThemeResolver.resolve_startup_theme()
+        if terminal_theme == "light":
+            return "light-ansi"
+        return "dark-ansi"
 
 
 class TuiThemeCatalog:
