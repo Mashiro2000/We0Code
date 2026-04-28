@@ -672,7 +672,7 @@ class Shell:
                 for command in sorted(self._available_slash_commands.values(), key=lambda item: item.name)
             )
             return available or "No slash commands available."
-        if name in {"model", "tasks", "mcp", "provider", "config", "theme", "btw", "status"}:
+        if name in {"model", "tasks", "mcp", "provider", "config", "theme", "btw", "rewind", "status"}:
             return f'"/{name}" is handled by the fullscreen REPL UI owner.'
         return f'Unknown slash command "/{name}"'
 

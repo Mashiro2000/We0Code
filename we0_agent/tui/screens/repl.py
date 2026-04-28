@@ -4890,6 +4890,7 @@ class ReplScreen(TuiScreen):
                 "provider",
                 "quit",
                 "rename",
+                "rewind",
                 "resume",
                 "task",
                 "tasks",
@@ -4953,6 +4954,9 @@ class ReplScreen(TuiScreen):
             return True
         if name == "resume":
             await self._open_resume_panel(arguments)
+            return True
+        if name == "rewind":
+            self._open_rewind_panel_from_command(arguments)
             return True
         if name == "model":
             await self._open_model_picker_overlay(arguments)
@@ -5435,15 +5439,29 @@ class ReplScreen(TuiScreen):
         self._invalidate()
         return True
 
-    def _schedule_rewind_panel_open(self) -> bool:
+    def _open_rewind_panel_from_command(self, arguments: str = "") -> None:
+        if arguments.strip():
+            self._state.footer_status = "/rewind args are ignored in TUI; opening rewind panel"
+            self._state.footer_display_mode = "message"
+        self._schedule_rewind_panel_open(toggle_if_open=False)
+
+    def _schedule_rewind_panel_open(self, *, toggle_if_open: bool = True) -> bool:
         if self._state.busy:
             self._state.footer_status = "Wait for the current turn to finish before rewinding"
             self._state.footer_display_mode = "message"
+            self._invalidate()
             return False
         if self._rewind_panel.is_open:
-            self._dismiss_rewind_panel()
+            if toggle_if_open:
+                self._dismiss_rewind_panel()
+            else:
+                self._focus_rewind_panel()
+                self._invalidate()
             return False
         if self._pending_prompt_local_overlay_kind == "rewind_panel":
+            if not toggle_if_open:
+                self._focus_rewind_panel()
+                self._invalidate()
             return False
         if not (self._backend.session_id or "").strip():
             self._state.footer_status = "No active session to rewind"

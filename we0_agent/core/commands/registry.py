@@ -401,6 +401,11 @@ _BUILTIN_COMMANDS: tuple[CommandSpec, ...] = (
         description="Resume a previous session.",
     ),
     CommandRegistry.builtin(
+        name="rewind",
+        surfaces=("tui",),
+        description="Open rewind panel.",
+    ),
+    CommandRegistry.builtin(
         name="tasks",
         surfaces=("tui", "shell"),
         description="Show background tasks.",

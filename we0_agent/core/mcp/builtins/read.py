@@ -152,7 +152,7 @@ async def read(file_path: str, ctx: ToolContext, offset: Optional[int] = None, l
                     ImageContent(
                         type="image",
                         data=base64_data,
-                        mimeType=mime_type  # type: ignore
+                        mimeType=mime_type
                     )
                 ],
                 structured_content={
