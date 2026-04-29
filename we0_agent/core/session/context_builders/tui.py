@@ -7,7 +7,6 @@ from loguru import logger
 
 from we0_agent.common.settings.settings import SettingsStore
 from we0_agent.core.session.language_preference import LanguagePreferencePrompt
-from we0_agent.core.session.session import Session
 from we0_agent.core.memory.prompt_builder import MemoryPromptBuilder
 from we0_agent.core.memory.system_prompt_cache import system_prompt_cache
 from we0_agent.core.memory.user_context_cache import user_context_cache
@@ -72,18 +71,13 @@ class TUIContextBuilder(BaseContextBuilder):
 
     async def build_user_context_prefix(self) -> str | None:
         settings = SettingsStore.current()
-        memory_prefix: str | None = None
-        if settings.code.memory.enabled:
-            memory_prefix = await user_context_cache.get_or_compute(
+        if not settings.code.memory.enabled:
+            return None
+        return await user_context_cache.get_or_compute(
                 self.session_id,
                 _CACHE_KEY_MEMORY_PREFIX,
                 self._compute_memory_user_context_prefix,
-            )
-        team_mailbox_prefix = await self._build_teammate_mailbox_prefix()
-        parts = [part for part in (memory_prefix, team_mailbox_prefix) if part]
-        if not parts:
-            return None
-        return "\n\n".join(parts)
+        )
 
     async def _compute_memory_section(self) -> str | None:
         """Actually build the memory section (called only on cache miss)."""
@@ -107,20 +101,4 @@ class TUIContextBuilder(BaseContextBuilder):
             return TeamMailbox.system_prompt(self.session_id)
         except Exception as exc:
             logger.warning("[TeamContext] failed to build team system prompt: {}", exc)
-            return None
-
-    async def _build_teammate_mailbox_prefix(self) -> str | None:
-        try:
-            last_user_message = await Session.get_last_user_message(self.session_id)
-        except Exception as exc:
-            logger.warning("[TeamContext] failed to inspect last user message: {}", exc)
-            last_user_message = None
-
-        if last_user_message is not None and last_user_message.variant == "team_message":
-            return None
-
-        try:
-            return await TeamMailbox.unread_attachment(self.session_id)
-        except Exception as exc:
-            logger.warning("[TeamContext] failed to build teammate mailbox prefix: {}", exc)
             return None

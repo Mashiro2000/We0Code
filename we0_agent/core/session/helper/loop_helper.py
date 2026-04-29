@@ -76,7 +76,6 @@ class ToolAbortedError(Exception):
 from we0_agent.common.constants.constants import Constants
 from we0_agent.core.session.prompt_registry import prompts
 
-_MAX_STEPS = prompts.get(Constants.PromptKeys.LOOP_MAX_STEPS)
 _BUILD_SWITCH = prompts.get(Constants.PromptKeys.LOOP_BUILD_SWITCH)
 
 PromptPartInput = Union[TextPart, FilePart, AgentPart, CompactionPart]
@@ -207,6 +206,68 @@ class IMTurnPromptInjection:
                 synthetic=True,
                 metadata=IMContextMetadataFactory.selected_skills(skills=selected_skills_metadata),
             ))
+
+
+class FirstMessageInjection:
+    @staticmethod
+    def has_source(parts: List[Any], source: str) -> bool:
+        return any(
+            isinstance(part, TextPart)
+            and (part.metadata or {}).get("source") == source
+            for part in parts
+        )
+
+    @staticmethod
+    def attach_once(
+            *,
+            anchor: MessageWithParts | None,
+            session_id: str,
+            source: str,
+            text: str,
+            metadata: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        if anchor is None or FirstMessageInjection.has_source(anchor.parts, source):
+            return False
+        IMContextOrdering.insert_synthetic_part(
+            anchor.parts,
+            TextPart(
+                id=ascending_id("part"),
+                session_id=session_id,
+                message_id=anchor.info.id,
+                text=text,
+                synthetic=True,
+                metadata=metadata or {"source": source},
+            ),
+            preserve_compaction_marker=True,
+        )
+        return True
+
+    @staticmethod
+    async def persist_once(
+            *,
+            anchor: MessageWithParts | None,
+            session_id: str,
+            source: str,
+            text: str,
+            metadata: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        if anchor is None or FirstMessageInjection.has_source(anchor.parts, source):
+            return False
+        part = TextPart(
+            id=ascending_id("part"),
+            session_id=session_id,
+            message_id=anchor.info.id,
+            text=text,
+            synthetic=True,
+            metadata=metadata or {"source": source},
+        )
+        await Session.update_part(part)
+        IMContextOrdering.insert_synthetic_part(
+            anchor.parts,
+            part,
+            preserve_compaction_marker=True,
+        )
+        return True
 
 
 async def race_abort(coro, abort: asyncio.Event):
@@ -1109,8 +1170,22 @@ async def drain_new_user_messages_for_model(
         seen_user_ids: set[str],
 ) -> List[Dict[str, Any]]:
     """
-    运行中增量拉取新写入的 UserMessage，并转成 model message 追加到当前请求链路。
-    目标：让 no_reply=True 的队列消息在当前 work 中就可见，而不是等整轮结束。
+    运行中增量拉取新写入的 UserMessage，并转成 request-only model messages。
+
+    这些消息是“已落库的新 user turn”，不是 notification 那类纯内存 reminder。
+    调用方可以选择：
+    - 作为 request-only 追加到当前链路
+    - 或保留 fresh outer-turn 语义，回到外层循环按真实 parent 关系处理
+
+    当前主 loop 走的是第二条语义：
+    - 这里只负责探测/提取“新写入的 queued user turn”
+    - prompt.py 会把它当成 restart outer-loop 的信号
+    - 不会在 continuation 里直接消费这些 returned model messages
+
+    这么做是为了保住真实的 DB parent/turn 关系。若把已落库的新
+    UserMessage 直接当作 mid-turn attachment 追加到当前 continuation，
+    下一条 assistant 仍会挂旧 parent_id，后续 outer-loop 再重读历史时
+    容易把同一 persisted follow-up 再处理一次。
     """
     new_msgs: List[Dict[str, Any]] = []
     all_msgs = await Session.stream_messages(session_id)
@@ -1193,6 +1268,40 @@ def infer_step_seed(msgs: List[MessageWithParts], last_user_id: str) -> int:
     )
 
 
+def infer_next_step(msgs: List[MessageWithParts], last_user_id: str) -> int:
+    """Infer the next assistant request number for the current user turn from history."""
+    return infer_step_seed(msgs, last_user_id) + 1
+
+
+def has_real_user_payload(message: MessageWithParts) -> bool:
+    """Return True when a user message contains real non-control payload."""
+    for part in message.parts:
+        if isinstance(part, CompactionPart):
+            continue
+        if isinstance(part, TextPart):
+            if not part.synthetic and not part.display_only and part.text.strip():
+                return True
+            continue
+        return True
+    return False
+
+
+def is_first_real_user_turn(msgs: List[MessageWithParts], message_id: str) -> bool:
+    """Return True when the target message is the first user turn with real payload."""
+    if not message_id:
+        return False
+    first_real_user_id = next(
+        (
+            mwp.info.id
+            for mwp in msgs
+            if isinstance(mwp.info, UserMessage)
+            and has_real_user_payload(mwp)
+        ),
+        None,
+    )
+    return first_real_user_id == message_id
+
+
 def has_synthetic_text(msgs: List[MessageWithParts], target_text: str) -> bool:
     normalized = (target_text or "").strip()
     if not normalized:
@@ -1203,9 +1312,77 @@ def has_synthetic_text(msgs: List[MessageWithParts], target_text: str) -> bool:
                     isinstance(part, TextPart)
                     and part.synthetic
                     and (part.text or "").strip() == normalized
-            ):
+                ):
                 return True
     return False
+
+
+def latest_synthetic_text_for_source(
+        msgs: List[MessageWithParts],
+        source: str,
+) -> Optional[str]:
+    for mwp in reversed(msgs):
+        for part in reversed(mwp.parts):
+            if not isinstance(part, TextPart) or not part.synthetic:
+                continue
+            if (part.metadata or {}).get("source") != source:
+                continue
+            normalized = (part.text or "").strip()
+            if normalized:
+                return normalized
+    return None
+
+
+def parse_available_deferred_tools_snapshot(text: str | None) -> Optional[List[str]]:
+    normalized = (text or "").strip()
+    if not normalized:
+        return None
+    lines = normalized.splitlines()
+    if len(lines) < 2:
+        return None
+    if lines[0].strip() != "<available-deferred-tools>":
+        return None
+    if lines[-1].strip() != "</available-deferred-tools>":
+        return None
+    return [line.strip() for line in lines[1:-1] if line.strip()]
+
+
+def parse_mcp_server_instructions_snapshot(
+        text: str | None,
+) -> Optional[List[Dict[str, str]]]:
+    normalized = (text or "").strip()
+    if not normalized:
+        return None
+    lines = normalized.splitlines()
+    if len(lines) < 6:
+        return None
+    if lines[0].strip() != "<system-reminder>" or lines[-1].strip() != "</system-reminder>":
+        return None
+    if lines[1].strip() != "# MCP Server Instructions":
+        return None
+
+    body = "\n".join(lines[5:-1]).strip()
+    if not body:
+        return []
+
+    chunks = body.split("\n\n## ")
+    parsed: List[Dict[str, str]] = []
+    for index, chunk in enumerate(chunks):
+        current = chunk.strip()
+        if not current:
+            continue
+        if index == 0:
+            if not current.startswith("## "):
+                return None
+            current = current[3:]
+        name, sep, instructions = current.partition("\n")
+        if not sep:
+            return None
+        parsed.append({
+            "display_name": name.strip(),
+            "instructions": instructions.strip(),
+        })
+    return parsed
 
 
 async def load_agent_md_reminder() -> Optional[tuple[str, str]]:
@@ -1640,34 +1817,31 @@ async def inject_system_reminders(
             preserve_compaction_marker=True,
         )
 
-    # --- (0) AGENTS.md 注入（第一轮持久化到首条 user message）---
-    if step == 1:
+    # --- (0) AGENTS.md 注入（头部 messages[0] 缺失时持久化到首条 user message）---
+    persistent_anchor = _persistent_anchor()
+    if (
+            persistent_anchor is not None
+            and not FirstMessageInjection.has_source(persistent_anchor.parts, "agent_md")
+    ):
         loaded = await load_agent_md_reminder()
         if loaded is not None:
             agent_path, agent_block = loaded
-            if has_synthetic_text(msgs, agent_block):
-                logger.info("[inject] skip duplicated AGENTS.md reminder")
-            else:
-                anchor = _persistent_anchor()
-                if anchor is not None:
-                    reminder_part = TextPart(
-                        id=ascending_id("part"),
-                        session_id=session_id,
-                        message_id=anchor.info.id,
-                        text=agent_block,
-                        synthetic=True,
-                        metadata={"source": "agent_md", "path": agent_path},
-                    )
-                    await Session.update_part(reminder_part)
-                    _insert_persistent_part(anchor, reminder_part)
-                    logger.info("[inject] AGENTS.md persisted from {}", agent_path)
+            inserted = await FirstMessageInjection.persist_once(
+                anchor=persistent_anchor,
+                session_id=session_id,
+                source="agent_md",
+                text=agent_block,
+                metadata={"source": "agent_md", "path": agent_path},
+            )
+            if inserted:
+                logger.info("[inject] AGENTS.md persisted from {}", agent_path)
 
-    # --- (1) available-deferred-tools 注入（优先级最高，第一轮持久化）---
+    # --- (1) durable user-context prefix 注入（头部 messages[0]，attach-once，不写 DB）---
     if not mode.is_im:
         durable_anchor = _persistent_anchor()
-        if durable_anchor is not None and not IMTurnPromptInjection.has_source(
-            durable_anchor.parts,
-            "durable_memory_prefix",
+        if durable_anchor is not None and not FirstMessageInjection.has_source(
+                durable_anchor.parts,
+                "durable_memory_prefix",
         ):
             from we0_agent.core.session.context_builder import ContextBuilder
 
@@ -1680,19 +1854,12 @@ async def inject_system_reminders(
                 user_id=user_id,
             )
             durable_prefix = await ctx_builder.build_user_context_prefix()
-            if durable_prefix:
-                IMContextOrdering.insert_synthetic_part(
-                    durable_anchor.parts,
-                    TextPart(
-                        id=ascending_id("part"),
-                        session_id=session_id,
-                        message_id=durable_anchor.info.id,
-                        text=durable_prefix,
-                        synthetic=True,
-                        metadata={"source": "durable_memory_prefix"},
-                    ),
-                    preserve_compaction_marker=True,
-                )
+            if durable_prefix and FirstMessageInjection.attach_once(
+                    anchor=durable_anchor,
+                    session_id=session_id,
+                    source="durable_memory_prefix",
+                    text=durable_prefix,
+            ):
                 logger.info("[inject] durable memory prefix appended to persistent anchor")
 
     from we0_agent.core.session.tool_resolver import ToolResolver
@@ -1705,12 +1872,16 @@ async def inject_system_reminders(
         )
         lazy_names = MCPServerManager.get_lazy_tool_names(all_tools, session_id=session_id)
         if lazy_names:
+            deferred_names = sorted(lazy_names)
             deferred_block = "\n".join([
                 "<available-deferred-tools>",
-                *sorted(lazy_names),
+                *deferred_names,
                 "</available-deferred-tools>",
             ])
-            if not has_synthetic_text(msgs, deferred_block):
+            latest_deferred_block = latest_synthetic_text_for_source(msgs, "available_deferred_tools")
+            latest_deferred_names = parse_available_deferred_tools_snapshot(latest_deferred_block)
+            should_refresh_deferred = latest_deferred_names != deferred_names
+            if should_refresh_deferred:
                 anchor = _current_user_anchor()
                 if anchor is not None:
                     deferred_part = TextPart(
@@ -1723,23 +1894,38 @@ async def inject_system_reminders(
                     )
                     await Session.update_part(deferred_part)
                     _insert_persistent_part(anchor, deferred_part)
-                    logger.info("[inject] available-deferred-tools persisted, count={}", len(lazy_names))
+                    logger.info("[inject] available-deferred-tools persisted, count={}", len(deferred_names))
 
-    # --- (1b) MCP server instructions 注入（每轮当前态，user-side，不持久化）---
+    # --- (1b) MCP server instructions 注入（快照首见 + 变化刷新，写回 DB 持久化）---
     if not mode.is_im:
+        instruction_entries = MCPServerManager.list_connected_server_instructions()
         mcp_instructions_block = MCPServerManager.build_server_instructions_reminder()
-        if mcp_instructions_block and not has_synthetic_text(msgs, mcp_instructions_block):
+        current_mcp_entries = [
+            {
+                "display_name": entry.display_name,
+                "instructions": entry.instructions,
+            }
+            for entry in instruction_entries
+        ]
+        latest_mcp_instructions = latest_synthetic_text_for_source(msgs, "mcp_server_instructions")
+        latest_mcp_entries = parse_mcp_server_instructions_snapshot(latest_mcp_instructions)
+        if (
+                mcp_instructions_block
+                and latest_mcp_entries != current_mcp_entries
+        ):
             anchor = _current_user_anchor()
             if anchor is not None:
-                anchor.parts.append(TextPart(
+                mcp_part = TextPart(
                     id=ascending_id("part"),
                     session_id=session_id,
                     message_id=anchor.info.id,
                     text=mcp_instructions_block,
                     synthetic=True,
                     metadata={"source": "mcp_server_instructions"},
-                ))
-                logger.info("[inject] mcp server instructions appended")
+                )
+                await Session.update_part(mcp_part)
+                _insert_persistent_part(anchor, mcp_part)
+                logger.info("[inject] mcp server instructions persisted")
 
     # --- (2) 后台任务完成通知（内存注入，一次性，不需要持久化） ---
     notifications = notification_manager.drain(session_id)
@@ -1757,7 +1943,7 @@ async def inject_system_reminders(
                 break
         logger.info(f"[inject] {len(notifications)} background task notifications")
 
-    # --- (3) skill reminder — 第一轮或 skills 变更时注入，写回 DB 持久化 ---
+    # --- (3) skill reminder — watcher 变化 / compaction fallback 驱动，写回 DB 持久化 ---
     if not mode.is_im:
         skill_reminder = skill_watcher.consume()
         if skill_reminder is None and _compaction_anchor() is not None:
@@ -1768,7 +1954,8 @@ async def inject_system_reminders(
                 skill_reminder,
                 "</system-reminder>",
             ])
-            if has_synthetic_text(msgs, reminder_block):
+            latest_skill_block = latest_synthetic_text_for_source(msgs, "skills")
+            if latest_skill_block == reminder_block.strip():
                 logger.info("[inject] skip duplicated skill reminder")
             else:
                 anchor = _current_user_anchor()
@@ -1785,8 +1972,13 @@ async def inject_system_reminders(
                     _insert_persistent_part(anchor, reminder_part)
                     logger.info("[inject] skill reminder persisted to part={}", reminder_part.id)
 
-    # --- (4) step > 1 的 user message 包装
-    if step > 1 and last_finished:
+    # --- (4) 同一 user turn 的后续 assistant 请求包装 ---
+    current_user_anchor = _last_user()
+    if (
+            last_finished
+            and current_user_anchor is not None
+            and infer_step_seed(msgs, current_user_anchor.info.id) > 0
+    ):
         wrapper_text = "\n".join([
             "<system-reminder>",
             "The user sent the following message.",
@@ -1857,37 +2049,22 @@ async def inject_system_reminders(
 
         if persistent_anchor and ctx_builder:
             durable_prefix = await ctx_builder.build_user_context_prefix()
-            if durable_prefix and not IMTurnPromptInjection.has_source(
-                    persistent_anchor.parts,
-                    "durable_memory_prefix",
-            ):
-                IMContextOrdering.insert_synthetic_part(
-                    persistent_anchor.parts,
-                    TextPart(
-                        id=ascending_id("part"),
-                        session_id=session_id,
-                        message_id=persistent_anchor.info.id,
-                        text=durable_prefix,
-                        synthetic=True,
-                        metadata={"source": "durable_memory_prefix"},
-                    ),
-                    preserve_compaction_marker=True,
+            if durable_prefix:
+                FirstMessageInjection.attach_once(
+                    anchor=persistent_anchor,
+                    session_id=session_id,
+                    source="durable_memory_prefix",
+                    text=durable_prefix,
                 )
             parent_thread_payload = await ctx_builder.build_parent_thread_payload()
-            if parent_thread_payload and not IMTurnPromptInjection.has_source(
-                    persistent_anchor.parts,
-                    "parent_thread",
-            ):
-                parent_part = TextPart(
-                    id=ascending_id("part"),
+            if parent_thread_payload:
+                await FirstMessageInjection.persist_once(
+                    anchor=persistent_anchor,
                     session_id=session_id,
-                    message_id=persistent_anchor.info.id,
+                    source="parent_thread",
                     text=parent_thread_payload,
-                    synthetic=True,
                     metadata=IMContextMetadataFactory.parent_thread(),
                 )
-                await Session.update_part(parent_part)
-                _insert_persistent_part(persistent_anchor, parent_part)
 
         if turn_anchor and ctx_builder:
             turn_state = im_turn_state_registry.begin_turn(
@@ -1947,24 +2124,26 @@ async def inject_system_reminders(
                 logger.info("[inject] context reminder (Ye) injected from turn cache")
             selected_skills = turn_state.selected_skills
 
-    # --- (7) Team attachment — CC-style isMeta user message injection ---
-    # CC injects team context and mailbox as isMeta user messages (attachments),
-    # NOT in system prompt. 1:1 with CC's Go1() (teammate_mailbox) and Ro1() (team_context).
+    # --- (7) Team attachment — user-side synthetic 注入 ---
+    # team_context 是长期协作规则；teammate_mailbox 是当前 unread 协作消息。
+    # 两者都不进 system prompt，但挂载位置不同：
+    # - team_context：当前 user anchor（条件持久化）
+    # - teammate_mailbox：最近 user message（普通 loop）/ compaction head restore（恢复路径）
     if not mode.is_im:
         from we0_agent.core.team.teammate_manager import teammate_manager
         from we0_agent.core.team.mailbox import TeamMailbox
 
         team_info = teammate_manager.get_by_session(session_id)
         if team_info is not None:
-            anchor = _current_user_anchor()
-            if anchor is not None:
+            team_anchor = _current_user_anchor()
+            if team_anchor is not None:
                 # (7a) team_context — teammate-only, and only on the first turn.
                 # 1:1 with CC's Ro1(): `if (!teamName || !agentId) return []`
                 # and `if (H.some(A => A.type === "assistant")) return []`.
                 has_assistant = any(isinstance(m.info, AssistantMessage) for m in msgs)
                 already_has_team_context = any(
                     isinstance(p, TextPart) and p.metadata and p.metadata.get("source") == "team_context"
-                    for p in anchor.parts
+                    for p in team_anchor.parts
                 )
                 if not team_info.is_lead and not has_assistant and not already_has_team_context:
                     team_prompt = TeamMailbox.system_prompt(session_id)
@@ -1972,13 +2151,13 @@ async def inject_system_reminders(
                         team_context_part = TextPart(
                             id=ascending_id("part"),
                             session_id=session_id,
-                            message_id=anchor.info.id,
+                            message_id=team_anchor.info.id,
                             text=team_prompt,
                             synthetic=True,
                             metadata={"source": "team_context"},
                         )
                         await Session.update_part(team_context_part)
-                        anchor.parts.append(team_context_part)
+                        team_anchor.parts.append(team_context_part)
                         logger.info("[inject] team_context persisted (first turn)")
 
                 # (7b) teammate_mailbox — every turn, unread messages.
@@ -1994,17 +2173,21 @@ async def inject_system_reminders(
                     )
 
                 if should_read_mailbox:
-                    already_has_mailbox = any(
-                        isinstance(p, TextPart) and p.metadata and p.metadata.get("source") == "teammate_mailbox"
-                        for p in anchor.parts
-                    )
-                    if not already_has_mailbox:
+                    mailbox_anchor = _last_user()
+                    if mailbox_anchor is not None:
+                        already_has_mailbox = any(
+                            isinstance(p, TextPart) and p.metadata and p.metadata.get("source") == "teammate_mailbox"
+                            for p in mailbox_anchor.parts
+                        )
+                    else:
+                        already_has_mailbox = False
+                    if mailbox_anchor is not None and not already_has_mailbox:
                         mailbox_text = await TeamMailbox.unread_attachment(session_id)
                         if mailbox_text:
-                            anchor.parts.append(TextPart(
+                            mailbox_anchor.parts.append(TextPart(
                                 id=ascending_id("part"),
                                 session_id=session_id,
-                                message_id=anchor.info.id,
+                                message_id=mailbox_anchor.info.id,
                                 text=mailbox_text,
                                 synthetic=True,
                                 metadata={"source": "teammate_mailbox"},

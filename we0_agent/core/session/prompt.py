@@ -50,12 +50,14 @@ from we0_agent.core.session.helper.loop_helper import (
     create_user_message,
     PromptInput,
     filter_compacted,
+    has_real_user_payload,
     infer_step_seed,
+    infer_next_step,
+    is_first_real_user_turn,
     ensure_title,
     insert_reminders,
     inject_system_reminders,
     messages_to_model,
-    _MAX_STEPS,
     ToolAbortedError,
     drain_new_user_messages_for_model,
     extract_markers,
@@ -303,21 +305,9 @@ class ReactiveCompactionRecovery:
                 continue
             if not isinstance(candidate.info, UserMessage):
                 continue
-            if ReactiveCompactionRecovery._has_real_user_payload(candidate):
+            if has_real_user_payload(candidate):
                 return candidate.info.id
         return last_user.id
-
-    @staticmethod
-    def _has_real_user_payload(message: MessageWithParts) -> bool:
-        for part in message.parts:
-            if isinstance(part, CompactionPart):
-                continue
-            if isinstance(part, TextPart):
-                if not part.synthetic and not part.display_only and part.text.strip():
-                    return True
-                continue
-            return True
-        return False
 
 
 class AutomaticCompactionScheduler:
@@ -875,6 +865,17 @@ def _queue_prompt_suggestion_if_enabled(
 
 class SessionPrompt:
     @staticmethod
+    def _wait_for_active_session(session_id: str) -> asyncio.Future[Any] | None:
+        entry = _state().sessions.get(session_id)
+        if entry is None:
+            return None
+        future: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
+        entry.callbacks.append(
+            SessionCallback(resolve=future.set_result, reject=future.set_exception)
+        )
+        return future
+
+    @staticmethod
     def is_active(session_id: str) -> bool:
         return session_id in _state().sessions
 
@@ -929,7 +930,13 @@ class SessionPrompt:
 
     @staticmethod
     def cancel(session_id: str) -> None:
-        SessionPrompt._close(session_id, cancel_suggestion=True)
+        cancel_prompt_suggestion_request(session_id, clear_state=True)
+        entry = _state().sessions.get(session_id)
+        if entry is None:
+            return
+        # Keep the session entry alive until the running loop finishes cleanup.
+        # This prevents a second loop from starting against half-written history.
+        entry.abort.set()
 
     @staticmethod
     def finish(session_id: str) -> None:
@@ -1089,21 +1096,20 @@ class SessionPrompt:
                 started_new_entry = False
 
                 if resume_existing:
-                    abort = SessionPrompt.resume(session_id)
-                    if abort is None:
-                        abort = SessionPrompt.start(session_id)
-                        started_new_entry = abort is not None
+                    wait_future = SessionPrompt._wait_for_active_session(session_id)
+                    if wait_future is not None:
+                        return await wait_future
+                    abort = SessionPrompt.start(session_id)
+                    started_new_entry = abort is not None
                 else:
                     abort = SessionPrompt.start(session_id)
                     started_new_entry = abort is not None
 
                 if abort is None:
-                    future: asyncio.Future[Any] = asyncio.get_event_loop().create_future()
-                    s = _state()
-                    s.sessions[session_id].callbacks.append(
-                        SessionCallback(resolve=future.set_result, reject=future.set_exception)
-                    )
-                    return await future
+                    wait_future = SessionPrompt._wait_for_active_session(session_id)
+                    if wait_future is not None:
+                        return await wait_future
+                    raise RuntimeError(f"Failed to attach to active session loop: {session_id}")
 
                 _entry = _state().sessions.get(session_id)
                 _callbacks = _entry.callbacks if _entry else []
@@ -1116,7 +1122,6 @@ class SessionPrompt:
                             CronSchedulerManager.get_or_create(session_id).start()
 
                     step = 0
-                    seeded_step = False
                     session = await Session.get(session_id)
                     activation_restore_pending = started_new_entry
                     auto_memory = _AutoMemoryScheduler(
@@ -1151,11 +1156,6 @@ class SessionPrompt:
                         if last_user is None:
                             raise RuntimeError("No user message found in stream. This should never happen.")
     
-                        # Resume: infer step from history to avoid re-running first iteration
-                        if not seeded_step:
-                            step = infer_step_seed(msgs, last_user.id)
-                            seeded_step = True
-    
                         # --- 3. Check if should exit ---
                         should_exit = _has_completed_reply_for_last_user(
                             msgs,
@@ -1174,11 +1174,15 @@ class SessionPrompt:
                             logger.info(f"exiting loop session_id={session_id}")
                             break
     
-                        step += 1
+                        # Step tracks assistant request count for the current last_user turn.
+                        # Recompute from persisted history on every outer-loop restart so
+                        # mode switches and pre-request restarts do not consume a step.
+                        step = infer_next_step(msgs, last_user.id)
                         logger.info(f"loop step={step} session_id={session_id}")
     
-                        # --- 3b. ensureTitle (triggered on step=1) ---
-                        if step == 1:
+                        # --- 3b. ensureTitle (triggered on the first assistant request
+                        #         for the first real user turn) ---
+                        if infer_step_seed(msgs, last_user.id) == 0 and is_first_real_user_turn(msgs, last_user.id):
                             asyncio.ensure_future(
                                 ensure_title(
                                     session=session,
@@ -1241,11 +1245,9 @@ class SessionPrompt:
                         model_id = last_user.model.model_id
                         agent_name = last_user.agent
     
-                        # Agent + maxSteps check
+                        # Agent settings
                         agent = await Agent.get(agent_name)
-                        max_steps = agent.steps if (agent and agent.steps is not None) else float("inf")
-                        is_last_step = step >= max_steps
-    
+
                         # Insert reminders if agent exists
                         if agent:
                             msgs = await insert_reminders(msgs, agent.name, session_id, session)
@@ -1295,6 +1297,7 @@ class SessionPrompt:
                         async def _resolve_tools(
                                 current_processor: SessionProcessor,
                                 *,
+                                current_tool_history: list[MessageWithParts],
                                 current_is_first_step: bool,
                         ):
                             return await ToolResolver.resolve(
@@ -1302,7 +1305,7 @@ class SessionPrompt:
                                 message_id=assistant_msg.id,
                                 abort=abort,
                                 agent_name=agent_name,
-                                messages=tool_history,
+                                messages=current_tool_history,
                                 parent_session_id=session.parent_id if session else None,
                                 processor=current_processor,
                                 provider_id=provider_id,
@@ -1317,6 +1320,7 @@ class SessionPrompt:
                         # Build tool list
                         resolved = await _resolve_tools(
                             processor,
+                            current_tool_history=tool_history,
                             current_is_first_step=activation_restore_pending,
                         )
                         activation_restore_pending = False
@@ -1349,7 +1353,6 @@ class SessionPrompt:
     
                         if (
                                 resolved.litellm_tools
-                                and not is_last_step
                                 and (loop_input.mode or AgentMode.TUI).is_im
                                 and turn_state is not None
                         ):
@@ -1417,11 +1420,9 @@ class SessionPrompt:
                         # Build system prompts via ContextBuilder (dual-track: TUI vs IM).
                         # IM skills are injected into ze, not persisted on the user message.
                         system_prompts = await ctx_builder.build_system(selected_skills=selected_skills)
-                        if is_last_step:
-                            system_prompts = [*system_prompts, _MAX_STEPS]
                         # Project AGENTS.md reminders stay on the first user message; ze remains We0-centric here.
 
-                        active_tools = resolved.litellm_tools if not is_last_step else None
+                        active_tools = resolved.litellm_tools
                         if await _should_compact_before_request(
                                 session_messages=session_messages,
                                 model_history=model_history,
@@ -1450,7 +1451,7 @@ class SessionPrompt:
                             abort=abort,
                             agent=last_user.agent,
                             user_message=last_user,
-                            tools=active_tools,  # Disable tools on last step
+                            tools=active_tools,
                             temperature=agent.temperature if agent else None,
                             top_p=agent.top_p if agent else None,
                             **(await resolve_stream_reasoning_options(
@@ -1657,10 +1658,12 @@ class SessionPrompt:
                                 appended.append({"role": "user", "content": notif_blocks})
                                 logger.info(f"[notify] injected {len(pending)} notifications as user content blocks")
     
-                            # New user turns written while this loop is busy must be picked up as a
-                            # fresh outer-loop turn. Appending them into the current continuation
-                            # would keep the old parent_id and can double-run the same intent once
-                            # the outer loop notices the pending follow-up.
+                            # Persisted queued user turns are not the same as in-memory busy
+                            # notifications. Keep them as fresh outer-loop turns so the next
+                            # assistant reply is parented to the real last_user in DB.
+                            # Appending them mid-turn would preserve the old assistant parent_id
+                            # and can double-handle the same persisted follow-up once the outer
+                            # loop re-reads history.
                             queued_msgs = await drain_new_user_messages_for_model(session_id, seen_user_ids)
                             if queued_msgs:
                                 logger.info(
@@ -1670,7 +1673,12 @@ class SessionPrompt:
                                 break
     
                             model_messages = model_messages + appended
-    
+
+                            # Tool continuations are additional assistant requests under the
+                            # same user turn, so they advance step in-memory immediately.
+                            step += 1
+                            logger.info(f"loop step={step} session_id={session_id} continuation=true")
+
                             # Next round: each process call uses new AssistantMessage (new processor)
                             assistant_msg = AssistantMessage(
                                 id=ascending_id("message"),
@@ -1701,13 +1709,18 @@ class SessionPrompt:
                             # Re-resolve on each continuation so newly activated deferred tools
                             # are included immediately and tool metadata updates target
                             # the current processor's ToolParts.
+                            session_messages = await Session.stream_messages(session_id)
+                            continuation_tool_history = CompactionModelHistoryBuilder.build(
+                                current_messages=filter_compacted(session_messages),
+                                session_messages=session_messages,
+                            )
                             resolved = await _resolve_tools(
                                 processor,
+                                current_tool_history=continuation_tool_history,
                                 current_is_first_step=False,
                             )
                             if (
                                     turn_state is not None
-                                    and not is_last_step
                                     and (loop_input.mode or AgentMode.TUI).is_im
                             ):
                                 resolved = TurnToolSelector.apply_selected_tools(
