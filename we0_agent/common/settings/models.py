@@ -285,6 +285,7 @@ class RuntimeCompactionSettings(BaseModel):
 class CodeRuntimeSettings(BaseModel):
     snapshot: bool = True
     prompt_suggestions: bool = True
+    mouse_tracking: bool = True
     experimental: RuntimeExperimentalSettings = Field(default_factory=RuntimeExperimentalSettings)
     compaction: RuntimeCompactionSettings = Field(default_factory=RuntimeCompactionSettings)
 

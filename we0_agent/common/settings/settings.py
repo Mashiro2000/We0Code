@@ -83,6 +83,9 @@ class SettingsStore:
         "lsp_servers",
         "plugins",
     })
+    _PROJECT_EXPLICIT_BOOL_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
+        ("code", "runtime", "mouse_tracking"),
+    )
     _PROFILE_EXPLICIT_BOOL_PATHS: ClassVar[tuple[tuple[str, ...], ...]] = (
         ("we0", "heartbeat", "enabled"),
         ("we0", "memory", "enabled"),
@@ -282,6 +285,10 @@ class SettingsStore:
         project_override = SettingsPayloadBuilder.build_project_override(
             current_payload=settings_payload,
             baseline_payload=baseline_payload,
+        )
+        project_override = cls._preserve_explicit_project_bools(
+            current_payload=settings_payload,
+            project_override=project_override,
         )
         payload = cls._preserve_unknown_sections(
             base=base_project_payload,
@@ -707,6 +714,20 @@ class SettingsStore:
         for path in cls._PROFILE_EXPLICIT_BOOL_PATHS:
             if not cls._has_nested_mapping_value(base_payload, path):
                 continue
+            value = cls._nested_mapping_value(current_payload, path)
+            if isinstance(value, bool):
+                cls._set_nested_mapping_value(preserved, path, value)
+        return preserved
+
+    @classmethod
+    def _preserve_explicit_project_bools(
+            cls,
+            *,
+            current_payload: Mapping[str, object],
+            project_override: Mapping[str, object],
+    ) -> dict[str, object]:
+        preserved = LayeredConfigHelper.mapping_to_object_dict(project_override)
+        for path in cls._PROJECT_EXPLICIT_BOOL_PATHS:
             value = cls._nested_mapping_value(current_payload, path)
             if isinstance(value, bool):
                 cls._set_nested_mapping_value(preserved, path, value)

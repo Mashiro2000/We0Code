@@ -11,35 +11,13 @@ from prompt_toolkit.output.base import Output
 from prompt_toolkit.output.defaults import create_output
 from prompt_toolkit.output.vt100 import Vt100_Output, flush_stdout
 
+from we0_agent.common.settings.settings import SettingsStore
+
 
 _SYNC_BEGIN = "\x1b[?2026h"
 _SYNC_END = "\x1b[?2026l"
 _MOUSE_BUTTON_TRACKING_ENABLE = "\x1b[?1002h"
 _MOUSE_BUTTON_TRACKING_DISABLE = "\x1b[?1002l"
-
-
-class EnvironmentFlagParser:
-    _TRUTHY = frozenset({"1", "true", "yes", "on"})
-    _FALSY = frozenset({"0", "false", "no", "off"})
-
-    @staticmethod
-    def is_truthy(value: str | bool | None) -> bool:
-        if not value:
-            return False
-        if isinstance(value, bool):
-            return value
-        return value.strip().lower() in EnvironmentFlagParser._TRUTHY
-
-    @staticmethod
-    def is_defined_falsy(value: str | bool | None) -> bool:
-        if value is None:
-            return False
-        if isinstance(value, bool):
-            return not value
-        if not value:
-            return False
-        return value.strip().lower() in EnvironmentFlagParser._FALSY
-
 
 class TmuxControlModeDetector:
     _lock = threading.Lock()
@@ -144,6 +122,13 @@ class FullscreenCapability:
 
 class FullscreenCapabilityResolver:
     @staticmethod
+    def _mouse_tracking_enabled_by_settings() -> bool:
+        try:
+            return bool(SettingsStore.current().code.runtime.mouse_tracking)
+        except Exception:
+            return True
+
+    @staticmethod
     def resolve() -> FullscreenCapability:
         tmux_control_mode = TmuxControlModeDetector.is_tmux_control_mode()
         synchronized_output_supported = (
@@ -152,14 +137,9 @@ class FullscreenCapabilityResolver:
         )
         mouse_tracking_enabled = (
             not tmux_control_mode
-            and not EnvironmentFlagParser.is_truthy(os.environ.get("CLAUDE_CODE_DISABLE_MOUSE"))
+            and FullscreenCapabilityResolver._mouse_tracking_enabled_by_settings()
         )
-        mouse_clicks_enabled = (
-            mouse_tracking_enabled
-            and not EnvironmentFlagParser.is_truthy(
-                os.environ.get("CLAUDE_CODE_DISABLE_MOUSE_CLICKS")
-            )
-        )
+        mouse_clicks_enabled = mouse_tracking_enabled
         return FullscreenCapability(
             synchronized_output_supported=synchronized_output_supported,
             tmux_control_mode=tmux_control_mode,

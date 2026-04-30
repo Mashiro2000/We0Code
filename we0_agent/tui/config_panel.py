@@ -58,6 +58,7 @@ class ConfigDraft:
     auto_compact: bool | None = None
     thinking_mode: bool | None = None
     prompt_suggestions: bool | None = None
+    mouse_tracking: bool | None = None
     language: str | None = None
     auto_memory_enabled: bool | None = None
     auto_dream: bool | None = None
@@ -95,6 +96,7 @@ def build_config_items(draft: ConfigDraft) -> tuple[ConfigItem, ...]:
     auto_compact = draft.auto_compact if draft.auto_compact is not None else settings.code.runtime.compaction.auto
     thinking = draft.thinking_mode if draft.thinking_mode is not None else settings.common.chat.reasoning.enabled
     suggestions = draft.prompt_suggestions if draft.prompt_suggestions is not None else settings.code.runtime.prompt_suggestions
+    mouse_tracking = draft.mouse_tracking if draft.mouse_tracking is not None else settings.code.runtime.mouse_tracking
     language = draft.language if draft.language is not None else settings.common.language
     auto_memory_enabled = (
         draft.auto_memory_enabled
@@ -129,6 +131,8 @@ def build_config_items(draft: ConfigDraft) -> tuple[ConfigItem, ...]:
                    value_text="true" if thinking else "false", bool_value=thinking),
         ConfigItem(key="prompt_suggestions", label="Prompt suggestions", kind="bool",
                    value_text="true" if suggestions else "false", bool_value=suggestions),
+        ConfigItem(key="mouse_tracking", label="Mouse tracking", kind="bool",
+                   value_text="true" if mouse_tracking else "false", bool_value=mouse_tracking),
         ConfigItem(key="language", label="Language", kind="language",
                    value_text=language or "English"),
         ConfigItem(key="auto_memory_enabled", label="Auto-memory", kind="bool",
@@ -342,6 +346,8 @@ class ConfigPanel:
             self._draft.thinking_mode = new_value
         elif item.key == "prompt_suggestions":
             self._draft.prompt_suggestions = new_value
+        elif item.key == "mouse_tracking":
+            self._draft.mouse_tracking = new_value
         elif item.key == "auto_memory_enabled":
             self._draft.auto_memory_enabled = new_value
         elif item.key == "auto_dream":
@@ -374,6 +380,7 @@ class ConfigPanel:
             if close_after_save:
                 self.close()
             return "No changes"
+        mouse_tracking_changed = self._draft.mouse_tracking is not None
         settings = SettingsStore.current()
         if self._draft.auto_compact is not None:
             settings.code.runtime.compaction.auto = self._draft.auto_compact
@@ -381,6 +388,8 @@ class ConfigPanel:
             settings.common.chat.reasoning.enabled = self._draft.thinking_mode
         if self._draft.prompt_suggestions is not None:
             settings.code.runtime.prompt_suggestions = self._draft.prompt_suggestions
+        if self._draft.mouse_tracking is not None:
+            settings.code.runtime.mouse_tracking = self._draft.mouse_tracking
         if self._draft.language is not None:
             settings.common.language = self._draft.language
         if self._draft.auto_memory_enabled is not None:
@@ -408,6 +417,8 @@ class ConfigPanel:
         self.refresh()
         if close_after_save:
             self.close()
+        if mouse_tracking_changed:
+            return "Config saved (restart TUI to apply mouse tracking change)"
         return "Config saved"
 
     def go_back(self) -> None:
@@ -678,6 +689,7 @@ class ConfigPanel:
             draft.auto_compact,
             draft.thinking_mode,
             draft.prompt_suggestions,
+            draft.mouse_tracking,
             draft.language,
             draft.auto_memory_enabled,
             draft.auto_dream,

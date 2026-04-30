@@ -473,6 +473,7 @@
     "runtime": {
       "snapshot": true,
       "prompt_suggestions": true,
+      "mouse_tracking": true,
       "experimental": {
         "continue_loop_on_deny": true
       },
