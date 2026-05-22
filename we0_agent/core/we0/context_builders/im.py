@@ -70,10 +70,6 @@ class IMContextBuilder(BaseContextBuilder):
         "awake": Constants.PromptKeys.WE0_FATIGUE_AWAKE,
     }
     _TELEGRAM_GROUP_FORCED_SKILLS = (
-        "telegram",
-        "send-file",
-        "web-search",
-        "web-fetch",
         "selfie",
         "image-gen",
     )

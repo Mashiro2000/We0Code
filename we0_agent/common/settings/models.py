@@ -79,49 +79,15 @@ class SkillModeSettings(BaseModel):
 
 def _default_code_skill_disable_list() -> list[str]:
     return [
-        "browser",
-        "coding-agent",
-        "discord",
         "music-gen",
-        "plan-mode",
-        "reactions",
-        "scheduler",
-        "self-management",
-        "skill-hub",
-        "skill-search",
-        "thread-management",
-        "video-reader",
-        "voice",
-        "xiaohongshu-cli",
+        "self-reflection",
+        "selfie",
+        "travel",
     ]
 
 
 def _default_we0_skill_disable_list() -> list[str]:
-    return [
-        "browser",
-        "coding-agent",
-        "discord",
-        "file-manager",
-        "music-listener",
-        "notebook",
-        "plan-mode",
-        "reactions",
-        "scheduler",
-        "self-management",
-        "send-file",
-        "skill-creator",
-        "skill-hub",
-        "skill-search",
-        "system-info",
-        "telegram",
-        "thread-management",
-        "todo",
-        "twitter-media",
-        "voice",
-        "web-fetch",
-        "web-search",
-        "xiaohongshu-cli",
-    ]
+    return []
 
 
 PermissionActionConfig = Literal["ask", "allow", "deny"]
