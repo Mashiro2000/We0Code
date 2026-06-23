@@ -32,15 +32,16 @@ def trim_diff(diff: str) -> str:
     if len(content_lines) == 0:
         return diff
 
-    min_indent = float('inf')
+    min_indent: int | None = None
     for line in content_lines:
         content = line[1:]  # 去掉第一个字符 (+/-/空格)
         if content.strip():  # 如果 trim 后不为空
             match = re.match(r'^(\s*)', content)
             if match:
-                min_indent = min(min_indent, len(match.group(1)))
+                indent = len(match.group(1))
+                min_indent = indent if min_indent is None else min(min_indent, indent)
 
-    if min_indent == float('inf') or min_indent == 0:
+    if min_indent is None or min_indent == 0:
         return diff
 
     trimmed_lines = []

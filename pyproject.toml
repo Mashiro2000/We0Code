@@ -22,6 +22,7 @@ dependencies = [
     "loguru>=0.7.3",
     "lsprotocol>=2025.0.0",
     "openai>=2.26.0",
+    "pillow>=12.1.1",
     "prompt-toolkit>=3.0.52",
     "psutil>=7.2.2",
     "pydantic-settings>=2.13.1",
@@ -35,11 +36,6 @@ dependencies = [
 
 [project.scripts]
 we0 = "we0_agent.__main__:cli"
-
-[project.optional-dependencies]
-images = [
-    "pillow>=12.1.1",
-]
 
 [tool.setuptools.packages.find]
 include = ["we0_agent*"]

@@ -18,6 +18,11 @@ Guidelines:
 4. Match skills based on their description and what the user is asking for
 5. If the user mentions a skill by name or slash form (e.g. "/commit"), include that skill
 6. Return the skill name exactly as shown in the available-skills list
+7. If the user asks to sing, hum, hear a song, hear audio, generate music, create a song,
+   produce an MP3, or uses a short follow-up such as "I want to hear it" or "where is the audio?",
+   select a music/audio generation skill such as "music-gen" when it appears in the available-skills list.
+8. Do not select image/selfie skills for music or audio requests unless the user explicitly asks for
+   an image, photo, selfie, cover art, or visual asset.
 
 Examples:
 - {"skills": [], "reasoning": "Simple conversation, no skills needed"}

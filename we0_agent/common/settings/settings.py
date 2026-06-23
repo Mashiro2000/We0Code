@@ -247,6 +247,7 @@ class SettingsStore:
     def ensure_settings_file(cls) -> Path:
         settings_path = cls.resolve_user_settings_path()
         if settings_path.exists():
+            cls._backfill_default_mcp_servers(settings_path)
             return settings_path
 
         template_path = cls._default_template_path()
@@ -263,6 +264,37 @@ class SettingsStore:
 
         cls.clear_cache()
         return settings_path
+
+    @classmethod
+    def _backfill_default_mcp_servers(cls, settings_path: Path) -> None:
+        template_path = cls._default_template_path()
+        if not template_path.exists():
+            return
+
+        section_name = Constants.PathConstants.mcp_servers_section_name
+        payload = LayeredConfigHelper.load_json_object(settings_path)
+        current_mcp_servers = LayeredConfigHelper.read_named_mapping_from_payload(
+            payload,
+            section_name,
+        )
+        if current_mcp_servers:
+            return
+
+        template_payload = LayeredConfigHelper.load_json_object(template_path)
+        default_mcp_servers = LayeredConfigHelper.read_named_mapping_from_payload(
+            template_payload,
+            section_name,
+        )
+        if not default_mcp_servers:
+            return
+
+        LayeredConfigHelper.write_named_section_to_payload(
+            payload,
+            section_name,
+            default_mcp_servers,
+        )
+        LayeredConfigHelper.save_json_value(settings_path, payload)
+        cls.clear_cache()
 
     @classmethod
     def resolve_config_paths(
@@ -681,7 +713,7 @@ class SettingsStore:
     def _default_template_path(cls) -> Path:
         if cls.DEFAULT_TEMPLATE_PATH is not None:
             return cls.DEFAULT_TEMPLATE_PATH
-        return Path(Constants.PathConstants.resources_path) / Constants.PathConstants.settings_file_name
+        return Path(Constants.PathConstants.resources_path) / "example.settings.json"
 
     @classmethod
     def _sanitize_profile_payload(
